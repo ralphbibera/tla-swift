@@ -580,13 +580,37 @@ private func checkSwift(
     throw TlaError(
       "A Swift source file is checked with its generated configuration; -config is not supported.")
   }
-  let model: SilModel
+  let models: [SilModel]
   do {
-    model = try compileSil(
+    models = try compileSilGroups(
       paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked)
   } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
+  if models.count > 1, args.observedTracePath != nil || dump != nil {
+    let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
+    throw TlaError("--trace and -dump follow one state, but the file has \(titles)")
+  }
+  var statuses: [Int] = []
+  for (index, model) in models.enumerated() {
+    var folder = directory
+    if let group = model.group {
+      writeStdout("\(index > 0 ? "\n" : "")Checking \(group.title): \(group.names)\n")
+      folder = directory.map { "\($0)/\(group.folder)" }
+    }
+    let check = {
+      try checkModel(model, tlcDirname(paths[0]), directory: folder, args, dump, printer)
+    }
+    // An error in one check doesn't stop the others.
+    statuses.append(models.count > 1 ? try reportErrors(check, printer) : try check())
+  }
+  return statuses.first { $0 != ExitStatus.success } ?? ExitStatus.success
+}
+
+private func checkModel(
+  _ model: SilModel, _ sourceDirectory: String, directory: String?, _ args: SeededArguments,
+  _ dump: StateDump?, _ printer: MessagePrinter
+) throws -> Int {
   if let directory { try write(model, to: directory) }
   // A random run ends at its depth, and TLC has no count of distinct states there.
   var config = model.config
@@ -607,7 +631,7 @@ private func checkSwift(
         $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
       },
     modules: model.modules,
-    tlcDirname(paths[0]), args, dump, printer
+    sourceDirectory, args, dump, printer
   ) { options, clock in
     var current = model
     return try checkSilSearch(

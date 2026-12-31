@@ -25,6 +25,10 @@ struct SilModel {
   var didDefer = false
   /// The same program without the functions that hold such code.
   var strict: [SilModel] = []
+  /// The rules that this is about, when the program has rules about several states.
+  var group: SilRuleGroup?
+  /// Functions with bounds or fairness that this state has no use for.
+  var unusedTags: Set<String> = []
 }
 
 /// The compiler leaves out an init that it makes itself and that nothing calls.
@@ -1170,7 +1174,7 @@ private struct SilTrial {
 }
 
 /// Whether a rule takes values and none of them has functions that change it.
-private func takesPlainValues(_ rule: SilFunction, in module: SilModule) -> Bool {
+func takesPlainValues(_ rule: SilFunction, in module: SilModule) -> Bool {
   let types = SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type }
   return !types.isEmpty
     && !types.contains { type in
@@ -1332,6 +1336,7 @@ private func checkAbstract(
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
   isDeadlockChecked: Bool = false, rung: SilRung = .all, isDeferring: Bool = false,
+  isPart: Bool = false,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
@@ -1580,9 +1585,18 @@ func makeSilModel(
       }
     }
   }
+  /// Whether it is a rule about another state. One that only shares its name can change the state.
+  func isOtherRule(_ function: SilFunction) -> Bool {
+    guard tags.otherRules.contains(shortName(function)), returnedType(function) == "Bool" else {
+      return false
+    }
+    if case .none = findWrite(of: function, in: module) { return true }
+    return false
+  }
   let proofOnly = Set(tags.loopInvariants.map(\.name) + tags.assumptions.map(\.name))
   var own = callableFunctions(module).filter { function in
-    function.name.contains(".") || !proofOnly.contains(shortName(function))
+    function.name.contains(".")
+      || !(proofOnly.contains(shortName(function)) || isOtherRule(function))
   }
   var leftOut = driver?.leftOut ?? []
   var leftOutSymbols: Set<String> = []
@@ -1999,9 +2013,15 @@ func makeSilModel(
   }
 
   let sampled = Set((laws + targeted).map(shortName))
+  var unusedTags: Set<String> = []
   for name in Set(tags.fairness.keys).union(tags.bounds.keys).sorted()
   where !name.hasPrefix("init(") && (tags.fairness[name] != nil || !sampled.contains(name)) {
-    guard actions.filter({ shortName($0.function) == name }).count == 1 else {
+    let count = actions.filter { shortName($0.function) == name }.count
+    if count == 0, isPart {
+      unusedTags.insert(name)
+      continue
+    }
+    guard count == 1 else {
       throw SilError(
         description:
           "the tagged action \(name) must identify one translated action: \(leftOut.joined(separator: ", "))"
@@ -2158,7 +2178,12 @@ func makeSilModel(
     }
   }
   for name in tags.bounds.keys.sorted() where name.hasPrefix("init(") {
-    guard usedStarts.filter({ silInitKey($0.name) == name }).count == 1 else {
+    let count = usedStarts.filter { silInitKey($0.name) == name }.count
+    if count == 0, isPart {
+      unusedTags.insert(name)
+      continue
+    }
+    guard count == 1 else {
       throw SilError(
         description: "the tagged \(name) must be one init of the type that the rules take")
     }
@@ -2716,12 +2741,6 @@ func makeSilModel(
   }
   body += schedule.definitions
   steps += schedule.steps
-  if isDeadlockChecked, !trials.isEmpty, !isStateless {
-    throw SilError(
-      description:
-        "-checkDeadlock is not translated yet for a file with rules about plain values: \(trials.map { shortName($0.rule) }.joined(separator: ", "))"
-    )
-  }
   var lawConfig = ""
   for trial in trials {
     let name = shortName(trial.rule)
@@ -2765,7 +2784,7 @@ func makeSilModel(
       "SilSpec == Init /\\ [][Next]_SilVars\n  /\\ " + fairness.joined(separator: "\n  /\\ "))
     config = "SPECIFICATION SilSpec\n"
   }
-  if !isDeadlockChecked { config += "CHECK_DEADLOCK FALSE\n" }
+  if !isDeadlockChecked || isStateless { config += "CHECK_DEADLOCK FALSE\n" }
   var symmetry = ""
   if !permutationSets.isEmpty {
     symmetry = "CONSTANTS " + constantsForSymmetry.joined(separator: ", ") + "\n"
@@ -3255,5 +3274,6 @@ func makeSilModel(
   }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
-    canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer)
+    canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer,
+    unusedTags: unusedTags)
 }

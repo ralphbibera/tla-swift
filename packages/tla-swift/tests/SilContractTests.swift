@@ -4,11 +4,19 @@ import XCTest
 @testable import TLA
 
 final class SilContractTests: XCTestCase {
-  private func compile(_ text: String, isDeadlockChecked: Bool = false) throws -> SilModel {
+  private func compile(_ text: String) throws -> SilModel {
+    let models = try compileGroups(text)
+    XCTAssertEqual(models.count, 1)
+    return models[0]
+  }
+
+  private func compileGroups(
+    _ text: String, isDeadlockChecked: Bool = false
+  ) throws -> [SilModel] {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try text.write(to: file, atomically: true, encoding: .utf8)
     defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
-    return try compileSil([file.path], calls: 3, isDeadlockChecked: isDeadlockChecked)
+    return try compileSilGroups([file.path], calls: 3, isDeadlockChecked: isDeadlockChecked)
   }
 
   private func check(_ model: SilModel) throws -> CheckResult {
@@ -18,7 +26,13 @@ final class SilContractTests: XCTestCase {
     return try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
   }
 
-  private func check(_ text: String) throws -> CheckResult { try check(compile(text)) }
+  /// The first check that fails, or the one of the first state.
+  private func check(_ text: String, isDeadlockChecked: Bool = false) throws -> CheckResult {
+    let results = try compileGroups(text, isDeadlockChecked: isDeadlockChecked).map {
+      try check($0)
+    }
+    return results.first { $0.status != .success } ?? results[0]
+  }
 
   /// The last state that a failed check shows, on one line.
   private func lastState(_ result: CheckResult) throws -> String {
@@ -29,8 +43,8 @@ final class SilContractTests: XCTestCase {
   private func assertRefused(
     _ text: String, _ reason: String, isDeadlockChecked: Bool = false, line: UInt = #line
   ) {
-    XCTAssertThrowsError(try check(compile(text, isDeadlockChecked: isDeadlockChecked)), line: line)
-    { error in
+    XCTAssertThrowsError(try check(text, isDeadlockChecked: isDeadlockChecked), line: line) {
+      error in
       XCTAssertTrue(describeError(error).contains(reason), describeError(error), line: line)
     }
   }
@@ -137,14 +151,19 @@ final class SilContractTests: XCTestCase {
       """
     let wrong = try check(source)
     XCTAssertEqual(wrong.violation?.name, "even")
-    XCTAssertEqual(
-      try lastState(wrong), "/\\ tried = [even |-> [x |-> 7]] /\\ state = [n |-> 0]")
+    XCTAssertEqual(try lastState(wrong), "tried = [even |-> [x |-> 7]]")
     let right = source.replacingOccurrences(of: "4...7", with: "4...6")
     XCTAssertEqual(try check(right).distinctStates, 3)
     XCTAssertEqual(
       try check(right.replacingOccurrences(of: "counter.n <= 2", with: "counter.n < 2"))
         .violation?.name, "fine")
-    assertRefused(right, "-checkDeadlock is not translated yet", isDeadlockChecked: true)
+    XCTAssertEqual(try check(right, isDeadlockChecked: true).status, .deadlock)
+    let endless = right.replacingOccurrences(of: "n += 1 }", with: "n += 1 } else { n = 0 }")
+    XCTAssertEqual(try check(endless, isDeadlockChecked: true).status, .success)
+    XCTAssertEqual(
+      try check(
+        endless.replacingOccurrences(of: "4...6", with: "4...7"), isDeadlockChecked: true
+      ).violation?.name, "even")
   }
 
   func testLawBesideGlobalState() throws {
@@ -433,6 +452,36 @@ final class SilContractTests: XCTestCase {
       "grown")
   }
 
+  func testContractsAboutAnotherStateThanTheRules() throws {
+    let program = """
+      var n = 0
+      struct A { private(set) var m = 0; init() {}; mutating func up() { m = 1 } }
+      func set() { n = 1 }
+
+      """
+    let method = """
+      /// @always
+      func fine() -> Bool { n < 2 }
+      /// @contract up
+      func ok(_ before: A, _ after: A) -> Bool { after.m == 1 }
+      """
+    let global = """
+      /// @always
+      func fine(_ a: A) -> Bool { a.m < 2 }
+      /// @contract set
+      func ok() -> Bool { n == 1 }
+      """
+    for rules in [method, global] {
+      XCTAssertEqual(try check(program + rules).status, .success)
+      for (right, wrong) in [("m = 1", "m = 2"), ("n = 1", "n = 2")] {
+        let isContract = (right == "m = 1") == (rules == method)
+        XCTAssertEqual(
+          try check(program.replacingOccurrences(of: right, with: wrong) + rules).violation?.name,
+          isContract ? "ok" : "fine")
+      }
+    }
+  }
+
   func testContractRefusals() {
     let ok = "func ok(_ n: Int, _ r: Int) -> Bool { r > n }"
     assertRefused(
@@ -470,26 +519,6 @@ final class SilContractTests: XCTestCase {
       /// @contract up
       func ok() -> Bool { box.n > 0 }
       """, "reads objects of a class")
-    assertRefused(
-      """
-      var n = 0
-      struct A { private(set) var m = 0; init() {}; mutating func up() { m = 1 } }
-      func set() { n = 1 }
-      /// @always
-      func fine() -> Bool { n < 2 }
-      /// @contract up
-      func ok(_ before: A, _ after: A) -> Bool { after.m == 1 }
-      """, "is not a method of the struct or enum that the rules take")
-    assertRefused(
-      """
-      var n = 0
-      struct A { private(set) var m = 0; init() {}; mutating func up() { m = 1 } }
-      func set() { n = 1 }
-      /// @always
-      func fine(_ a: A) -> Bool { a.m < 2 }
-      /// @contract set
-      func ok() -> Bool { n == 1 }
-      """, "uses global variables, but the rules take")
   }
 
   func testStepRuleOnGlobalsWithAValue() throws {

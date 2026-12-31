@@ -225,22 +225,6 @@ final class SilTagTests: XCTestCase {
       "small")
   }
 
-  func testAStateRuleBesideARuleAboutGlobalsIsRefused() throws {
-    let source = """
-      nonisolated(unsafe) var seen = 0
-      struct Count { private(set) var n = 0; init() {}; mutating func up() { n += 1; seen += 1 } }
-      /// @always
-      func small(_ count: Count) -> Bool { count.n < 3 }
-      """
-    XCTAssertEqual(try check(source, calls: 4).violation?.name, "small")
-    XCTAssertThrowsError(
-      try check(source + "\n/// @always\nfunc fine() -> Bool { seen >= 0 }", calls: 4)
-    ) {
-      XCTAssertTrue(
-        "\($0)".contains("small(_:) takes a Count, but fine() reads global variables"), "\($0)")
-    }
-  }
-
   func testAContinuedSearchThatNeverEndsStops() throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try "var n = 0\nfunc up() { n += 1 }\n/// @always\nfunc low() -> Bool { n < 3 }".write(

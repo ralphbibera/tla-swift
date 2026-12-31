@@ -49,6 +49,8 @@ public enum TLA {
     let externalModules: [String: String]
     let narrowed: SilModel?
     let strict: SilModel?
+    /// The same program for the rules about each other state.
+    var others: [CompiledSpec] = []
 
     init(
       name: String,
@@ -263,16 +265,18 @@ public enum TLA {
         throw ApiError.unsupported("modules apply to a TLA+ source, not to a Swift file")
       }
       do {
-        let model = try withSwiftFile(source, url) { file in
-          try compileSil(
+        let models = try withSwiftFile(source, url) { file in
+          try compileSilGroups(
             [file.path], calls: silDefaultCalls, sourceDirectory: url.deletingLastPathComponent())
         }
-        if let config { _ = try parseConfig(config) }
+        guard let config else { return makeSpec(models, fileName: fileName, swift: .text(source)) }
+        _ = try parseConfig(config)
+        guard models.count == 1, let model = models.first else {
+          throw ApiError.unsupported("a config applies to a file whose rules are about one state")
+        }
         return CompiledSpec(
-          name: "Program", source: model.module, config: config ?? model.config,
-          fileName: fileName, swift: .text(source),
-          externalModules: model.modules, narrowed: config == nil ? model.narrowed.first : nil,
-          strict: config == nil ? model.strict.first : nil)
+          name: "Program", source: model.module, config: config, fileName: fileName,
+          swift: .text(source), externalModules: model.modules)
       } catch let error as SilError {
         throw ApiError.general(error.description)
       } catch let error as ApiError {
@@ -295,6 +299,20 @@ public enum TLA {
     )
   }
 
+  private static func makeSpec(
+    _ models: [SilModel], fileName: String, swift: CompiledSpec.Swift
+  ) -> CompiledSpec {
+    let specs = models.map { model in
+      CompiledSpec(
+        name: "Program", source: model.module, config: model.config, fileName: fileName,
+        swift: swift, externalModules: model.modules, narrowed: model.narrowed.first,
+        strict: model.strict.first)
+    }
+    var spec = specs[0]
+    spec.others = Array(specs.dropFirst())
+    return spec
+  }
+
   /// Compiles Swift files together, as `tla` does with files named one by one. A file in a Swift
   /// package is compiled with its module.
   public static func compile(files: [String]) throws -> CompiledSpec {
@@ -302,11 +320,8 @@ public enum TLA {
       throw ApiError.unsupported("compile(files:) takes one or more Swift files")
     }
     do {
-      let model = try compileSil(files, calls: silDefaultCalls)
-      return CompiledSpec(
-        name: "Program", source: model.module, config: model.config, fileName: first,
-        swift: .files(files), externalModules: model.modules, narrowed: model.narrowed.first,
-        strict: model.strict.first)
+      let models = try compileSilGroups(files, calls: silDefaultCalls)
+      return makeSpec(models, fileName: first, swift: .files(files))
     } catch let error as SilError {
       throw ApiError.general(error.description)
     } catch {
@@ -369,6 +384,34 @@ public enum TLA {
   public static func check(
     _ spec: CompiledSpec, options: CheckOptions = CheckOptions()
   ) -> CheckResult {
+    guard !spec.others.isEmpty else { return checkOne(spec, options) }
+    guard options.trace == nil else {
+      return makeFailure("a trace follows one state, but the rules are about several")
+    }
+    var results: [CheckResult] = []
+    for one in [spec] + spec.others {
+      let result = checkOne(one, options)
+      if result.status != .success { return result }
+      results.append(result)
+    }
+    return CheckResult(
+      mismatch: nil, status: .success, violation: nil, failure: nil,
+      generatedStates: results.reduce(0) { $0 + $1.generatedStates },
+      distinctStates: results.reduce(0) { $0 + $1.distinctStates }, queuedStates: 0,
+      depth: results.map(\.depth).max() ?? 0, initialStates: nil)
+  }
+
+  private static func makeFailure(
+    _ message: String, exitCode: Int = ExitStatus.error
+  ) -> CheckResult {
+    CheckResult(
+      mismatch: nil, status: .error, violation: nil,
+      failure: EvaluationFailure(
+        code: exitCode, message: message, toolMessage: message, trace: [], exitCode: exitCode),
+      generatedStates: 0, distinctStates: 0, queuedStates: 0, depth: 0, initialStates: nil)
+  }
+
+  private static func checkOne(_ spec: CompiledSpec, _ options: CheckOptions) -> CheckResult {
     var engineOptions = engineMakeCheckOptions(spec, options)
     let onProgress = options.onProgress
     if let onProgress {
@@ -411,42 +454,9 @@ public enum TLA {
       }
       return converted
     } catch let error as TlaError {
-      let message = describeEngineError(error)
-      let exitCode = getErrorExitCode(error)
-      return CheckResult(
-        mismatch: nil, status: .error,
-        violation: nil,
-        failure: EvaluationFailure(
-          code: exitCode,
-          message: message,
-          toolMessage: message,
-          trace: [],
-          exitCode: exitCode
-        ),
-        generatedStates: 0,
-        distinctStates: 0,
-        queuedStates: 0,
-        depth: 0,
-        initialStates: nil
-      )
+      return makeFailure(describeEngineError(error), exitCode: getErrorExitCode(error))
     } catch {
-      let message = (error as? TlaTraceError)?.message ?? String(describing: error)
-      return CheckResult(
-        mismatch: nil, status: .error,
-        violation: nil,
-        failure: EvaluationFailure(
-          code: ExitStatus.error,
-          message: message,
-          toolMessage: message,
-          trace: [],
-          exitCode: ExitStatus.error
-        ),
-        generatedStates: 0,
-        distinctStates: 0,
-        queuedStates: 0,
-        depth: 0,
-        initialStates: nil
-      )
+      return makeFailure((error as? TlaTraceError)?.message ?? String(describing: error))
     }
   }
 

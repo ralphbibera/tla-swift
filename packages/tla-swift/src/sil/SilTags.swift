@@ -90,6 +90,8 @@ struct SilTags {
   var linearizable: String?
   /// Every tagged function, contracts included.
   var rules: [String] = []
+  /// Rules about another state, which this check doesn't call.
+  var otherRules: Set<String> = []
   var properties: [String: SilRule] = [:]
   var fairness: [String: String] = [:]
   var bounds: [String: [(index: Int?, bound: SilBound)]] = [:]

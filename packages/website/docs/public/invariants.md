@@ -252,9 +252,8 @@ The checker refuses these and says why:
 - async, generic and static functions, initializers, and functions with an `inout` parameter
 - private functions, and names that several functions share
 - methods of a class or an actor, and rules that read objects of a class, because the state before the call keeps only values
-- methods of a struct in a file whose rules read global variables, and functions that use global variables in a file whose rules take a struct
 - `modifies` for a function without state or for state that holds objects
-- a check with async calls, and `-checkDeadlock` in a file that also has state and rules about plain values
+- a check with async calls
 
 A [proof](/proving) covers contracts and rules with `before` too, and also contracts for the methods of a final class. A random run with `-simulate` doesn't refuse a rule that never gets past its guards.
 

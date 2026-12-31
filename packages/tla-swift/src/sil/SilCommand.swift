@@ -10,6 +10,19 @@ let silDefaultSlots = 2
 func compileSil(
   _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
 ) throws -> SilModel {
+  let models = try compileSilGroups(
+    paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked)
+  guard models.count == 1 else {
+    let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
+    throw SilError(description: "\(titles) need a check of their own")
+  }
+  return models[0]
+}
+
+/// Makes a model for each state that the rules are about.
+func compileSilGroups(
+  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
+) throws -> [SilModel] {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -64,11 +77,13 @@ func compileSil(
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
     build = extended
   }
-  func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
+  func makeModel(
+    _ module: SilModule, _ tags: SilTags, isPart: Bool, driver: SilDriver? = nil
+  ) throws -> SilModel {
     func make(_ rung: SilRung, isDeferring: Bool) throws -> SilModel {
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
-        rung: rung, isDeferring: isDeferring, abstractPrograms: abstractPrograms)
+        rung: rung, isDeferring: isDeferring, isPart: isPart, abstractPrograms: abstractPrograms)
       if model.canNarrow, let next = model.isScheduled && rung == .all ? .few : rung.next {
         model.narrowed = [try make(next, isDeferring: isDeferring)]
       }
@@ -102,47 +117,65 @@ func compileSil(
       abstractInits = source
     } catch is SilCompileError { continue }
   }
-  if tags.initial.isEmpty, let state = stateType(program, rules: tags.stateRules),
-    var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
-  {
-    let file = "TlaSwiftDriver.swift"
-    while true {
+  let compiled = program
+  func makeModel(_ tags: SilTags, isPart: Bool) throws -> SilModel {
+    var program = compiled
+    if tags.initial.isEmpty, let state = stateType(program, rules: tags.stateRules),
+      var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
+    {
+      let file = "TlaSwiftDriver.swift"
+      while true {
+        do {
+          return try makeModel(
+            try emit(adding: driver.source + abstractInits, name: file), tags, isPart: isPart,
+            driver: driver)
+        } catch let error as SilCompileError {
+          guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
+        }
+      }
+    }
+    var generic = SilGenericCalls(
+      program,
+      state: stateType(program, rules: tags.stateRules).map { String($0.prefix { $0 != "<" }) },
+      isPublicOnly: tags.isPublicOnly)
+    while !generic.isEmpty {
       do {
-        return try makeModel(
-          try emit(adding: driver.source + abstractInits, name: file), driver: driver)
-      } catch let error as SilCompileError {
-        guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
+        program = try emit(adding: generic.source + abstractInits, name: SilGenericCalls.file)
+        break
+      } catch let error as SilCompileError { generic.remove(refusedIn: error.errors) }
+    }
+    program = generic.name(in: program)
+    do {
+      return try makeModel(program, tags, isPart: isPart)
+    } catch let missing as SilMissingInit {
+      let module: SilModule
+      do {
+        module = try emit(
+          adding: generic.source + abstractInits
+            + "func tlaSwiftInit() { _ = \(missing.type)() }\n",
+          name: "TlaSwiftInit.swift")
+      } catch is SilCompileError {
+        throw SilError(description: "\(missing.type) has no init that takes no arguments")
+      }
+      do {
+        return try makeModel(generic.name(in: module), tags, isPart: isPart)
+      } catch is SilMissingInit {
+        throw SilError(description: "found no init for \(missing.type)")
       }
     }
   }
-  var generic = SilGenericCalls(
-    program,
-    state: stateType(program, rules: tags.stateRules).map { String($0.prefix { $0 != "<" }) },
-    isPublicOnly: tags.isPublicOnly)
-  while !generic.isEmpty {
-    do {
-      program = try emit(adding: generic.source + abstractInits, name: SilGenericCalls.file)
-      break
-    } catch let error as SilCompileError { generic.remove(refusedIn: error.errors) }
+  let groups = groupRules(program, tags)
+  guard groups.count > 1 else { return [try makeModel(tags, isPart: false)] }
+  let models = try groups.map { group in
+    var model = try makeModel(tags.only(group), isPart: true)
+    model.group = group
+    return model
   }
-  program = generic.name(in: program)
-  do {
-    return try makeModel(program)
-  } catch let missing as SilMissingInit {
-    let module: SilModule
-    do {
-      module = try emit(
-        adding: generic.source + abstractInits + "func tlaSwiftInit() { _ = \(missing.type)() }\n",
-        name: "TlaSwiftInit.swift")
-    } catch is SilCompileError {
-      throw SilError(description: "\(missing.type) has no init that takes no arguments")
-    }
-    do {
-      return try makeModel(generic.name(in: module))
-    } catch is SilMissingInit {
-      throw SilError(description: "found no init for \(missing.type)")
-    }
+  let unused = models.dropFirst().reduce(models[0].unusedTags) { $0.intersection($1.unusedTags) }
+  if let name = unused.min() {
+    throw SilError(description: "the tagged \(name) must identify one action or init of the state")
   }
+  return models
 }
 
 /// What the compiler said about a program that it refused.

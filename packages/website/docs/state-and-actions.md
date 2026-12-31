@@ -21,6 +21,66 @@ For [global state](/concepts), write a rule without parameters. Nonprivate top-l
 
 A `NOT COVERED` line names what it can't call: a deinit, a generic method, a method of a protocol extension, an actor's synchronous method, a method of a class with subclasses, and a closure that callers can get. An async method that can't be called stops the check. Code outside that sets a nonprivate `var` itself isn't tried. Mark it `private(set)` when only your functions change it.
 
+## Rules about several states
+
+A file can have rules about several types and about global variables. Each state is checked on its own, as if its rules had a file of their own, and rules about plain values are too.
+
+Save this as `Shop.swift`.
+
+```swift
+nonisolated(unsafe) var visits = 0
+func visit() { if visits < 3 { visits += 1 } }
+struct Cart {
+  private(set) var items = 0
+  init() {}
+  mutating func add() { if items < 2 { items += 1; visit() } }
+}
+struct Till {
+  private(set) var cash = 0
+  init() {}
+  mutating func pay() { if cash < 2 { cash += 1 } }
+}
+/// @always
+func isSmall(_ cart: Cart) -> Bool { cart.items <= 2 }
+/// @always
+func isLow(_ till: Till) -> Bool { till.cash < 2 }
+/// @always
+func isCounted() -> Bool { visits >= 0 }
+```
+
+```shell
+tla Shop.swift
+```
+
+```text
+Checking the rules about Cart: isSmall
+state: Cart
+actions: Cart.add()
+rules: isSmall
+NOT COVERED by this result: other code that changes visits
+search: every order of up to 6 calls
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+
+Checking the rules about Till: isLow
+state: Till
+actions: Till.pay()
+rules: isLow
+search: every order of up to 6 calls
+Error: Invariant isLow is violated.
+3 states generated, 3 distinct states found, 0 states left on queue.
+
+Checking the rules about global variables: isCounted
+state: visits
+actions: visit(), Cart.add()
+rules: isCounted
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Model checking completed. No error has been found.
+9 states generated, 4 distinct states found, 0 states left on queue.
+```
+
+The command goes on after a check that fails, and exits with the status of the first one that did. The check of a type doesn't call the functions of another state, so a `NOT COVERED` line names each variable that other code can change. `-dump` and `--trace` need a file whose rules are about one state.
+
 ## Overlapping calls
 
 The checker keeps up to two calls of each async function in flight and runs synchronous calls between their steps. An `await` ends a step when other code can run there:
