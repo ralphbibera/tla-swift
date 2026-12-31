@@ -1,0 +1,1 @@
+let c = Clock(); read(c); read(c); print(ok())

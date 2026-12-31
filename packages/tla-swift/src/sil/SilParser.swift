@@ -151,6 +151,10 @@ struct SilModule {
   var copies: [String: SilCopy] = [:]
   /// The names of library functions whose symbols differ between compilers and systems.
   var libraryNames: [String: String] = [:]
+  /// The protocols that the program declares.
+  var protocols: Set<String> = []
+  /// What became of each generic function that code outside can call.
+  var genericCalls: [String: SilGenericCalls.Outcome] = [:]
   /// The function types that code outside can pass closures of.
   var callbacks: [String: SilCallback] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
@@ -173,6 +177,14 @@ private func silGenericClause(_ text: String) -> [String]? {
     }
   }
   return nil
+}
+
+private func declaredProtocol(_ line: String) -> String? {
+  let words = line.split(separator: " ")
+  guard let mark = words.firstIndex(of: "protocol"), words.indices.contains(mark + 1) else {
+    return nil
+  }
+  return String(words[mark + 1].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
 }
 
 /// The name of a function or init in its declaration, such as `push(_:)`.
@@ -526,6 +538,7 @@ func parseSil(_ text: String) throws -> SilModule {
         }
       }
     }
+    if let name = declaredProtocol(line) { module.protocols.insert(name) }
     let isStatic = line.contains(" static ")
     if line.contains("@_hasStorage"), isStatic || owner.isEmpty,
       let marker = line.range(of: " var ")

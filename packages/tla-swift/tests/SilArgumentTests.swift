@@ -15,7 +15,7 @@ final class SilArgumentTests: XCTestCase {
     let start = "NOT COVERED by this result: "
     return (
       try checkSilSearch(
-        options, narrowed: model.narrowed.first, check: parallelCheck, isNarrowing: { _ in },
+        options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
         bounded: { _ in }),
       model.notes.filter { $0.hasPrefix(start) }.map { String($0.dropFirst(start.count)) }
     )
@@ -255,5 +255,73 @@ final class SilArgumentTests: XCTestCase {
     let correct = try check(source, rule: "n != 1 && n != 3")
     XCTAssertEqual(correct.result.status, .success)
     XCTAssertEqual(correct.notes, [])
+  }
+
+  private let shapes = """
+    protocol Shape { var area: Int { get } }
+    struct Circle: Shape { var r = 1; var area: Int { r * 100 } }
+    final class Blob: Shape {
+      private var n = 0
+      init() {}
+      var area: Int { if n < 2 { n += 1 }; return n }
+    }
+    enum Kind: Shape { case line, box(Int); var area: Int { if case .box = self { return 7 }; return 0 } }
+
+    """
+
+  func testEachConformingTypeIsTried() throws {
+    for body in [
+      "func f(_ s: any Shape) { n = s.area }", "func f(_ s: some Shape) { n = s.area }",
+      "func f<S: Shape>(_ s: S) { n = s.area }",
+      "func f<S>(_ s: S, _ x: Int) where S: Shape, S: Sendable { n = s.area }",
+      "func f<S: Shape>(_ s: S?) throws { if let s { n = s.area } }",
+    ] {
+      let isSendable = body.contains("Sendable")
+      let source =
+        isSendable
+        ? shapes.replacingOccurrences(of: "final class", with: "struct").replacingOccurrences(
+          of: "if n < 2 { n += 1 }; return n", with: "2") : shapes
+      for value in [300, 2, 7] {
+        XCTAssertEqual(
+          try check(source + body, rule: "n != \(value)").result.violation?.name, "ok",
+          "\(body) \(value)")
+      }
+      XCTAssertEqual(try check(source + body, rule: "n != 6").result.status, .success, body)
+    }
+  }
+
+  func testTheTypesOfAGenericCallAreNamed() throws {
+    let result = try check(
+      shapes + """
+        protocol Unused {}
+        func step() { n = 0 }
+        func add<S: Shape>(_ s: S) { n = s.area }
+        func same<T: Equatable>(_ a: T, _ b: T) { n = a == b ? 1 : 0 }
+        func a(_ x: some Unused) { n = 1000 }
+        func b(_ x: any Unused) { n = 1000 }
+        func c<S: Sequence>(_ x: S) where S.Element == Int { n = 1000 }
+        """, rule: "n < 1000")
+    XCTAssertEqual(result.result.status, .success)
+    XCTAssertEqual(
+      result.notes,
+      [
+        "other values of add(_:) with Blob, tried with Blob as one of up to 3 new objects, or one of the first 4 that earlier calls took or returned, which only these calls change",
+        "a<A>(_:) is generic, and the program has no type for Unused",
+        "c<A>(_:) is generic in a way that is not translated yet",
+        "b(_:) takes a any Unused, and tla-swift doesn't know which values to try: no type of the program conforms to it",
+        "add<A>(_:) with other types than Blob or Circle or Kind",
+        "same<A>(_:_:) with other types than Int",
+      ])
+  }
+
+  func testAPreconditionInAGenericCallForbidsTheCall() throws {
+    let source = "func half<N: Comparable>(_ a: N, _ b: N) { precondition(a < b); n += 1 }"
+    let result = try check(source, rule: "n < 9")
+    XCTAssertNil(result.result.failure)
+    XCTAssertEqual(
+      try check(
+        source.replacingOccurrences(of: "precondition(a < b)", with: "if a < b { fatalError() }"),
+        rule: "true"
+      ).result.status, .error)
   }
 }

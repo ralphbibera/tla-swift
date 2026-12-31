@@ -125,14 +125,14 @@ func findOtherPaths(
       let isOnState = types.last.map { $0.isInout && $0.type == "Self" } == true
       let owner = function.name.prefix { $0 != "." }
       if isOnState, module.dispatch.conformances[stateName]?.contains(String(owner)) == true {
-        paths.leftOut.append((function, "is generic"))
+        if let reason = module.genericRefusal(function) { paths.leftOut.append((function, reason)) }
       } else if function.name.hasPrefix(stateName + "."), types.last?.isInout == true {
         // The caller already named its own mutating methods.
         continue
       } else if types.contains(where: { $0.isInout && mentions($0.type, stateName) })
         || mentions(result, stateName)
       {
-        paths.leftOut.append((function, "is generic"))
+        if let reason = module.genericRefusal(function) { paths.leftOut.append((function, reason)) }
       }
       continue
     }

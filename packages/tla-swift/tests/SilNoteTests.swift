@@ -35,12 +35,14 @@ final class SilNoteTests: XCTestCase {
       func ok(_ c: Count) -> Bool { c.n < 4 }
       """
     let notes = try compile(
-      source.replacingOccurrences(of: "LATER", with: "mutating func add<T>(_ t: T) { n = 9 }")
+      source.replacingOccurrences(
+        of: "LATER",
+        with: "mutating func add<T>(_ t: T) where T: Sequence, T.Element == Int { n = 9 }")
     ).notes
     XCTAssertEqual(
       Array(notes.dropFirst(3)),
       [
-        "NOT COVERED by this result: Count.add<A>(_:) is generic",
+        "NOT COVERED by this result: Count.add<A>(_:) is generic in a way that is not translated yet",
         "not called because they change nothing: Count.isLarge(_:)",
         "tla-swift calls 2 of the 3 functions that can make or change Count: the lines above say why it calls none of the others",
         "search: every order of up to 4 calls",

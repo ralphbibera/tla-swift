@@ -115,19 +115,30 @@ func compileSil(
       }
     }
   }
+  var generic = SilGenericCalls(
+    program,
+    state: stateType(program, rules: tags.stateRules).map { String($0.prefix { $0 != "<" }) },
+    isPublicOnly: tags.isPublicOnly)
+  while !generic.isEmpty {
+    do {
+      program = try emit(adding: generic.source + abstractInits, name: SilGenericCalls.file)
+      break
+    } catch let error as SilCompileError { generic.remove(refusedIn: error.errors) }
+  }
+  program = generic.name(in: program)
   do {
     return try makeModel(program)
   } catch let missing as SilMissingInit {
     let module: SilModule
     do {
       module = try emit(
-        adding: abstractInits + "func tlaSwiftInit() { _ = \(missing.type)() }\n",
+        adding: generic.source + abstractInits + "func tlaSwiftInit() { _ = \(missing.type)() }\n",
         name: "TlaSwiftInit.swift")
     } catch is SilCompileError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
     do {
-      return try makeModel(module)
+      return try makeModel(generic.name(in: module))
     } catch is SilMissingInit {
       throw SilError(description: "found no init for \(missing.type)")
     }

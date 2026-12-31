@@ -257,6 +257,12 @@ final class SilTranslator {
   private var touchesHeap: Set<String> = []
   /// Functions with a precondition that is checked before they change anything.
   fileprivate(set) var guarded: Set<String> = []
+  /// What each function that only passes a call on calls.
+  fileprivate var forwards: [String: String] = [:]
+
+  func isGuarded(_ symbol: String) -> Bool {
+    guarded.contains(symbol) || forwards[symbol].map(guarded.contains) == true
+  }
 
   private let prefix: String
 
@@ -2985,6 +2991,10 @@ final class SilTranslator {
             name: name, answer: "v\(token)", lent: isAddress ? "c\(lent)" : nil, writes: writes,
             usesGlobals: usesGlobals, usesHeap: usesHeap))
         return
+      }
+      if function.isForwarding {
+        owner.forwards[function.symbol] = symbol
+        output += "IF \(answer).k = \"skip\" THEN \(result("skip", "0")) ELSE\n  "
       }
       if isTry {
         try takeMemory()

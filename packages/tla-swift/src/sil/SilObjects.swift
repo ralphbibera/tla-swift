@@ -127,6 +127,19 @@ func silOptionalRecipeOperator(_ maker: String) -> (String) -> String {
   }
 }
 
+func silExistentialRecipeOperator(
+  _ makers: [(tag: String, maker: String)]
+) -> (String) -> String {
+  { name in
+    var text = "\(name)(recipe, g, h) ==\n  "
+    for (tag, maker) in makers {
+      text +=
+        "IF recipe.t = \"\(tag)\" THEN LET part == \(maker)(recipe.v, g, h) IN [part EXCEPT !.r = [t |-> \"\(tag)\", v |-> part.r]] ELSE\n  "
+    }
+    return text + "[k |-> \"ret\", r |-> recipe, g |-> g, h |-> h, new |-> {}]"
+  }
+}
+
 /// Carries out the recipes among the arguments of a call, one after the other.
 struct SilPreparedCall {
   private(set) var text = ""

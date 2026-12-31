@@ -10,11 +10,16 @@ struct SilDeclaration {
   var isPrivate: Bool { words.contains("private") || words.contains("fileprivate") }
 }
 
+extension SilFunction {
+  /// Written for the check, to call a function of the program with certain types.
+  var isForwarding: Bool { symbol.contains("tlaSwiftCall") }
+}
+
 /// Swift that calls each function of a generic type with the types that the rule uses, so that the
 /// compiler makes a copy of everything they need.
 struct SilDriver {
   struct Call {
-    /// The name in the driver, such as `tlaCall3`.
+    /// The name in the driver, such as `tlaSwiftCall3`.
     let name: String
     /// The function it calls, such as `Queue.push(_:)`.
     let target: String
@@ -54,14 +59,14 @@ struct SilDriver {
       if let reason = parts.reasonNotToCall {
         leftOut.append("\(target) \(reason)")
       } else if parts.name == "init" {
-        let name = "tlaInit\(number)"
+        let name = "tlaSwiftCallInit\(number)"
         calls.append(
           Call(
             name: name, target: target,
             text: "static func \(name)\(parts.parameters)\(parts.effects) -> \(state) "
               + "{ \(parts.attempt)\(state)(\(parts.arguments)) }"))
       } else if isStatic {
-        let name = "tlaMake\(number)"
+        let name = "tlaSwiftCallMake\(number)"
         calls.append(
           Call(
             name: name, target: target,
@@ -69,7 +74,7 @@ struct SilDriver {
               + "{ \(parts.attempt)\(state).\(parts.name)(\(parts.arguments)) }"))
       } else {
         let modifier = parts.isMutating ? "mutating " : ""
-        let name = "tlaCall\(number)"
+        let name = "tlaSwiftCall\(number)"
         calls.append(
           Call(
             name: name, target: target,
@@ -85,16 +90,9 @@ struct SilDriver {
 
   /// Takes out the calls that the compiler refused. Returns false when it refused something else.
   mutating func remove(refusedIn errors: String, file: String) -> Bool {
-    var reasons: [Int: String] = [:]
-    for line in errors.split(separator: "\n") {
-      guard let mark = line.range(of: ": error: ") else { continue }
-      let place = line[..<mark.lowerBound].split(separator: ":")
-      guard place.count >= 3, place[place.count - 3].hasSuffix(file),
-        let number = Int(place[place.count - 2]), calls.indices.contains(number - 2)
-      else { return false }
-      reasons[number - 2] = reasons[number - 2] ?? String(line[mark.upperBound...])
+    guard let reasons = silRefusedLines(errors, file: file, count: calls.count, first: 2) else {
+      return false
     }
-    guard !reasons.isEmpty else { return false }
     for (index, reason) in reasons.sorted(by: { $0.key < $1.key }) {
       leftOut.append("\(calls[index].target) can't be called with the types of the rule: \(reason)")
     }
@@ -103,8 +101,25 @@ struct SilDriver {
   }
 }
 
+/// The calls that the compiler refused, by their place, when `file` has one on each line from
+/// `first` on. Nil when it refused something else.
+func silRefusedLines(
+  _ errors: String, file: String, count: Int, first: Int = 1
+) -> [Int: String]? {
+  var reasons: [Int: String] = [:]
+  for line in errors.split(separator: "\n") {
+    guard let mark = line.range(of: ": error: ") else { continue }
+    let place = line[..<mark.lowerBound].split(separator: ":")
+    guard place.count >= 3, place[place.count - 3].hasSuffix(file),
+      let number = Int(place[place.count - 2]), (0..<count).contains(number - first)
+    else { return nil }
+    reasons[number - first] = reasons[number - first] ?? String(line[mark.upperBound...])
+  }
+  return reasons.isEmpty ? nil : reasons
+}
+
 /// The parts of a printed declaration such as `mutating func push<S>(_ all: S) throws -> Int where …`.
-private struct SilSignature {
+struct SilSignature {
   let name: String
   let isMutating: Bool
   private(set) var labels: [String] = []
@@ -117,7 +132,14 @@ private struct SilSignature {
 
   var attempt: String { effects.isEmpty ? "" : "try " }
 
-  init?(_ text: String) {
+  /// `add(_:)` in its type, such as `Canvas.add(_:)`.
+  func name(in owner: String) -> String {
+    (owner.isEmpty ? "" : owner + ".") + "\(name)(\(labels.map { "\($0):" }.joined()))"
+  }
+
+  /// `types` are for its own generic parameters, and the last ones for each parameter that is a
+  /// `some`. Without them, each generic parameter becomes an array.
+  init?(_ text: String, types: [String]? = nil) {
     let isInit = !text.contains("func ")
     guard let start = text.range(of: isInit ? "init" : "func ") else { return nil }
     let from = isInit ? start.lowerBound : start.upperBound
@@ -128,15 +150,21 @@ private struct SilSignature {
     let head = text[from..<open]
     name = String(head.prefix { $0 != "<" && $0 != "?" && $0 != "!" })
     isMutating = text[..<start.lowerBound].split(separator: " ").contains("mutating")
-    // Each generic parameter of its own is tried as an array of the type's elements.
     let own =
       head.contains("<")
       ? silSplit(
         String(head[head.index(after: head.firstIndex(of: "<") ?? head.startIndex)...].dropLast())
       )
       .map { String($0.prefix { $0.isLetter || $0.isNumber || $0 == "_" }) } : []
+    let chosen = zip(own, types ?? own.map { _ in "[Element]" }).map { ($0, $1) }
+    var opaque = (types ?? []).dropFirst(own.count)
     func concrete(_ type: String) -> String {
-      silReplaceNames(type, Dictionary(own.map { ($0, "[Element]") }) { first, _ in first })
+      var type = silReplaceNames(type, Dictionary(chosen) { first, _ in first })
+      while !opaque.isEmpty, let start = type.range(of: "some ") {
+        let end = type[start.upperBound...].firstIndex { ",)]>".contains($0) } ?? type.endIndex
+        type.replaceSubrange(start.lowerBound..<end, with: opaque.removeFirst())
+      }
+      return type
     }
     var rest = String(text[text.index(after: close)...])
     if let mark = rest.range(of: " where ") { rest = String(rest[..<mark.lowerBound]) }

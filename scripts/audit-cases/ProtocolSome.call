@@ -1,0 +1,1 @@
+add([Circle(r: 1), Circle(r: 1)]); print(ok())

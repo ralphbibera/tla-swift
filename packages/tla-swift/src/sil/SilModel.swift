@@ -76,11 +76,19 @@ func isGeneric(_ function: SilFunction) -> Bool {
 }
 
 /// The names in `<A, B where A : P>` and the type after it.
-private func splitGenericClause(_ type: String) -> (names: [String], rest: String) {
-  let text = removeAttributes(type).type
-  guard text.hasPrefix("<"), let end = findOutsideBrackets(" ", in: text) else { return ([], text) }
+func splitGenericClause(
+  _ type: String
+) -> (names: [String], requirements: [String], rest: String) {
+  let plain = removeAttributes(type).type
+  let text = plain.hasPrefix("@async ") ? String(plain.dropFirst(7)) : plain
+  guard text.hasPrefix("<"), let end = findOutsideBrackets(" ", in: text) else {
+    return ([], [], text)
+  }
   let clause = String(text[text.index(after: text.startIndex)..<text.index(before: end.lowerBound)])
-  return (silSplit(clause.components(separatedBy: " where ")[0]), String(text[end.upperBound...]))
+  let parts = clause.components(separatedBy: " where ")
+  return (
+    silSplit(parts[0]), parts.count > 1 ? silSplit(parts[1]) : [], String(text[end.upperBound...])
+  )
 }
 
 func resultTypes(_ function: SilFunction) -> [String] {
@@ -503,10 +511,7 @@ private final class SilValues {
     }
     var errors: SilDomain?
     if let error = callback.error {
-      errors =
-        error == "any Error"
-        ? basic("{[t |-> \"another error\", v |-> 0]}", size: 1)
-        : try domain(error, isBeforeCalls: isBeforeCalls)
+      errors = try domain(error, isBeforeCalls: isBeforeCalls)
     }
     return named(
       silCallbackTables(callback, keys: try tableKeys(callback), values: values, errors: errors))
@@ -526,6 +531,10 @@ private final class SilValues {
   /// `maker` carries a recipe out when the call is made.
   private func prepared(_ type: String, _ isBeforeCalls: Bool) throws -> SilDomain? {
     let type = canonicalType(type)
+    if type.hasPrefix("any ") {
+      let holdsObjects = conformers(type).contains { findObject(in: $0, module.nominals) != nil }
+      return holdsObjects ? try existential(type, isBeforeCalls, takesObjects: true) : nil
+    }
     guard module.callback(type) == nil, let object = findObject(in: type, module.nominals) else {
       return nil
     }
@@ -616,6 +625,57 @@ private final class SilValues {
     let sample = named(made)
     samples[key] = sample
     return sample
+  }
+
+  private func conformers(_ type: String) -> [String] {
+    module.conformers(to: type.dropFirst(4).components(separatedBy: " & "))
+  }
+
+  /// A value of each type of the program that conforms to a protocol.
+  private func existential(
+    _ type: String, _ isBeforeCalls: Bool, takesObjects: Bool
+  ) throws -> SilDomain {
+    guard visiting.insert(type).inserted else {
+      throw SilError(description: "\(type) contains itself")
+    }
+    defer { visiting.remove(type) }
+    var parts: [SilDomain] = []
+    var (all, few): ([String], [String]) = ([], [])
+    var makers: [(tag: String, maker: String)] = []
+    var limits: [String] = []
+    for name in conformers(type) {
+      do {
+        let recipes = takesObjects ? try prepared(name, isBeforeCalls) : nil
+        let made = try recipes ?? domain(name, isBeforeCalls: isBeforeCalls)
+        parts.append(made)
+        if let maker = made.maker { makers.append((name, maker)) }
+        all.append("{[t |-> \"\(name)\", v |-> silValue] : silValue \\in \(made.all)}")
+        few.append("{[t |-> \"\(name)\", v |-> silValue] : silValue \\in \(made.few)}")
+        existentialSamples.insert("\(name) as \(type)")
+      } catch let error as SilError {
+        limits.append("no \(name) as \(type): \(error.description)")
+      }
+    }
+    if type == "any Error" {
+      parts.append(basic("", size: 1))
+      all.append("{[t |-> \"another error\", v |-> 0]}")
+      few.append("{[t |-> \"another error\", v |-> 0]}")
+    }
+    guard !parts.isEmpty else {
+      let reasons = limits.isEmpty ? ["no type of the program conforms to it"] : limits
+      throw SilError(description: reasons.joined(separator: "; "))
+    }
+    var made = SilDomain(
+      all: "(\(all.joined(separator: " \\cup ")))", few: "(\(few.joined(separator: " \\cup ")))",
+      size: parts.reduce(0) { $0 + $1.size }, fewSize: parts.reduce(0) { $0 + $1.fewSize },
+      fewText: "a few samples of \(type)", limits: parts.flatMap(\.limits) + limits,
+      needs: parts.contains { $0.needs.isEmpty }
+        ? [] : parts.reduce(into: []) { $0.formUnion($1.needs) })
+    made.keptLimits = parts.flatMap(\.keptLimits) + limits
+    if !makers.isEmpty {
+      made.maker = try define("SilNew", silExistentialRecipeOperator(makers))
+    }
+    return made
   }
 
   private func describeObjects(
@@ -738,24 +798,7 @@ private final class SilValues {
       return basic("0..3", few: "{0, 2}", size: 4, fewSize: 2, "0 and 2")
     case "Character": return basic(#"{"a", "_"}"#, size: 2)
     case _ where type.hasPrefix("any "):
-      let prefix = String(type.dropFirst(4)) + "."
-      let types = Set(
-        module.dispatch.methods.filter { $0.key.hasPrefix(prefix) }.values.joined().map(\.tag))
-      var choices: [String] = []
-      for name in types.sorted() {
-        guard module.nominals[name]?.kind == .structure,
-          let start = functions["\(name).init()"], !start.isPrivate, !isGeneric(start),
-          module.publicNames.contains(start.name)
-        else { continue }
-        let sample = try makeByCalling(start, isBeforeCalls)
-        choices.append("{[t |-> \"\(name)\", v |-> silValue] : silValue \\in \(sample.all)}")
-        existentialSamples.insert("\(name) as \(type)")
-      }
-      guard !choices.isEmpty else { throw unknown(type) }
-      let set = "(" + choices.joined(separator: " \\cup ") + ")"
-      return basic(
-        set, few: "SilFew(\(set))", size: choices.count, fewSize: min(2, choices.count),
-        "2 samples of \(type)")
+      return try existential(type, isBeforeCalls, takesObjects: false)
     case "NSNull":
       return basic("{[silNull |-> TRUE]}", size: 1)
     case "NSNumber":
@@ -1279,7 +1322,7 @@ func makeSilModel(
       kind: .structure, name: "CGRect", fields: [("origin", "CGPoint"), ("size", "CGSize")])
   }
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
-  let candidates = callableFunctions(module)
+  let candidates = callableFunctions(module).filter { silGenericTypes($0.name) == nil }
   let names = SilTranslator(module)
   let globalFields = module.globals.map { (names.globalField($0.symbol), $0.type) }
   let tagged = try ruleNames.map { name -> SilFunction in
@@ -1517,7 +1560,7 @@ func makeSilModel(
         last.type.prefix(while: { $0 != "<" }) == stateName
       else { continue }
       if isGeneric(function) || last.type != stateType {
-        try leaveOut(function, "is generic")
+        if let reason = module.genericRefusal(function) { try leaveOut(function, reason) }
       } else {
         candidateActions.append(methodAction(function, types))
       }
@@ -1534,7 +1577,7 @@ func makeSilModel(
             "\(function.name) takes an inout parameter; make it private or a rule can't call it")
       }
       if isGeneric(function) {
-        try leaveOut(function, "is generic")
+        if let reason = module.genericRefusal(function) { try leaveOut(function, reason) }
       } else {
         candidateActions.append(
           SilAction(
@@ -1591,7 +1634,7 @@ func makeSilModel(
   var starts: [SilFunction] = []
   var makers: [SilFunction] = []
   var uncoveredStarts: [String] = []
-  var outside = other.outside
+  var outside = other.outside + module.genericLimits
   if let stateType, let stateName {
     starts = own.filter { function in
       let isInit =
@@ -2183,7 +2226,7 @@ func makeSilModel(
   let canAllFail =
     translator.skipsMemoryPressure
     || usedStarts.allSatisfy {
-      translator.guarded.contains($0.symbol) || $0.type.contains("@error")
+      translator.isGuarded($0.symbol) || $0.type.contains("@error")
         || returnedType($0) != stateType
     }
   if let enumStart {
@@ -2271,6 +2314,9 @@ func makeSilModel(
         ? SilTranslator.identifier(String(function.name.dropLast(7)))
         : (action.holder.map { $0.replacingOccurrences(of: ".", with: "_") + "_" } ?? "")
           + shortName(function)
+          + (silGenericTypes(function.name).map {
+            "_" + $0.filter { $0.isLetter || $0.isNumber || $0 == "_" }
+          } ?? "")
     var name = base
     var copy = 1
     while !usedNames.insert(name).inserted {
@@ -2963,7 +3009,7 @@ func makeSilModel(
       "view: \(view) merges states with the same result. Keep every field that affects later calls or rules."
     )
   }
-  let guarded = actions.map(\.function).filter { translator.guarded.contains($0.symbol) }.map(
+  let guarded = actions.map(\.function).filter { translator.isGuarded($0.symbol) }.map(
     \.name)
   if !guarded.isEmpty {
     notes.append("not called when a precondition forbids it: \(guarded.joined(separator: ", "))")

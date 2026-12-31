@@ -1,0 +1,1 @@
+var c = Canvas(); c.add(Square(side: 2)); print(ok(c))
