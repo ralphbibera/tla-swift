@@ -1687,6 +1687,7 @@ func makeSilModel(
       let isPublic = module.publicNames.contains(function.name)
       guard !field.contains("."),
         module.nominals[stateName]?.protectedFields.contains(field) != true,
+        !module.protectedSetters.contains(function.name),
         !isPublicOnly || isPublic
       else { continue }
       let types = silParameters(function)
@@ -1711,6 +1712,7 @@ func makeSilModel(
     {
       let field = String(function.name.dropLast(7))
       guard !field.contains("."), !stored.contains(field),
+        !module.protectedSetters.contains(function.name),
         !isPublicOnly || module.publicNames.contains(".\(function.name)")
       else { continue }
       candidateActions.append(

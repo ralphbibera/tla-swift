@@ -269,4 +269,25 @@ final class SilPathTests: XCTestCase {
     let stuck = source.replacingOccurrences(of: "count = Count()", with: "")
     XCTAssertEqual(try check(stuck, isDeadlockChecked: true).result.status, .deadlock)
   }
+
+  func testASetterThatOutsideCanNotUseIsNotCalled() throws {
+    for property in [
+      "private(set) lazy var limit: Int = 3",
+      "private(set) var limit: Int { get { 3 } set { n = newValue } }",
+    ] {
+      let checked = try check(
+        """
+        final class Page {
+          private(set) var n = 0
+          \(property)
+          init() {}
+          func up() { if n < 2 { n += 1 } }
+        }
+        /// @always
+        func ok(_ page: Page) -> Bool { page.n >= 0 && page.n < page.limit }
+        """)
+      XCTAssertEqual(checked.result.status, .success, property)
+      XCTAssertFalse(checked.notes.contains("setter"), checked.notes)
+    }
+  }
 }
