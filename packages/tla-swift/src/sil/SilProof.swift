@@ -15,8 +15,8 @@ let proofArithmetic = [
   "SilMulS(a, b, n) == SilChecked(a * b, n)",
   "SilNarrow(x, n) == IF n = 64 THEN x ELSE SilChecked(x, n)[1]",
   "SilPower(n) == 2 * SilHalf(n)",
-  #"SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))"#,
-  "SilRem(a, b) == a - b * SilDiv(a, b)",
+  #"SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE LET q == (IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b) IN -q"#,
+  "SilRem(a, b) == LET q == SilDiv(a, b) IN a - b * q",
   "SilCount(from, to) == [at |-> from, end |-> IF to < from THEN from ELSE to + 1]",
 ]
 

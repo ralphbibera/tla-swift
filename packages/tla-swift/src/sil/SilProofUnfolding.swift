@@ -24,6 +24,8 @@ struct UnfoldedPath {
   }
   var facts: [String: Bool] = [:]
   var steps: [Step] = []
+  /// The name of each expression that has one, so that equal expressions are equal at sight.
+  var names: [String: String] = [:]
   /// What was read from each base of an array, by its position.
   var reads: [Int: [(position: UnfoldedValue, value: UnfoldedValue)]] = [:]
   var elementFacts: [UnfoldedElementFact] = []
@@ -67,6 +69,7 @@ final class SilProofUnfolder {
   /// For each loop that the current path is in, the values that its turns end with.
   private var turns: [String: [[String: UnfoldedValue]]] = [:]
   private var required: [String] = []
+  private var quotients: [String: (dividend: String, divisor: String)] = [:]
   /// The values that each loop on the current path started with.
   private var entries: [String: Values] = [:]
   var bases: [UnfoldedBase] = []
@@ -583,8 +586,17 @@ final class SilProofUnfolder {
       // A remainder uses its operand several times, and Z3 divides better once.
       let isDivided = text.contains(" \\div ") || text.contains(" % ")
       guard isDivided || text.utf8.count > 60 else { return [outcome] }
+      if let known = path.names[text] {
+        return [(.atom(known, isInteger: isInteger), path)]
+      }
       let name = fresh("x")
+      path.names[text] = name
       path.steps.append(.name(name, isInteger: isInteger, text: text))
+      if let (dividend, divisor) = quotients[text] {
+        // What a quotient is, in terms that the prover can add up.
+        path.steps.append(.assume("(\(divisor) * \(name) <= \(dividend))"))
+        path.steps.append(.assume("(\(dividend) < \(divisor) * \(name) + \(divisor))"))
+      }
       return [(.atom(name, isInteger: isInteger), path)]
     case .tuple(let parts): return try shareAll(parts, path).map { (.tuple($0), $1) }
     case .record(let fields):
@@ -992,6 +1004,7 @@ final class SilProofUnfolder {
     if name == "~", items.count == 1 { return negate(items[0]) }
     if name == "-" || name == "-.", items.count == 1, case .atom(let text, let isInteger) = items[0]
     {
+      if isInteger { return addTerms("0", text, -1) }
       return .atom("(-\(text))", isInteger: isInteger)
     }
     guard items.count == 2 else { return nil }
@@ -1012,7 +1025,9 @@ final class SilProofUnfolder {
     case "+", "-", "*": return .atom("(\(left) \(name) \(right))", isInteger: isInteger)
     case "%", "\\div":
       let isPositive = number(items[1]).map { $0 > 0 } ?? false
-      return .atom("(\(left) \(name) \(right))", isInteger: isInteger && isPositive)
+      let text = "(\(left) \(name) \(right))"
+      if name == "\\div", isInteger, isPositive { quotients[text] = (left, right) }
+      return .atom(text, isInteger: isInteger && isPositive)
     case "^": return .atom("(\(left) \(name) \(right))", isInteger: false)
     case "<", "<=", ">", ">=":
       guard isInteger, let difference = number(addTerms(left, right, -1)) else {
