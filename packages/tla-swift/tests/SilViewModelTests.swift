@@ -38,7 +38,10 @@ final class SilViewModelTests: XCTestCase {
 
   /// Checks one class as it is, and as each kind of view model.
   private func checkEachKind(_ rule: String) throws -> [(kind: String, result: CheckResult)] {
-    let kinds = [("plain", "", "", ""), ("@Observable", "import Observation\n@Observable", "", "")]
+    var kinds = [("plain", "", "", ""), ("@Observable", "import Observation\n@Observable", "", "")]
+    #if canImport(Combine)
+      kinds.append(("ObservableObject", "import Combine\n", ": ObservableObject", "@Published"))
+    #endif
     return try kinds.map { kind, before, after, wrap in
       let text = counter.replacingOccurrences(of: "BEFORE", with: before)
         .replacingOccurrences(of: "AFTER", with: after)
@@ -284,6 +287,127 @@ final class SilViewModelTests: XCTestCase {
       XCTAssertEqual(correct.result.status, .success)
       let broken = try check(source.replacingOccurrences(of: "SET", with: "count = 0"))
       XCTAssertEqual(broken.result.violation?.name, "ok")
+    }
+  #endif
+
+  #if canImport(Combine)
+    func testAPipelineIsRefusedByName() throws {
+      let source = """
+        import Combine
+        final class Model: ObservableObject {
+          @Published var count = 0
+          @Published private(set) var double = 0
+          private var bag = Set<AnyCancellable>()
+          CODE
+          func set(_ x: Int) { count = x }
+        }
+        /// @always
+        func ok(_ model: Model) -> Bool { model.double == 0 }
+        """
+      let sink = "$count.sink { [weak self] in self?.double = $0 * 2 }.store(in: &bag)"
+      let method = try check(
+        source.replacingOccurrences(of: "CODE", with: "func watch() { \(sink) }"))
+      XCTAssertTrue(
+        method.notes.contains {
+          $0.contains("Model.watch()")
+            || $0.hasSuffix("what code outside does when it receives $count, $double")
+        }, "\(method.notes)")
+      let start = try check(source.replacingOccurrences(of: "CODE", with: "init() { \(sink) }"))
+      XCTAssertEqual(start.result.status, .error)
+      XCTAssertTrue(
+        start.result.failure?.message.contains("Publisher<>.sink(receiveValue:)") == true,
+        "\(start.result)")
+    }
+
+    func testChangesAreAnnouncedWithoutAnEffect() throws {
+      let result = try check(
+        """
+        import Combine
+        import SwiftUI
+        final class Model: ObservableObject {
+          let events = PassthroughSubject<Int, Never>()
+          private(set) var count = 0 { willSet { objectWillChange.send() } }
+          @MainActor func up() {
+            if count < 2 { withAnimation(.default) { count += 1 }; events.send(count) }
+          }
+        }
+        /// @always
+        func ok(_ model: Model) -> Bool { model.count < 2 }
+        """)
+      XCTAssertEqual(result.result.violation?.trace.count, 3)
+      XCTAssertTrue(
+        result.notes.contains(
+          "NOT COVERED by this result: what code outside does when it receives an event of a subject"
+        ), "\(result.notes)")
+    }
+
+    func testAPublishedPropertyIsChangedOnACopy() throws {
+      let source = """
+        import Combine
+        struct Stop: Error {}
+        final class Model: ObservableObject {
+          @Published private(set) var count = 0 { didSet { changes += 1 } }
+          private(set) var changes = 0
+          private(set) var seen = 0
+          private func hold(_ x: inout Int, _ body: () throws -> Void) rethrows {
+            x += 10
+            try body()
+            x += 1
+          }
+          func go() { if changes == 0 { BODY } }
+        }
+        /// @always
+        func ok(_ model: Model) -> Bool { model.changes == 0 || RULE }
+        """
+      for (body, rule) in [
+        // Code that reads or sets the property meanwhile does so on the stored value.
+        ("hold(&count) { seen = count; count = 5 }", "(model.count == 11 && model.seen == 0)"),
+        // The copy is stored although the call throws.
+        ("try? hold(&count) { throw Stop() }", "(model.count == 10 && model.changes == 1)"),
+      ] {
+        let text = source.replacingOccurrences(of: "BODY", with: body)
+        let correct = try check(text.replacingOccurrences(of: "RULE", with: rule)).result
+        XCTAssertEqual(correct.status, .success, body)
+        let broken = try check(text.replacingOccurrences(of: "RULE", with: "!\(rule)")).result
+        XCTAssertEqual(broken.violation?.name, "ok", body)
+      }
+    }
+
+    func testThePublisherThatAClassWritesItselfRuns() throws {
+      let result = try check(
+        """
+        import Combine
+        final class Model: ObservableObject {
+          private(set) var asked = 0
+          private let own = ObservableObjectPublisher()
+          var objectWillChange: ObservableObjectPublisher { asked += 1; return own }
+          func tell() { if asked < 3 { objectWillChange.send() } }
+        }
+        /// @always
+        func ok(_ model: Model) -> Bool { model.asked == 0 }
+        """)
+      XCTAssertEqual(result.result.violation?.name, "ok")
+    }
+
+    func testStoredSettingsAreRefusedByName() throws {
+      for (property, name) in [
+        ("@AppStorage(\"count\") var count = 0", "AppStorage"),
+        ("@Published var count = UserDefaults.standard.integer(forKey: \"count\")", "UserDefaults"),
+      ] {
+        let result = try check(
+          """
+          import SwiftUI
+          final class Model: ObservableObject {
+            \(property)
+            func up() { if count < 2 { count += 1 } }
+          }
+          /// @always
+          func ok(_ model: Model) -> Bool { model.count < 9 }
+          """
+        ).result
+        XCTAssertEqual(result.status, .error, name)
+        XCTAssertTrue(result.failure?.message.contains(name) == true, "\(result)")
+      }
     }
   #endif
 }

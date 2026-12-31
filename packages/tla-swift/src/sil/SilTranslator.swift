@@ -179,6 +179,8 @@ final class SilTranslator {
     case nothing
     /// An entry of a dictionary that is changed in place.
     case entry(Entry)
+    /// A `@Published` property that is changed in place, which Combine does on a copy.
+    case copy(Place, of: Place)
     /// The size of a type in memory, known only as what a difference of addresses is divided by.
     case stride
     /// A new array and the pointer to its elements.
@@ -325,7 +327,9 @@ final class SilTranslator {
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
       let library = module.libraryName(symbol)
-      if silUsesPointers(library) || library == silNewLock {
+      if silUsesPointers(library) || library == silNewLock
+        || SilObservation.access(library) != nil
+      {
         touchesHeap.insert(symbol)
       }
       guard reached.insert(symbol).inserted, !module.isDescribed(symbol),
@@ -914,6 +918,8 @@ final class SilTranslator {
             names.formUnion(write.place.steps.compactMap(\.variable))
           }
         case .closure(_, let captured): names.formUnion(captured.flatMap(namesUsed))
+        case .copy(let copy, let property):
+          names.formUnion([copy.root, property.root] + property.steps.compactMap(\.variable))
         case .entry(let entry):
           names.formUnion([entry.key, entry.slot.root, entry.dictionary.root])
           names.formUnion(entry.dictionary.steps.compactMap(\.variable))
@@ -1146,7 +1152,7 @@ final class SilTranslator {
       case .indexBits:
         throw fail("the bits of a String.Index are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
-      case .accessor, .entry: throw fail("uses an accessor as a value")
+      case .accessor, .entry, .copy: throw fail("uses an accessor as a value")
       case .task:
         throw fail("using a task handle other than to await its value is not translated yet")
       case .unsupported(let message): throw fail(message)
@@ -2273,6 +2279,8 @@ final class SilTranslator {
           finish(accessor, isAborted: instruction.name == "abort_apply")
         }
         if case .entry(let entry) = try symbol(ids[0]) { finish(entry) }
+        // Combine stores the copy also when the code that changes it throws.
+        if case .copy(let copy, let property) = try symbol(ids[0]) { write(property, read(copy)) }
         symbols[id] = .constant("0")
       case "struct":
         guard let open = text.range(of: " (") else { throw fail(text) }
@@ -2386,6 +2394,10 @@ final class SilTranslator {
       case "copy_addr": write(try place(ids[1]), read(try place(ids[0])))
       case "alloc_ref":
         let type = String(text[(text.lastIndex(of: "$") ?? text.startIndex)...].dropFirst())
+        if SilObservation.isSubject(type) {
+          symbols[id] = .constant("0")
+          return
+        }
         guard let nominal = owner.module.nominals[type] else { throw fail("class \(type)") }
         let fields =
           ["cls |-> \"\(silWithoutArguments(type))\""]
@@ -2773,6 +2785,10 @@ final class SilTranslator {
       }
       if owner.module.comparesForNotice(owner.module.functions[symbol]) {
         bind(instruction, "TRUE")
+        return
+      }
+      if let access = SilObservation.access(base) {
+        try reachPublished(access, arguments, instruction)
         return
       }
       if let template = silLibrary[base] ?? silFloatLibrary[base] ?? silFoundationLibrary[base]
@@ -4217,6 +4233,30 @@ final class SilTranslator {
           results: instruction.results, name: instruction.name,
           text: "%\(arguments[arguments.count - 1 - place])(\(given)) : $\(rest)",
           isTupleResult: instruction.isTupleResult))
+    }
+
+    /// Reads or writes a `@Published` property where the object keeps it.
+    private func reachPublished(
+      _ access: SilObservation.Access, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      let given = access == .modify ? arguments : Array(arguments.dropFirst())
+      guard given.count >= 3, case .constant(let path) = try symbol(given[2]),
+        let name = silBetween(path, "<<\"", "\">>"), !name.contains(",")
+      else { throw fail("this use of @Published is not translated yet") }
+      let property = Place(root: "h", steps: [.index(try value(given[0])), .field(name)])
+      switch access {
+      case .get:
+        write(try place(arguments[0]), read(property))
+        symbols[instruction.results.first ?? -1] = .constant("0")
+      case .set:
+        write(property, try value(arguments[0]))
+        symbols[instruction.results.first ?? -1] = .constant("0")
+      case .modify:
+        let copy = Place(root: "c\(instruction.results[0])")
+        current[copy.root] = read(property)
+        symbols[instruction.results[0]] = .address(copy)
+        symbols[instruction.results[1]] = .copy(copy, of: property)
+      }
     }
 
     func translateYield(_ instruction: SilInstruction) throws {

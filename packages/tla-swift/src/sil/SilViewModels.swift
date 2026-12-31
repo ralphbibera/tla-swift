@@ -1,14 +1,22 @@
-/// What `@Observable` and SwiftUI add to a class. Code outside can watch the properties, but
-/// nothing that is checked does, so telling it about a change has no effect. An observer in the
-/// checked code has no description, so the function that adds it is refused.
+/// What `@Observable`, `@Published` and SwiftUI add to a class. Code outside can watch the
+/// properties, but nothing that is checked does, so telling it about a change has no effect. An
+/// observer in the checked code has no description, so the function that adds it is refused.
 enum SilObservation {
   /// The property that `@Observable` adds.
   static let registrar = "_$observationRegistrar"
   private static let observation = "@$s11Observation0A9RegistrarV"
 
+  private static let published = "@$s7Combine9PublishedV"
+
   static let results: [String: String] = [
+    "@$s7Combine9PublishedV12initialValueACyxGx_tcfC": "$0",
+    "@$s7Combine9PublishedV12wrappedValueACyxGx_tcfC": "$0",
+    "@$s7Combine25ObservableObjectPublisherC4sendyyF": "0",
+    "@$s7Combine25ObservableObjectPublisherCACycfC": "0",
+    "@$s7Combine18PassthroughSubjectCACyxq_GycfC": "0",
+    "@$s7Combine18PassthroughSubjectCACyxq_Gycfc": "0",
     // A task that is compared or stored keeps its number. `@Observable` compares each new value.
-    "@$sScT2eeoiySbScTyxq_G_ABtFZ": "($0 = $1)"
+    "@$sScT2eeoiySbScTyxq_G_ABtFZ": "($0 = $1)",
   ]
 
   /// The value of a call that only tells code outside about a change.
@@ -18,7 +26,28 @@ enum SilObservation {
       ["ACycfC", "6access_", "7willSet_", "6didSet_"].contains {
         symbol.hasPrefix(observation + $0)
       }
-    return isNotice || isAnimation(symbol) ? "0" : nil
+    // The publisher that an ObservableObject gets by itself.
+    let isPublisher =
+      symbol.hasPrefix("@$s7Combine16ObservableObjectP") && symbol.hasSuffix("objecteF0AEvg")
+    return isNotice || isPublisher || isEvent(symbol) || isAnimation(symbol) ? "0" : nil
+  }
+
+  /// A subject drops what it is sent when nothing subscribes to it.
+  static func isSubject(_ type: String) -> Bool { type.hasPrefix("PassthroughSubject<") }
+
+  static func isEvent(_ symbol: String) -> Bool {
+    symbol.hasPrefix("@$s7Combine18PassthroughSubjectC4send")
+      || symbol == "@$s7Combine7SubjectPAAyt6OutputRtzrlE4sendyyF"
+  }
+
+  /// How `@Published` reaches the property of the object that holds it.
+  enum Access { case get, set, modify }
+
+  static func access(_ symbol: String) -> Access? {
+    guard symbol.hasPrefix(published + "18_enclosingInstance") else { return nil }
+    if symbol.hasSuffix("luigZ") { return .get }
+    if symbol.hasSuffix("luisZ") { return .set }
+    return symbol.hasSuffix("luiMZ") ? .modify : nil
   }
 
   /// The place, from the last argument, of the closure that the call runs once at once.
@@ -34,7 +63,7 @@ enum SilObservation {
   }
 
   static func isDescribed(_ symbol: String) -> Bool {
-    result(symbol) != nil || closurePlace(symbol) != nil
+    result(symbol) != nil || closurePlace(symbol) != nil || access(symbol) != nil
   }
 }
 
@@ -63,7 +92,8 @@ extension SilModule {
       && function.map(isMadeForObservation) == true
   }
 
-  /// Gives the storage behind each property of `@Observable` the name of the property. `modifiers` are those of the variables, and `storage` has the variables that
+  /// Gives the storage behind each `@Observable` and `@Published` property the name and the type of
+  /// the property. `modifiers` are those of the variables, and `storage` has the variables that
   /// a property of `@Observable` keeps its value in.
   mutating func nameObservedStorage(
     _ modifiers: [String: Set<Substring>], storage: Set<String>
@@ -74,13 +104,17 @@ extension SilModule {
       let isObservable = nominal.fields.contains { $0.name == SilObservation.registrar }
       for field in nominal.fields where field.name != SilObservation.registrar {
         let name = String(field.name.dropFirst())
-        guard isObservable, field.name.hasPrefix("_"), storage.contains("\(owner).\(field.name)"),
-          let own = modifiers["\(owner).\(name)"]
+        let own = modifiers["\(owner).\(name)"]
+        let isPublished =
+          own?.contains("@Published") == true && field.type.hasPrefix("Published<")
+        guard field.name.hasPrefix("_"),
+          isPublished || isObservable && storage.contains("\(owner).\(field.name)"), let own
         else {
           fields.append(field)
           continue
         }
-        fields.append((name, field.type))
+        fields.append((name, isPublished ? silArguments(field.type)[0] : field.type))
+        if isPublished { nominals[owner]?.publishedFields.append(name) }
         renamed["#\(owner)._\(name)"] = "#\(owner).\(name)"
         let isProtected = !own.isDisjoint(with: [
           "private", "fileprivate", "private(set)", "fileprivate(set)",

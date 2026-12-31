@@ -95,7 +95,7 @@ private func acts(_ function: SilFunction, in module: SilModule) -> Bool {
 private func stateGetters(_ module: SilModule, _ stateName: String) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isPrivate && !function.isForeign && !function.isLibrary
-      && function.name.hasSuffix(".getter")
+      && function.name.hasSuffix(".getter") && !function.name.contains(".$")
       && (function.name.hasPrefix("static ") || function.name.hasPrefix(stateName + "."))
   }
 }

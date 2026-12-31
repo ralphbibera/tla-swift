@@ -125,6 +125,8 @@ struct SilNominal {
   var protectedFields: Set<String> = []
   var constantFields: Set<String> = []
   var isForeign = false
+  /// The properties with a publisher, which `@Published` adds.
+  var publishedFields: [String] = []
 }
 
 struct SilGlobal {

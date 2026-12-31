@@ -1706,7 +1706,7 @@ func makeSilModel(
     {
       let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
       let isPublic = module.publicNames.contains(function.name)
-      guard !field.contains("."),
+      guard !field.contains("."), !field.hasPrefix("$"),
         module.nominals[stateName]?.protectedFields.contains(field) != true,
         !module.protectedSetters.contains(function.name),
         !isPublicOnly || isPublic
@@ -3254,6 +3254,16 @@ func makeSilModel(
   if !settable.isEmpty {
     notes.append(
       "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly"
+    )
+  }
+  let sendsEvents = findReachable(called.map(\.symbol), in: module).flatMap(module.references)
+    .contains { SilObservation.isEvent(module.libraryName($0)) }
+  let published =
+    (module.nominals[stateType ?? ""]?.publishedFields ?? []).map { "$" + $0 }
+    + (sendsEvents ? ["an event of a subject"] : [])
+  if !published.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: what code outside does when it receives \(published.joined(separator: ", "))"
     )
   }
   if stateType != nil, !fields.isEmpty,
