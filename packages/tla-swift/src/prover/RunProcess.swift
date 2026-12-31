@@ -627,6 +627,77 @@ func runPipeline(
     timeUsedMs: supervision.timeUsedMs)
 }
 
+/// Closes the open workspaces when a signal stops the program, so that no solver outlives it.
+// Mutable state is guarded by lock; the pipe is made once.
+private final class StopSignals: @unchecked Sendable {
+  static let shared = StopSignals()
+  private let lock = NSLock()
+  private let pipe = Pipe()
+  private let writeEnd: Int32
+  private var isReading = false
+  private var closers: [ObjectIdentifier: () -> Void] = [:]
+  private var previous: [Int32: sigaction] = [:]
+
+  private init() { writeEnd = pipe.fileHandleForWriting.fileDescriptor }
+
+  func add(_ workspace: ProverWorkspace) {
+    lock.lock()
+    defer { lock.unlock() }
+    closers[ObjectIdentifier(workspace)] = { [weak workspace] in workspace?.close() }
+    if closers.count == 1 { listen() }
+  }
+
+  func remove(_ workspace: ProverWorkspace) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard closers.removeValue(forKey: ObjectIdentifier(workspace)) != nil, closers.isEmpty
+    else { return }
+    for (number, action) in previous {
+      var action = action
+      sigaction(number, &action, nil)
+    }
+    previous = [:]
+  }
+
+  private func listen() {
+    if !isReading {
+      isReading = true
+      let thread = Thread { [self] in readSignals() }
+      thread.start()
+    }
+    // A command under nohup ignores SIGHUP, and a handler would undo that.
+    for number in [SIGHUP, SIGINT, SIGTERM] where number != SIGHUP || isatty(2) == 1 {
+      var action = sigaction()
+      // SIG_IGN would pass to the solvers, so this is a handler.
+      let handler: @convention(c) (Int32) -> Void = { number in
+        let error = errno
+        var byte = UInt8(truncatingIfNeeded: number)
+        _ = write(StopSignals.shared.writeEnd, &byte, 1)
+        errno = error
+      }
+      #if canImport(Darwin)
+        action.__sigaction_u.__sa_handler = handler
+      #else
+        action.__sigaction_handler.sa_handler = handler
+      #endif
+      action.sa_flags = Int32(SA_RESTART)
+      var old = sigaction()
+      sigaction(number, &action, &old)
+      previous[number] = old
+    }
+  }
+
+  private func readSignals() {
+    while let byte = pipe.fileHandleForReading.readData(ofLength: 1).first {
+      lock.lock()
+      let closing = Array(closers.values)
+      lock.unlock()
+      for close in closing { close() }
+      kill(getpid(), Int32(byte))
+    }
+  }
+}
+
 // Mutable isClosed flag is guarded by lock.
 final class ProverWorkspace: @unchecked Sendable {
   let directory: String
@@ -644,6 +715,7 @@ final class ProverWorkspace: @unchecked Sendable {
       external.observe { [weak self] in self?.signal.abort() }
       if external.aborted { signal.abort() }
     }
+    StopSignals.shared.add(self)
   }
 
   func writeFile(_ name: String, _ text: String) throws -> String {
@@ -663,6 +735,7 @@ final class ProverWorkspace: @unchecked Sendable {
     lock.unlock()
     signal.abort()
     try? FileManager.default.removeItem(atPath: directory)
+    StopSignals.shared.remove(self)
   }
 
   deinit { close() }

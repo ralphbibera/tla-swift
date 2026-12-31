@@ -144,7 +144,8 @@ struct SilSameGoal {
       for isSmall in [true, false] {
         let file = try workspace.writeFile("query.smt2", query.script(isSmall: isSmall))
         let commands = getCommands(.installed(solver), path: file)
-        let result = try waitForAsync { try await runPipeline(commands, ProcessOptions()) }
+        let options = ProcessOptions(signal: workspace.signal)
+        let result = try waitForAsync { try await runPipeline(commands, options) }
         guard let arguments = query.readArguments(result.output) else { continue }
         if try isReal(arguments) { return arguments }
         break

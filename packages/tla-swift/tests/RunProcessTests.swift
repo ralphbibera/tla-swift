@@ -83,4 +83,57 @@ final class RunProcessTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
     XCTAssertThrowsError(try workspace.writeFile("b.tla", "world"))
   }
+
+  func testAStopSignalStopsTheSolvers() throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appendingPathComponent("tla-stop-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let solver = directory.appendingPathComponent("z3")
+    let started = directory.appendingPathComponent("started")
+    try
+      "#!/bin/sh\necho $$ > '\(started.path).new'\nmv '\(started.path).new' '\(started.path)'\nexec sleep 60\n"
+      .write(to: solver, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: solver.path)
+    let spec = directory.appendingPathComponent("M.tla")
+    try "---- MODULE M ----\nEXTENDS Integers\nTHEOREM \\A x \\in Int : x < x + 1\nOBVIOUS\n====\n"
+      .write(to: spec, atomically: true, encoding: .utf8)
+
+    for (number, name) in [(SIGTERM, "SIGTERM"), (SIGINT, "SIGINT")] {
+      try? FileManager.default.removeItem(at: started)
+      let process = Process()
+      process.executableURL = try findBuiltTla()
+      process.arguments = ["tlapm", spec.path]
+      process.currentDirectoryURL = directory
+      process.environment = ["PATH": "\(directory.path):/usr/bin:/bin"]
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      try process.run()
+      while process.isRunning, !FileManager.default.fileExists(atPath: started.path) {
+        usleep(10_000)
+      }
+      let text = try String(contentsOf: started, encoding: .utf8)
+      let solverId = try XCTUnwrap(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+      kill(process.processIdentifier, number)
+      process.waitUntilExit()
+      XCTAssertEqual(process.terminationReason, .uncaughtSignal, name)
+      XCTAssertEqual(process.terminationStatus, number, name)
+      usleep(200_000)
+      XCTAssertEqual(kill(solverId, 0), -1, "\(name): the solver still runs")
+      kill(solverId, SIGKILL)
+    }
+  }
+
+  private func findBuiltTla() throws -> URL {
+    for start in [Bundle.main.executableURL, Bundle(for: RunProcessTests.self).bundleURL] {
+      var directory = start?.deletingLastPathComponent()
+      while let current = directory, current.path != "/" {
+        let candidate = current.appendingPathComponent("tla")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+        directory = current.deletingLastPathComponent()
+      }
+    }
+    return try XCTUnwrap(nil, "built tla executable not found")
+  }
 }
