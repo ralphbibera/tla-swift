@@ -105,7 +105,7 @@ final class SilSameTests: XCTestCase {
   func testWhatItCanNotTell() throws {
     for (left, right) in [
       ("crashOrPick", "quit"), ("crashOrPick", "hang"), ("crashOrPick", "say"),
-      ("crashOrPick", "asserted"), ("rare", "never"), ("below", "double"),
+      ("crashOrPick", "asserted"), ("below", "double"),
     ] {
       XCTAssertEqual(try compare(left, right), 75, "\(left) \(right)")
     }

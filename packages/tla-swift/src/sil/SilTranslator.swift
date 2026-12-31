@@ -5,7 +5,7 @@ import Foundation
 /// The storage that every empty array shares.
 let silEmptyArray = "@_swiftEmptyArrayStorage"
 /// How the names of the storage of empty arrays, sets and dictionaries start.
-private let silEmptyStorage = "@_swiftEmpty"
+let silEmptyStorage = "@_swiftEmpty"
 private let silNewLock = "@$sSo6NSLockCABycfC"
 private let silLockTake = "@NSLock.lock"
 private let silLockLeave = "@NSLock.unlock"
