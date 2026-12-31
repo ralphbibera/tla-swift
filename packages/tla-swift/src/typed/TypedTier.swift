@@ -314,6 +314,25 @@ private func reportTypedDiagnostic(_ text: String) {
   }
 }
 
+/// A state where `TLA_TYPED_HANDOVER` stops the typed search to test what follows, such as `3` before that state is expanded, `3+` after it and `init` in the initial states.
+struct TypedStop {
+  let index: Int
+  let isExpanded: Bool
+
+  init?(_ text: String?) {
+    guard let text else { return nil }
+    isExpanded = text.hasSuffix("+")
+    guard let index = text == "init" ? -1 : Int(isExpanded ? String(text.dropLast()) : text) else {
+      return nil
+    }
+    self.index = index
+  }
+}
+
+func getRequestedStop() -> TypedStop? {
+  TypedStop(ProcessInfo.processInfo.environment["TLA_TYPED_HANDOVER"])
+}
+
 func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
   if isTypedTierDisabled(search.options) { return nil }
   // A step of the tableau reads a state together with the ones that a SYMMETRY merges with it.
@@ -384,7 +403,8 @@ func executeTypedProgram(
   // The interpreter needs the original form of an initial state for a trace file, a SYMMETRY and the behavior graph.
   let isInitialReplayed =
     search.options.traceSpec?.traceFile != nil || canonicalizer != nil || plan != nil
-  if initStatus == .deopt
+  let stop = getRequestedStop()
+  if initStatus == .deopt || stop?.index == -1
     || (initStatus == .stop && (isInitialReplayed || initSink.violated == nil))
   {
     return nil
@@ -458,12 +478,14 @@ func executeTypedProgram(
     nextSink.newStateCount = 0
     nextSink.successorCount = 0
     liveness?.startState()
-    var status = TypedEmitStatus.ok
+    let isStopRequested = stop?.index == queueIdx
+    var status = isStopRequested && stop?.isExpanded == false ? TypedEmitStatus.deopt : .ok
     for (action, range) in program.nextRanges.enumerated() where status == .ok {
       nextSink.currentAction = action
       status = executeTypedStmts(
         program, range.start, range.end, current.words, nextBuf, vm, &nextSink)
     }
+    if isStopRequested && status == .ok { status = .deopt }
     let isStopped =
       status == .stop
       || (status == .ok && nextSink.successorCount == 0 && program.isDeadlockChecked)
