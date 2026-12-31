@@ -933,6 +933,102 @@ final class SilAsyncTests: XCTestCase {
       """, by: "n / 1", "n / 2", rule: "cuts")
   }
 
+  func testViewMergesStatesWhereNothingRuns() throws {
+    for head in ["actor Shop", "@MainActor final class Shop"] {
+      let plain = """
+        \(head) {
+          private(set) var left = 1
+          private(set) var sold = 0
+          private var log = 0
+          init() {}
+          func buy() async {
+            if left == 0 { return }
+            await Task.yield()
+            if left > 0 { left -= 1; sold += 1 }
+          }
+          func note(_ again: Bool) { log = again ? (log + 1) % 3 : 0 }
+          /// @always
+          func once() -> Bool { sold <= 1 }
+        }
+
+        """
+      let source =
+        plain
+        + "/// @view\nfunc key(_ shop: Shop) async -> [Int] { [await shop.left, await shop.sold] }"
+      XCTAssertLessThan(try check(source).distinctStates, try check(plain).distinctStates)
+      try assertFixed(
+        source.replacingOccurrences(of: "if left > 0", with: "if left >= 0"),
+        by: "if left >= 0", "if left > 0", rule: "once", calls: 2)
+    }
+  }
+
+  /// The view leaves out `limit`, which code that waits reads when it goes on.
+  func testViewKeepsWhatRunningCodeReads() throws {
+    let sell = "if sold < limit { sold += 1 }"
+    for buy in [
+      "func buy() async { await Task.yield(); \(sell) }",
+      "func buy() { Task { await Task.yield(); \(sell) } }",
+      "func buy() async { async let one: Void = go(); await one }\n  private func go() async { await Task.yield(); \(sell) }",
+      "func buy() async { let (s, c) = AsyncStream<Int>.makeStream(); Task { await Task.yield(); c.finish() }; for await _ in s {}; \(sell) }",
+    ] {
+      try assertFixed(
+        """
+        actor Shop {
+          private var sold = 0
+          private var limit = 1
+          func setLimit(_ isHigh: Bool) { limit = isHigh ? 2 : 1 }
+          \(buy)
+          /// @always
+          func once() -> Bool { sold <= 1 }
+          /// @view
+          func key() -> Int { sold }
+        }
+        """, by: "isHigh ? 2 : 1", "1", rule: "once", calls: 2)
+    }
+  }
+
+  func testViewKeepsWhichCallsRanForLinearizable() throws {
+    try assertFixed(
+      """
+      /// @linearizable
+      actor Counter {
+        private var count = 0
+        private var log = 0
+        func next() async -> Int { log = (log + 1) % 2; let n = count; await Task.yield(); count = (n + 1) % 3; return n }
+        /// @view
+        func key() -> Int { count }
+      }
+      """, by: "let n = count; await Task.yield()", "await Task.yield(); let n = count",
+      rule: "Linearizable", calls: 2)
+  }
+
+  func testViewRefusals() {
+    let source = """
+      final class Note: Sendable { let text = 1 }
+      actor Shop {
+        private(set) var sold = 0
+        let note = Note()
+        func buy() async { await Task.yield(); sold = 1 }
+        /// @always
+        func once() -> Bool { sold <= 1 }
+        EXTRA
+      }
+
+      """
+    for (extra, view, reason) in [
+      ("", "func key(_ shop: isolated Shop) -> Note { shop.note }", "returns an object"),
+      ("", "func key(_ shop: Shop) async -> Int { await Task.yield(); return 1 }", "waits at"),
+      (
+        "/// @eventually\n  func ends() -> Bool { sold == 1 }",
+        "func key(_ shop: isolated Shop) -> Int { shop.sold }",
+        "can hide what a rule about the future looks for"
+      ),
+    ] {
+      assertRefused(
+        source.replacingOccurrences(of: "EXTRA", with: extra) + "/// @view\n" + view, reason)
+    }
+  }
+
   func testRuleRefusesAnAwaitThatWaitsOrChangesState() {
     for (body, reason) in [
       ("await shop.slow() <= 1", "ok(_:) awaits Shop.slow(), which waits at static Task<>.yield()"),

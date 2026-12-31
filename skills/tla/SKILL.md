@@ -44,7 +44,7 @@ tla Checkout.swift CheckoutRules.swift
 | `@fair`, `@strongFair` | On an action: it runs if it stays, or keeps becoming, possible |
 | `@range(0...9)`, `@values(1, 5)`, `@maxLength(3)` | On an action: the arguments to try. `@range(x: 0...9)` names one parameter |
 | `@constraint` | Stop the search where this is false. It can hide a violation |
-| `@view` | States with the same result count as one. It can hide a violation |
+| `@view` | States with the same result count as one while no call runs. It can hide a violation when it leaves out a property that a rule or a later step reads |
 | `@symmetric` | On an enum whose cases are interchangeable. It can hide a violation if code singles one out |
 | `@refines Abstract.swift` | The function returns the state of a simpler program, and each call must be one of its steps or change nothing there. Pass only the detailed file. A `.tla` file works too |
 | `@linearizable` | Above an actor or a class: overlapping calls must give the results and the final state of some order without overlap. Correct code can fail it, such as a `load` that returns early while another one runs |

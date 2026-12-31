@@ -1389,7 +1389,7 @@ func makeSilModel(
   }
   let settled = tagged.flatMap { rule -> [SilFunction] in
     switch tags.properties[shortName(rule)] {
-    case .refines, .view: return []
+    case .refines: return []
     case .leadsTo(let target):
       let targets = module.order.compactMap { module.functions[$0] }
       return [rule]
@@ -2966,16 +2966,46 @@ func makeSilModel(
       abstractConstants += target.module.constants.map(\.name)
       for line in target.config.rawConstants { config += "CONSTANT \(line)\n" }
     case .view:
-      guard names.isEmpty, !isScheduled, !hasHeap else {
+      guard names.isEmpty else {
         throw SilError(
-          description: "@view needs synchronous value state without heap objects or extra arguments"
+          description: "@view \(rule.name) takes more than the state, which is not translated yet")
+      }
+      guard !module.nominals.canHoldObjects(returnedType(rule)) else {
+        throw SilError(
+          description:
+            "@view \(rule.name) returns an object. Return the values that tell two states apart")
+      }
+      guard !hasLiveness || !isScheduled && !hasHeap else {
+        throw SilError(
+          description:
+            "@view \(rule.name) can hide what a rule about the future looks for, so it can't be used with one when the state has objects or async calls"
         )
       }
       let projection = returnedValue(rule, "projected")
-      let others = variables.filter { $0 != (stateType == nil ? "G" : "state") }
+      // A call or a task that still runs can read a variable that the view leaves out, so the view
+      // counts only between them. Other objects always tell two states apart.
+      let state = stateType == nil ? "G" : "state"
+      let others = variables.filter { isObject || $0 != state }
+        .map { isObject && $0 == "H" ? "[H EXCEPT ![state] = 0]" : $0 }
       let key = ([projection] + others).joined(separator: ", ")
+      let viewed =
+        "LET projected == \(try call(rule, arguments)) IN IF projected.k = \"ret\" THEN <<\(key)>> ELSE Assert(FALSE, \"@view did not return a value\")"
+      var running: [String] = []
+      if isScheduled {
+        running.append(
+          "\\E silName \\in DOMAIN SilTasks : \\E silSlot \\in DOMAIN SilTasks[silName] : SilTasks[silName][silSlot].stack # <<>>"
+        )
+      }
+      if hasChildren {
+        running += [
+          "\\E silId \\in DOMAIN SilChildren.held : SilChildren.held[silId].stack # <<>>",
+          "DOMAIN SilChildren.loose # {}",
+        ]
+      }
       body.append(
-        "\(name) == LET projected == \(try call(rule, arguments)) IN IF projected.k = \"ret\" THEN <<\(key)>> ELSE Assert(FALSE, \"@view did not return a value\")"
+        running.isEmpty
+          ? "\(name) == \(viewed)"
+          : "\(name) ==\n  IF \(running.map { "(\($0))" }.joined(separator: " \\/ "))\n  THEN <<\"running\", \(variables.joined(separator: ", "))>>\n  ELSE \(viewed)"
       )
       config += "VIEW \(name)\n"
       continue
