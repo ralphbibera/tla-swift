@@ -215,6 +215,7 @@ private func checkReachesStates(
       "tla-swift can't check this: a @constraint is false in every starting state, so no state was checked"
     )
   }
+  if result.status == .success { try checkRulesSpeak(options, check) }
   return result
 }
 

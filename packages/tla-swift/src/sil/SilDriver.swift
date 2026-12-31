@@ -108,7 +108,8 @@ private struct SilSignature {
     let isInit = !text.contains("func ")
     guard let start = text.range(of: isInit ? "init" : "func ") else { return nil }
     let from = isInit ? start.lowerBound : start.upperBound
-    guard let open = text[from...].firstIndex(of: "("), let close = closing(open, in: text) else {
+    guard let open = text[from...].firstIndex(of: "("), let close = findClosing(open, in: text)
+    else {
       return nil
     }
     let head = text[from..<open]
@@ -150,7 +151,7 @@ private struct SilSignature {
   }
 }
 
-private func closing(_ open: String.Index, in text: String) -> String.Index? {
+func findClosing(_ open: String.Index, in text: String) -> String.Index? {
   var depth = 0
   for index in text[open...].indices {
     if text[index] == "(" { depth += 1 }

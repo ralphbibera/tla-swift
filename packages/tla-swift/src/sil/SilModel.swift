@@ -148,7 +148,7 @@ func tupleTypes(_ list: String) -> [String] {
 }
 
 /// The length of the `name: ` that a part of a tuple starts with.
-private func labelLength(_ part: String) -> Int? {
+func labelLength(_ part: String) -> Int? {
   let label = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
   return !label.isEmpty && part.dropFirst(label.count).hasPrefix(": ") ? label.count + 2 : nil
 }
@@ -738,6 +738,17 @@ private func quantify(
     let choices = zip(names, domains).map { "\($0) \\in \($1.all)" }
     return "\\E \(choices.joined(separator: ", ")) : "
   }
+  let (sets, isPaired) = chooseSets(domains)
+  if !isPaired {
+    return "\\E " + zip(names, sets).map { "\($0) \\in \($1)" }.joined(separator: ", ") + " : "
+  }
+  return "\\E silAt \\in 1..2 : \\E "
+    + zip(names, sets).map { "\($0) \\in SilPick(\($1), silAt)" }.joined(separator: ", ")
+    + " : "
+}
+
+/// The sets to combine, and whether only two combinations of their values are tried.
+private func chooseSets(_ domains: [SilDomain]) -> (sets: [String], isPaired: Bool) {
   var sizes = domains.map(\.size)
   var sets = domains.map(\.all)
   func shrink(_ indices: [Int], to limit: Int) -> Bool {
@@ -751,12 +762,33 @@ private func quantify(
     return true
   }
   _ = shrink(domains.indices.filter { domains[$0].isBuilt }, to: 100)
-  if shrink(Array(domains.indices), to: 2500) {
-    return "\\E " + zip(names, sets).map { "\($0) \\in \($1)" }.joined(separator: ", ") + " : "
-  }
-  return "\\E silAt \\in 1..2 : \\E "
-    + zip(names, domains).map { "\($0) \\in SilPick(\($1.few), silAt)" }.joined(separator: ", ")
-    + " : "
+  if shrink(Array(domains.indices), to: 2500) { return (sets, false) }
+  return (domains.map(\.few), true)
+}
+
+/// A rule about plain values, with the values to try for each parameter.
+private struct SilTrial {
+  let rule: SilFunction
+  let names: [String]
+  let sets: [SilDomain]
+}
+
+/// Whether a rule takes values and none of them has functions that change it.
+private func takesPlainValues(_ rule: SilFunction, in module: SilModule) -> Bool {
+  let types = SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type }
+  return !types.isEmpty
+    && !types.contains { type in
+      guard let nominal = module.nominals[type] else { return false }
+      let owner = type.prefix { $0 != "<" }
+      return nominal.kind == .object
+        || module.functions.values.contains { function in
+          guard function.type.contains("@inout "),
+            let last = SilTranslator.parameterTypes(function.type).last
+          else { return false }
+          let (own, isInout) = removeAttributes(last)
+          return isInout && !function.isLibrary && own.prefix { $0 != "<" } == owner
+        }
+    }
 }
 
 private let silMemberwiseNote = "code in the module that calls "
@@ -915,7 +947,7 @@ func makeSilModel(
   }
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
   let candidates = callableFunctions(module)
-  let rules = try ruleNames.map { name -> SilFunction in
+  let tagged = try ruleNames.map { name -> SilFunction in
     let matches = candidates.filter { shortName($0) == name }
     let topLevel = matches.filter { !$0.name.contains(".") }
     if topLevel.count == 1 { return topLevel[0] }
@@ -932,13 +964,25 @@ func makeSilModel(
     }
     return rule
   }
+  let laws = tagged.filter { rule in
+    tags.properties[shortName(rule)] == .always && tags.previous[shortName(rule)] == nil
+      && takesPlainValues(rule, in: module)
+      && !usesVariables(findReachable([rule.symbol], in: module))
+  }
+  for law in laws {
+    let copy = makeSpokenCopy(law)
+    module.functions[copy.symbol] = copy
+  }
+  let rules = tagged.filter { rule in !laws.contains { $0.symbol == rule.symbol } }
+  /// Whether the file has no state that a rule looks at.
+  let isStateless = rules.isEmpty && !laws.isEmpty && tags.initial.isEmpty
   let checks = ruleNames.filter { tags.properties[$0] != .view }
   guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
     throw SilError(
       description: "no rule to check: put /// @always above a function that returns Bool")
   }
   var targets: [String: SilFunction] = [:]
-  for rule in rules {
+  for rule in tagged {
     let mapping: String?
     switch tags.properties[shortName(rule)] {
     case .refines: mapping = "@refines"
@@ -959,6 +1003,12 @@ func makeSilModel(
     guard returnedType(rule) == "Bool" else {
       throw SilError(description: "\(rule.name) must return Bool")
     }
+    if laws.contains(where: { $0.symbol == rule.symbol }) {
+      guard !rule.isAsync, !rule.type.contains("@error"), !rule.type.contains("@inout") else {
+        throw SilError(
+          description: "\(rule.name) must not be async, throw or take inout parameters")
+      }
+    }
     if case .leadsTo(let target) = tags.properties[shortName(rule)] {
       let found = module.order.compactMap { module.functions[$0] }.filter {
         $0.name.hasPrefix(target + "(") && !$0.isLibrary && !$0.isForeign && $0.type == rule.type
@@ -976,7 +1026,10 @@ func makeSilModel(
     SilTranslator.parameterTypes(function.type).map(removeAttributes)
   }
   let stateType =
-    tags.initial.isEmpty && !rules.contains(where: { parameters($0).isEmpty })
+    tags.initial.isEmpty
+      && !rules.contains(where: {
+        parameters($0).isEmpty || takesPlainValues($0, in: module)
+      })
     ? abstract?.state ?? rules.first.flatMap { parameters($0).first?.type } : nil
   for rule in rules where stateType != nil && parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
@@ -1044,9 +1097,10 @@ func makeSilModel(
     }
   }
 
-  let predicates = rules + ruleNames.compactMap { targets[$0] }
+  let predicates = tagged + ruleNames.compactMap { targets[$0] }
   var candidateActions: [SilAction] = []
-  for function in own where !predicates.contains(where: { $0.symbol == function.symbol }) {
+  for function in own
+  where !isStateless && !predicates.contains(where: { $0.symbol == function.symbol }) {
     let types = parameters(function)
     if let stateType, let stateName {
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<"),
@@ -1098,7 +1152,7 @@ func makeSilModel(
       }
     }
   }
-  if candidateActions.isEmpty, leftOut.isEmpty {
+  if candidateActions.isEmpty, leftOut.isEmpty, !isStateless {
     if let abstract {
       throw SilError(description: "\(abstract.state) has no function that changes it")
     }
@@ -1141,7 +1195,7 @@ func makeSilModel(
       return nil
     } catch let error as SilError { return error.description } catch { return "\(error)" }
   }
-  let checked = candidateActions.map(\.function) + rules + starts
+  let checked = candidateActions.map(\.function) + tagged + starts
   try checkSilConcurrency(findReachable(checked.map(\.symbol), in: module))
   try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
@@ -1223,7 +1277,9 @@ func makeSilModel(
         "no function that changes the state can be called: \(leftOut.joined(separator: "; "))")
   }
 
-  for name in Set(tags.fairness.keys).union(tags.bounds.keys).sorted() {
+  let lawNames = laws.map(shortName)
+  for name in Set(tags.fairness.keys).union(tags.bounds.keys).sorted()
+  where tags.fairness[name] != nil || !lawNames.contains(name) {
     guard actions.filter({ shortName($0.function) == name }).count == 1 else {
       throw SilError(
         description:
@@ -1231,11 +1287,11 @@ func makeSilModel(
       )
     }
   }
-  for (index, action) in actions.enumerated() {
-    let name = shortName(action.function)
-    guard let bounds = tags.bounds[name] else { continue }
+  func bounded(_ name: String, _ types: [String], _ sets: [SilDomain]) throws -> [SilDomain] {
+    guard let bounds = tags.bounds[name] else { return sets }
+    var sets = sets
     var matched: Set<Int> = []
-    for (offset, type) in action.parameters.enumerated() {
+    for (offset, type) in types.enumerated() {
       var selected: [SilBound] = []
       for (position, entry) in bounds.enumerated() where entry.index == nil || entry.index == offset
       {
@@ -1251,12 +1307,34 @@ func makeSilModel(
           selected.append(entry.bound)
         }
       }
-      if !selected.isEmpty { domains[index][offset] = try values.bounded(type, selected) }
+      if !selected.isEmpty { sets[offset] = try values.bounded(type, selected) }
     }
     guard matched.count == bounds.count else {
       throw SilError(
         description: "a bound on \(name) does not match any parameter of the required type")
     }
+    return sets
+  }
+  for (index, action) in actions.enumerated() {
+    domains[index] = try bounded(
+      shortName(action.function), action.parameters, domains[index])
+  }
+  /// The values to try for the parameters of a function that is not an action.
+  func sample(_ function: SilFunction, _ types: [String]) throws -> [SilDomain] {
+    do {
+      return try bounded(
+        shortName(function), types, types.map { try values.parameter($0, isBeforeCalls: true) })
+    } catch let error as SilError {
+      throw SilError(description: "\(function.name) \(error.description)")
+    }
+  }
+  let trials = try laws.map { law -> SilTrial in
+    let names = valueNames(try declaredParameters(law, in: module))
+    let sets = try sample(law, parameters(law).map(\.type))
+    guard names.count == sets.count else {
+      throw SilError(description: "the parameters of \(law.name) are not translated yet")
+    }
+    return SilTrial(rule: law, names: names, sets: sets)
   }
   var startDomains: [[SilDomain]] = []
   var usedStarts: [SilFunction] = []
@@ -1310,12 +1388,13 @@ func makeSilModel(
 
   let called = actions.map(\.function) + predicates + usedStarts
   let globals = try findGlobalStarts(
-    stateType == nil
+    stateType == nil && !isStateless
       ? nil
       : globalSymbols(findReachable(called.map(\.symbol), in: module)).union(values.constants),
     in: module, translator)
-  let hasGlobals = stateType == nil || !globals.isEmpty
-  let hasHeap = (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
+  let hasGlobals = !isStateless && (stateType == nil || !globals.isEmpty)
+  let hasHeap =
+    !isStateless && (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
   let globalTypes = globals.map { start in
     module.globals.first { translator.globalField($0.symbol) == start.field }?.type ?? ""
   }
@@ -1325,7 +1404,7 @@ func makeSilModel(
     || (globalTypes + (stateType.map { [$0] } ?? [])).contains {
       module.nominals.canHoldObjects(String($0.drop { $0 == "$" }))
     }
-  translator.rules = Set(rules.map(\.symbol))
+  translator.rules = Set(tagged.map(\.symbol))
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
 
@@ -1347,7 +1426,7 @@ func makeSilModel(
   let variables =
     (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
     + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
-    + (hasChildren ? ["SilChildren"] : [])
+    + (hasChildren ? ["SilChildren"] : []) + (trials.isEmpty ? [] : [silTried])
   func call(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
   ) throws -> String {
@@ -1456,7 +1535,8 @@ func makeSilModel(
       "(\(refused.map { "(\($0))" }.joined(separator: " /\\ ")) /\\ Assert(FALSE, \"tla-swift can't check this: no value it tries makes a \(stateType)\"))"
     )
   }
-  if stateType == nil {
+  if isStateless { initial.append("TRUE") }
+  if stateType == nil, !isStateless {
     let prefix = bindings.isEmpty ? "" : "\\E " + bindings.joined(separator: ", ") + " : "
     initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
   }
@@ -1466,7 +1546,8 @@ func makeSilModel(
     "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
       + pools.map { " /\\ \($0.value) = {}" }.joined()
       + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : "")
-      + (hasChildren ? " /\\ SilChildren = <<>>" : ""))
+      + (hasChildren ? " /\\ SilChildren = <<>>" : "")
+      + (trials.isEmpty ? "" : " /\\ \(silTried) = <<>>"))
 
   if isDeadlockChecked, isScheduled {
     throw SilError(description: "-checkDeadlock with async calls is not translated yet")
@@ -1475,7 +1556,7 @@ func makeSilModel(
   let tuple = "<<\(variables.joined(separator: ", "))>>"
   let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
   var steps: [String] = []
-  var usedNames = Set(rules.map(shortName))
+  var usedNames = Set(tagged.map(shortName))
   for (action, sets) in zip(actions, domains) {
     let names = sets.indices.map { "p\($0 + 1)" }
     let function = action.function
@@ -1515,6 +1596,7 @@ func makeSilModel(
           ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
           : "\(pool)' = \(pool)")
     }
+    if !trials.isEmpty { updates.append("\(silTried)' = <<>>") }
     if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
     let invocation = try call(function, names + (stateType == nil ? [] : ["state"]))
     if isScheduled {
@@ -1543,6 +1625,39 @@ func makeSilModel(
   }
   body += schedule.definitions
   steps += schedule.steps
+  if isDeadlockChecked, !trials.isEmpty, !isStateless {
+    throw SilError(
+      description:
+        "-checkDeadlock is not translated yet for a file with rules about plain values: \(trials.map { shortName($0.rule) }.joined(separator: ", "))"
+    )
+  }
+  var lawConfig = ""
+  for trial in trials {
+    let name = shortName(trial.rule)
+    let names = trial.names.indices.map { "p\($0 + 1)" }
+    let fields = zip(trial.names, names).map { "\($0) |-> \($1)" }.joined(separator: ", ")
+    let head = "SilTry_\(name)(\(names.joined(separator: ", ")))"
+    let others = variables.filter { $0 != silTried }
+    body.append(
+      "\(head) ==\n  /\\ DOMAIN \(silTried) = {}"
+        + (isStateless ? "" : " /\\ TLCGet(\"level\") = 1")
+        + "\n  /\\ \(silTried)' = [\(name) |-> [\(fields)]]"
+        + (others.isEmpty ? "" : "\n  /\\ UNCHANGED <<\(others.joined(separator: ", "))>>"))
+    steps.append(quantify(names, trial.sets) + head)
+    schedule.labels["SilTry_\(name)"] = "\(name)"
+    let arguments = trial.names.map { "\(silTried).\(name).\($0)" }
+    func ask(_ function: SilFunction) throws -> String {
+      let made = try call(
+        function, arguments, globals: hasGlobals ? "G" : firstGlobals,
+        heap: hasHeap ? "H" : firstHeap)
+      return "(LET said == \(made) IN said.k = \"ret\" /\\ said.r)"
+    }
+    let isTried = "\"\(name)\" \\in DOMAIN \(silTried)"
+    let silent = silentInvariant(name, "\(isTried) => ~\(try ask(makeSpokenCopy(trial.rule)))")
+    body.append("\(name) ==\n  \(isTried) =>\n  \(try ask(trial.rule))")
+    body.append(silent.definition)
+    lawConfig += "INVARIANT \(name)\n" + silent.config
+  }
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   var config = "INIT Init\nNEXT Next\n"
@@ -1560,6 +1675,11 @@ func makeSilModel(
     config +=
       "CONSTANTS " + constantsForSymmetry.map { "\($0) = \($0)" }.joined(separator: " ")
       + "\nSYMMETRY SilPerms\n"
+  }
+  config += lawConfig
+  if !trials.isEmpty, !isStateless {
+    body.append("SilUntried == DOMAIN \(silTried) = {}")
+    config += "CONSTRAINT SilUntried\n"
   }
   for rule in rules {
     let name = shortName(rule)
@@ -1725,14 +1845,14 @@ func makeSilModel(
   }
   let isBounded = stateType != nil && !hasLiveness
   if !hasLiveness && !isScheduled { body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)") }
-  if !isBounded && !isScheduled {
+  if !isBounded && !isScheduled && !isStateless {
     let message =
       hasLiveness
       ? "liveness requires a finite state graph, search exceeded 10000 distinct states"
       : silSearchLimit
     body.append("SilWithinStates == Assert(TLCGet(\"distinct\") <= 10000, \"\(message)\")")
   }
-  if !isScheduled {
+  if !isScheduled && !isStateless {
     config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
   }
 
@@ -1768,8 +1888,14 @@ func makeSilModel(
       module: text, config: config, notes: ["actions of \(abstract.state): \(names)"],
       modules: modules)
   }
-  var notes = ["state: \(stateType ?? fields.joined(separator: ", "))"]
-  if actions.isEmpty {
+  var notes = [
+    isStateless
+      ? "state: none, because no rule reads any"
+      : "state: \(stateType ?? fields.joined(separator: ", "))"
+  ]
+  if isStateless {
+    notes.append("actions: none")
+  } else if actions.isEmpty {
     notes.append("actions: none, because nothing outside changes it after its init")
   } else {
     notes.append("actions: \(actions.map(\.function.name).joined(separator: ", "))")
@@ -1801,6 +1927,19 @@ func makeSilModel(
   }
   notes.append("rules: \(checks.joined(separator: ", "))")
   notes += refinementNotes
+  let chosen = trials.map { chooseSets($0.sets) }
+  var listed =
+    try chosen.isEmpty
+    ? []
+    : listValues(
+      chosen.flatMap(\.sets), module: text,
+      constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined())[...]
+  for (trial, choice) in zip(trials, chosen) {
+    let values = trial.names.map { "\($0): \(listed.removeFirst())" }.joined(separator: "; ")
+    notes.append(
+      "tried: \(shortName(trial.rule)) with \(choice.isPaired ? "2 combinations of " : "")\(values)"
+    )
+  }
   for type in tags.symmetric {
     notes.append(
       "@symmetric merges permutations of \(type). A rule or call that singles out a case can hide a violation."
@@ -1851,9 +1990,11 @@ func makeSilModel(
       "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
   }
   notes.append(
-    isBounded || isScheduled
-      ? "search: every order of up to \(calls) calls"
-      : "search: all reachable states, without a call bound")
+    isStateless
+      ? "search: every combination of the values tried, and no others"
+      : isBounded || isScheduled
+        ? "search: every order of up to \(calls) calls"
+        : "search: all reachable states, without a call bound")
   if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules)

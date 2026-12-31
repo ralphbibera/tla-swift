@@ -3324,7 +3324,7 @@ extension SilFunction {
       }
   }
 
-  fileprivate func targets(_ block: SilBlock, in blocks: [SilBlock]) -> [String] {
+  func targets(_ block: SilBlock, in blocks: [SilBlock]) -> [String] {
     if registersMemoryPressure(block) { return [] }
     guard let last = block.instructions.last,
       [
