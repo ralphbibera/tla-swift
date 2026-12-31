@@ -62,6 +62,25 @@ test("compares the search and the gaps of a run that started again", (context) =
   assert.match(getComment(folder, ""), /other values of set\(_:\)/);
 });
 
+test("compares each check of a file with rules about several states", (context) => {
+  const folder = makeFolder(context);
+  const check = (type, action, end) =>
+    `Checking the rules about ${type}: ok${type}\nstate: ${type}\nactions: ${action}\nrules: ok${type}\nsearch: every order of up to 6 calls\nStarting... (now)\nFinished computing initial states: 1 distinct state generated at now.\n${end}\n`;
+  const pass = "Model checking completed. No error has been found.";
+  const cart = check("Cart", "Cart.add(_:), Cart.drop()", pass);
+  writeFileSync(join(folder, "base.txt"), `${cart}\n${check("Till", "Till.pay()", pass)}`);
+  writeFileSync(
+    join(folder, "head.txt"),
+    `${check("Cart", "Cart.add(_:)", pass)}\n${check("Till", "Till.pay()", "Error: Invariant okTill is violated.")}`,
+  );
+  writeFileSync(join(folder, "base.status"), "0\n");
+  writeFileSync(join(folder, "head.status"), "12\n");
+  const comment = getComment(folder, "");
+  assert.match(comment, /okTill/);
+  assert.match(comment, /`okTill` in `the rules about Till`/);
+  assert.match(comment, /No longer called in `the rules about Cart`: `Cart\.drop\(\)`/);
+});
+
 test("never calls a failure fixed when the head can't be checked", (context) => {
   const folder = makeFolder(context);
   swapSides(folder, "base-not-compiled");

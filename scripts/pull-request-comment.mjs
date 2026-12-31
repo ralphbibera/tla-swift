@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const MOST_CHARACTERS = 65_000;
 const MESSAGE_LIMITS = [4000, 500, 0];
-const SECTION = /^Checking (?:(.*\.tla) with .*\.cfg|(.*\.swift))$/;
+const SECTION = /^Checking (?:(.*\.tla) with .*\.cfg|(.*\.swift)|(the rules about [^:]+): .*)$/;
 const NAMED = [
   /^Error: (?:Invariant|Property|Action property) (.+) is violated(?: by the initial state:|\.)$/,
   /^Error: Temporal property (.+) was violated\.$/,
@@ -82,7 +82,14 @@ const readRun = (directory, side) => {
   const parts = [];
   for (const line of read("txt").split("\n")) {
     const heading = SECTION.exec(line);
-    if (heading !== null || parts.length === 0) {
+    const last = parts.at(-1);
+    if (heading?.[3] !== undefined) {
+      // A file with rules about several states has a check for each.
+      const source = last?.source ?? (last?.isState ? undefined : last?.file);
+      if (last?.lines.every((text) => text === "")) parts.pop();
+      const file = source === undefined ? heading[3] : `${source}, ${heading[3]}`;
+      parts.push({ file, source, isState: true, lines: [] });
+    } else if (heading !== null || last === undefined) {
       parts.push({ file: heading?.[1] ?? heading?.[2], lines: [] });
     }
     if (heading === null) parts.at(-1).lines.push(line);
