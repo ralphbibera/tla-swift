@@ -9,27 +9,38 @@ extension SilProofMaker {
     if isObject { try checkClass(nominal) }
     let domain = try proofRecord(nominal, in: module)
     let holds = "Holds\(number)"
-    try defineRules(rules, nominal, holds: holds, isObject: isObject)
+    let step = "Step\(number)"
+    try defineRules(rules, nominal, holds: holds, step: step, isObject: isObject)
+    let hasStep = rules.contains { SilTranslator.parameterTypes($0.type).count == 2 }
+    guard !hasStep || !isObject else {
+      throw SilError(
+        description: "a rule that compares two objects of \(type) is not translated for proofs yet")
+    }
+
     let open = coverage.openFields(of: nominal)
-    let functions = try findFunctions(nominal, open: open)
+    let functions = try findFunctions(nominal, open: open, hasStep: hasStep)
       .filter { function in !rules.contains { $0 === function } }
     try checkInits(nominal, functions)
     var made: [String] = []
+    var steps = 0
     for function in functions {
       let goal =
         isObject
-        ? try makeObjectGoal(function, nominal, holds)
-        : try makeValueGoal(function, nominal, holds)
-      if let goal { made.append(goal) }
+        ? try makeObjectGoal(function, nominal, domain, holds)
+        : try makeValueGoal(function, nominal, domain, holds, step: hasStep ? step : nil)
+      if let goal { made.append(goal.text) }
+      if goal?.hasStep == true { steps += 1 }
     }
     for field in open {
       let set = try fieldDomain(field, of: nominal)
       let after = "[before EXCEPT !.\(field) = new]"
+      let compared = hasStep ? " /\\ \(step)(before, \(after))" : ""
       made.append(
-        "\\A before \\in \(domain), new \\in \(set) : \(holds)(before) => \(holds)(\(after))"
+        "\\A before \\in \(domain), new \\in \(set) : \(holds)(before) => (\(holds)(\(after))\(compared))"
       )
+      steps += 1
     }
-    guard !made.isEmpty else {
+    guard !made.isEmpty, !hasStep || steps > 0 else {
       throw SilError(description: "found no call that makes or changes a \(type)")
     }
     goals += made
@@ -41,6 +52,11 @@ extension SilProofMaker {
     if !isObject, !nominal.constantFields.isEmpty {
       notes.append(
         "NOT COVERED by this result: an init that another file adds to \(type), which can set \(nominal.constantFields.sorted().joined(separator: ", "))"
+      )
+    }
+    for rule in rules where SilTranslator.parameterTypes(rule.type).count == 2 {
+      notes.append(
+        "Note: \(rule.name) compares \(type) before and after each call that changes it, and not any two values"
       )
     }
   }
@@ -67,9 +83,10 @@ extension SilProofMaker {
   }
 
   private func defineRules(
-    _ rules: [SilFunction], _ nominal: SilNominal, holds: String, isObject: Bool
+    _ rules: [SilFunction], _ nominal: SilNominal, holds: String, step: String, isObject: Bool
   ) throws {
-    var conditions: [String] = []
+    var single: [String] = []
+    var double: [String] = []
     for rule in rules {
       let constants = try readConstants(rule)
       if try checkBodies(of: rule, allowsObject: isObject).contains(where: {
@@ -77,15 +94,22 @@ extension SilProofMaker {
       }) {
         throw SilError(description: "the rule \(rule.name) makes or changes a \(nominal.name)")
       }
-      let arguments = isObject ? ["1"] : ["value"]
+      let isStep = SilTranslator.parameterTypes(rule.type).count == 2
+      let arguments = isObject ? ["1"] : isStep ? ["before", "after"] : ["value"]
       let result = call(rule, arguments, constants, heap: "<<value>>")
-      conditions.append("(\(result).k = \"ret\" /\\ \(result).r)")
+      let condition = "(\(result).k = \"ret\" /\\ \(result).r)"
+      if isStep { double.append(condition) } else { single.append(condition) }
     }
-    definitions.append("\(holds)(value) == \(conditions.joined(separator: " /\\ "))")
+    definitions.append(
+      "\(holds)(value) == \(single.isEmpty ? "TRUE" : single.joined(separator: " /\\ "))")
+    if !double.isEmpty {
+      definitions.append(
+        "\(step)(before, after) == after = before \\/ (\(double.joined(separator: " /\\ ")))")
+    }
   }
 
   /// The inits, the members that change the value, and whatever else can break the rules.
-  private func findFunctions(_ nominal: SilNominal, open: [String]) throws
+  private func findFunctions(_ nominal: SilNominal, open: [String], hasStep: Bool) throws
     -> [SilFunction]
   {
     let type = nominal.name
@@ -99,7 +123,15 @@ extension SilProofMaker {
       if function.name.hasPrefix("\(type).init(") || function.name.hasPrefix("\(type).init<") {
         return true
       }
-      return !function.name.hasSuffix(".modify") && !plain.contains(function.name)
+      if function.name.hasSuffix(".modify") {
+        // One that isn't written out sets the property as its setter does.
+        let isStored = nominal.fields.contains { "\(type).\($0.name).modify" == function.name }
+        guard hasStep, !isStored, coverage.writesType(nominal, except: [], function) else {
+          return false
+        }
+        throw SilError(description: "\(function.name) is not translated for proofs yet")
+      }
+      return !plain.contains(function.name)
         && SilTranslator.parameterTypes(function.type).map(removeAttributes).contains {
           $0.isInout && $0.type == type
         }
@@ -132,8 +164,8 @@ extension SilProofMaker {
   }
 
   private func makeValueGoal(
-    _ function: SilFunction, _ nominal: SilNominal, _ holds: String
-  ) throws -> String? {
+    _ function: SilFunction, _ nominal: SilNominal, _ domain: String, _ holds: String, step: String?
+  ) throws -> (text: String, hasStep: Bool)? {
     let type = nominal.name
     let parameters = try readParameters(function, state: nominal)
     let constants = try readConstants(function)
@@ -141,6 +173,7 @@ extension SilProofMaker {
     try checkErrors(function, type)
     var results: [String] = []
     var assumed: [String] = []
+    var hasStep = false
     for (index, parameter) in parameters.types.enumerated() where parameter.type == type {
       let argument = parameters.arguments[index]
       assumed.append("\(holds)(\(argument))")
@@ -148,6 +181,10 @@ extension SilProofMaker {
         continue
       }
       results.append("\(holds)(done.c\(id))")
+      if let step {
+        results.append("\(step)(\(argument), done.c\(id))")
+        hasStep = true
+      }
     }
     let returned = returnedType(function)
     if returned == type {
@@ -162,13 +199,14 @@ extension SilProofMaker {
     guard !results.isEmpty else { return nil }
     let conditions = assumed + ["done.k \\in {\"ret\", \"throw\"}"]
     let result = call(function, parameters.arguments, constants)
-    return makeTheorem(parameters.domains, result, conditions, results)
+    let text = makeTheorem(parameters.domains, result, conditions, results)
+    return (text, hasStep)
   }
 
   /// The heap holds one object. No other reference to it can be used during the call.
   private func makeObjectGoal(
-    _ function: SilFunction, _ nominal: SilNominal, _ holds: String
-  ) throws -> String? {
+    _ function: SilFunction, _ nominal: SilNominal, _ domain: String, _ holds: String
+  ) throws -> (text: String, hasStep: Bool)? {
     let type = nominal.name
     let isInit = function.name.hasPrefix("\(type).init(")
     let parameters = try readParameters(function, state: nominal)
@@ -199,7 +237,7 @@ extension SilProofMaker {
     let conditions =
       isInit ? ["done.k = \"ret\""] : ["\(holds)(\(object))", "done.k \\in {\"ret\", \"throw\"}"]
     let results = (isInit ? ["done.r = 1"] : []) + ["\(holds)(done.h[1])"]
-    return makeTheorem(domains, result, conditions, results)
+    return (makeTheorem(domains, result, conditions, results), false)
   }
 
   private func makeTheorem(

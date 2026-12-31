@@ -187,7 +187,7 @@ final class SilProofMaker {
         global.append(rule)
         continue
       }
-      guard types.count == 1,
+      guard types.count <= 2, types.allSatisfy({ $0 == first }),
         let nominal = module.nominals[first], nominal.kind != .enumeration
       else {
         plain.append(rule)

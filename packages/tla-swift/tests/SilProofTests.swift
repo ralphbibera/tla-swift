@@ -474,4 +474,38 @@ final class SilProofTests: XCTestCase {
       assertRefused("/// @always\n" + rule, reason)
     }
   }
+
+  func testStepRules() async throws {
+    try requireSolver()
+    func account(_ body: String, _ rule: String) -> String {
+      """
+      struct Late: Error {}
+      struct Account {
+        private(set) var balance: Int
+        init() { balance = 0 }
+        \(body)
+      }
+      /// @always
+      func moves(_ before: Account, _ after: Account) -> Bool { \(rule) }
+      """
+    }
+    let grows = "before.balance <= after.balance"
+    let add = "mutating func add(_ n: Int) { if n > 0 { balance += n } }"
+    try await assertProved(account(add, grows))
+    try await assertNotProved(account(add + "\nmutating func reset() { self = Account() }", grows))
+    try await assertNotProved(
+      account(
+        "mutating func add(_ n: Int) throws { balance -= 1; if n > 0 { throw Late() } }", grows))
+    // Two calls that each keep the rule make one call that breaks it.
+    try await assertNotProved(
+      account(
+        "mutating func one() { balance += 1 }\nmutating func two() { one(); one() }",
+        "after.balance <= before.balance + 1"))
+    assertRefused(
+      """
+      struct Pair { let x: Int }
+      /// @always
+      func same(_ a: Pair, _ b: Pair) -> Bool { a.x == b.x }
+      """, "found no call")
+  }
 }
