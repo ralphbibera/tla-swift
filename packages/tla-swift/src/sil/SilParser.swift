@@ -153,6 +153,8 @@ struct SilModule {
   var copies: [String: SilCopy] = [:]
   /// The names of library functions whose symbols differ between compilers and systems.
   var libraryNames: [String: String] = [:]
+  /// The functions that `@Observable` added, such as `Model.access`.
+  var observationFunctions: Set<String> = []
   /// The protocols that the program declares.
   var protocols: Set<String> = []
   /// What became of each generic function that code outside can call.
@@ -390,6 +392,10 @@ func parseSil(_ text: String) throws -> SilModule {
     module.nominals[library.name] = nominal
   }
   var scope: [String] = []
+  /// The modifiers of each property that is a variable.
+  var accessedProperties: [String: Set<Substring>] = [:]
+  var observedStorage: Set<String> = []
+  var ownObservation: Set<String> = []
   var extensionAccess = ""
   var comment = ""
   var isolationNote = ""
@@ -559,6 +565,25 @@ func parseSil(_ text: String) throws -> SilModule {
         module.protectedGlobals.insert(isStatic ? "static \(owner).\(name)" : String(name))
       }
     }
+    if let name = declaredName(line).map({ $0.prefix { $0 != "(" } }),
+      ["access", "withMutation", "shouldNotifyObservers"].contains(name)
+    {
+      if isWrittenByObservable(line) {
+        module.observationFunctions.insert("\(owner).\(name)")
+      } else {
+        ownObservation.insert("\(owner).\(name)")
+      }
+    }
+    if line.hasSuffix(") init(initialValue)"),
+      let name = silBetween(line, "@storageRestrictions(initializes: ", ")")
+    {
+      observedStorage.insert("\(owner).\(name)")
+    }
+    if !isStatic, let property = line.range(of: " var ") {
+      let name = line[property.upperBound...].prefix { $0 != ":" }
+      accessedProperties["\(owner).\(name)"] = Set(
+        line[..<property.lowerBound].split(separator: " "))
+    }
     if line.contains("@_hasStorage"), !isStatic {
       let marker = line.contains(" let ") ? " let " : " var "
       if let range = line.range(of: marker),
@@ -640,5 +665,7 @@ func parseSil(_ text: String) throws -> SilModule {
       }
     }
   }
+  module.observationFunctions.subtract(ownObservation)
+  module.nameObservedStorage(accessedProperties, storage: observedStorage)
   return module
 }

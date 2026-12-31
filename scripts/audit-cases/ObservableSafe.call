@@ -1,0 +1,1 @@
+let c = Cart(); c.add(1); c.add(2); c.clear(); print(ok(c))

@@ -72,7 +72,7 @@ func isSilDescribed(_ symbol: String) -> Bool {
     || silArrayAccessors.contains(symbol)
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
-    || silFoundationLibrary[symbol] != nil
+    || silFoundationLibrary[symbol] != nil || SilObservation.isDescribed(symbol)
     || silDictionaryAccessors[symbol] != nil || silPureCalls[symbol] != nil
     || silOrderRefusal(symbol) != nil || silOrderedIterators[symbol] != nil
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
@@ -2084,7 +2084,10 @@ final class SilTranslator {
           symbols[id] = .address(Place(root: "h", steps: [.pointer("v\(id)")]))
           return
         }
-        if instruction.name == "ref_element_addr" {
+        if field == SilObservation.registrar {
+          current["c\(id)"] = "0"
+          symbols[id] = .address(Place(root: "c\(id)"))
+        } else if instruction.name == "ref_element_addr" {
           symbols[id] = .address(
             Place(root: "h", steps: [.index(try value(ids[0])), .field(field)]))
         } else {
@@ -2764,7 +2767,17 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
-      if let template = silLibrary[base] ?? silFloatLibrary[base] ?? silFoundationLibrary[base] {
+      if let place = SilObservation.closurePlace(base), let open = text.firstIndex(of: "(") {
+        try runOnce(arguments, place, tail: String(text[open...]), instruction)
+        return
+      }
+      if owner.module.comparesForNotice(owner.module.functions[symbol]) {
+        bind(instruction, "TRUE")
+        return
+      }
+      if let template = silLibrary[base] ?? silFloatLibrary[base] ?? silFoundationLibrary[base]
+        ?? SilObservation.result(base)
+      {
         let hasResultAddress = text.contains("-> @out ")
         let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
         var expression = template
@@ -4190,6 +4203,22 @@ final class SilTranslator {
     }
 
     /// Array elements changed in place. The yielded address is the element itself.
+    /// Calls the closure given to `withMutation` or `withAnimation`, which pass on its result and
+    /// its error.
+    private func runOnce(
+      _ arguments: [Int], _ place: Int, tail: String, _ instruction: SilInstruction
+    ) throws {
+      let results = tail.contains("-> @out ") || tail.contains("-> (@out ") ? 1 : 0
+      guard arguments.count > place + results else { throw fail(instruction.text) }
+      let given = arguments.prefix(results).map { "%\($0)" }.joined()
+      let rest = silBetween(tail + "\u{0}", " : $", "\u{0}") ?? ""
+      try translateCall(
+        SilInstruction(
+          results: instruction.results, name: instruction.name,
+          text: "%\(arguments[arguments.count - 1 - place])(\(given)) : $\(rest)",
+          isTupleResult: instruction.isTupleResult))
+    }
+
     func translateYield(_ instruction: SilInstruction) throws {
       let ids = instruction.operands
       guard case .function(let symbol) = try symbol(ids[0]) else {

@@ -1,0 +1,1 @@
+let m = M(); m.go(); print(ok(m))

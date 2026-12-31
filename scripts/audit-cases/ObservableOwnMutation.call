@@ -1,0 +1,1 @@
+let m = M(); m.up(); m.set(); print(ok(m))

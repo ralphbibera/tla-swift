@@ -201,6 +201,7 @@ func silArguments(_ type: String) -> [String] {
 func callableFunctions(_ module: SilModule) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isPrivate && !isSilCopy(function.symbol) && !function.isLibrary
+      && !module.isMadeForObservation(function)
       && !function.isGlobalAccessor && !function.isForeign
       && !isAccessor(function.name) && !function.name.contains(".__derived_")
       && ![
@@ -1785,6 +1786,8 @@ func makeSilModel(
   var starts: [SilFunction] = []
   var makers: [SilFunction] = []
   var uncoveredStarts: [String] = []
+  /// The object of a class that code outside can't make another one of.
+  var shared: SilGlobal?
   var outside = other.outside + module.genericLimits
   if let stateType, let stateName {
     starts = own.filter { function in
@@ -1799,8 +1802,14 @@ func makeSilModel(
     let canCallInit = module.declarations.contains {
       $0.owner == stateName && !$0.isPrivate && $0.text.contains("init")
     }
+    if starts.isEmpty, isObject, driver == nil {
+      shared = module.globals.first {
+        $0.isConstant && !$0.isPrivate && $0.type == stateType
+          && $0.name == "static \(stateName).\(SilTranslator.identifier($0.name))"
+      }
+    }
     guard
-      !starts.isEmpty || module.nominals[stateType]?.kind == .enumeration
+      !starts.isEmpty || shared != nil || module.nominals[stateType]?.kind == .enumeration
         || (!makers.isEmpty && !canCallInit)
     else { throw SilMissingInit(type: stateType) }
     // Any code can write a case, so no init or function makes another value.
@@ -2219,7 +2228,8 @@ func makeSilModel(
   let globals = try findGlobalStarts(
     stateType == nil && !isStateless
       ? nil
-      : globalSymbols(findReachable(called.map(\.symbol), in: module)).union(values.constants),
+      : globalSymbols(findReachable(called.map(\.symbol), in: module)).union(values.constants)
+        .union(shared.map { [$0.symbol] } ?? []),
     in: module, translator)
   let hasGlobals =
     !isStateless
@@ -2414,7 +2424,12 @@ func makeSilModel(
       "(state \\in \(enumStart.all)" + (hasGlobals ? " /\\ G = \(firstGlobals)" : "")
         + (hasHeap ? " /\\ H = \(firstHeap)" : "") + noObjects + ")")
   }
-  if let stateType, canAllFail, enumStart == nil {
+  if let shared, usedStarts.isEmpty {
+    initial.append(
+      "(state = \(firstGlobals).\(translator.globalField(shared.symbol)) /\\ G = \(firstGlobals) /\\ H = \(firstHeap)\(noObjects))"
+    )
+  }
+  if let stateType, canAllFail, enumStart == nil, shared == nil {
     initial.append(
       "(\(refused.map { "(\($0))" }.joined(separator: " /\\ ")) /\\ Assert(FALSE, \"tla-swift can't check this: no value it tries makes a \(stateType)\"))"
     )
@@ -3038,7 +3053,10 @@ func makeSilModel(
   text += values.definitions.joined(separator: "\n\n") + "\n\n"
   text += body.joined(separator: "\n\n") + "\n\n====\n"
   let fields = module.globals.map { translator.globalField($0.symbol) }
-    .filter { field in globals.contains { $0.field == field } }
+    .filter { field in
+      globals.contains { $0.field == field }
+        && field != shared.map { translator.globalField($0.symbol) }
+    }
   if let abstract {
     let names = actions.map(\.function.name).joined(separator: ", ")
     return SilModel(

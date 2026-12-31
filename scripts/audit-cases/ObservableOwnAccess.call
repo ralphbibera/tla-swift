@@ -1,0 +1,1 @@
+let m = Own(); m.up(); print(ok(m))
