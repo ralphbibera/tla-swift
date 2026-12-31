@@ -3,21 +3,21 @@ node [shape=box,style=rounded]
 nodesep=0.35;
 subgraph cluster_graph {
 color="white";
--1385892655904520661 [label="G = [n |-> 0]",style = filled]
--1385892655904520661 -> -6667919330303938678 [label="up",color="black",fontcolor="black"];
--6667919330303938678 [label="G = [n |-> 1]",tooltip="G = [n |-> 1]"];
--6667919330303938678 -> 8332054507094332777 [label="up",color="black",fontcolor="black"];
-8332054507094332777 [label="G = [n |-> 2]",tooltip="G = [n |-> 2]"];
-8332054507094332777 -> 4329080912428154056 [label="up",color="black",fontcolor="black"];
-4329080912428154056 [label="G = [n |-> 3]",tooltip="G = [n |-> 3]"];
-4329080912428154056 -> -5808812585879978260 [label="up",color="black",fontcolor="black"];
--5808812585879978260 [label="G = [n |-> 4]",tooltip="G = [n |-> 4]"];
--5808812585879978260 -> -2247180832471591091 [label="up",color="black",fontcolor="black"];
--2247180832471591091 [label="G = [n |-> 5]",tooltip="G = [n |-> 5]"];
-{rank = same; -1385892655904520661;}
-{rank = same; -6667919330303938678;}
-{rank = same; 8332054507094332777;}
-{rank = same; 4329080912428154056;}
-{rank = same; -5808812585879978260;}
+3784274238398367873 [label="n = 0",style = filled]
+3784274238398367873 -> -5395716440639987273 [label="up",color="black",fontcolor="black"];
+-5395716440639987273 [label="n = 1",tooltip="n = 1"];
+-5395716440639987273 -> -1242177802352376460 [label="up",color="black",fontcolor="black"];
+-1242177802352376460 [label="n = 2",tooltip="n = 2"];
+-1242177802352376460 -> 8023168217216707650 [label="up",color="black",fontcolor="black"];
+8023168217216707650 [label="n = 3",tooltip="n = 3"];
+8023168217216707650 -> 6447481877814938866 [label="up",color="black",fontcolor="black"];
+6447481877814938866 [label="n = 4",tooltip="n = 4"];
+6447481877814938866 -> -2818989788476791356 [label="up",color="black",fontcolor="black"];
+-2818989788476791356 [label="n = 5",tooltip="n = 5"];
+{rank = same; 3784274238398367873;}
+{rank = same; -5395716440639987273;}
+{rank = same; -1242177802352376460;}
+{rank = same; 8023168217216707650;}
+{rank = same; 6447481877814938866;}
 }
 }

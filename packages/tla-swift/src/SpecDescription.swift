@@ -9,6 +9,8 @@ final class SpecAction {
   var context: [(String, Value)]
   var expression: Expression
   var scope: Scope?
+  /// How a Swift program names the step.
+  var programLabel: String?
 
   init(
     name: String, location: SourceLocation, head: SourceRange?, body: SourceRange?,
@@ -25,9 +27,11 @@ final class SpecAction {
   }
 
   func copy() -> SpecAction {
-    SpecAction(
+    let copy = SpecAction(
       name: name, location: location, head: head, body: body, parameters: parameters,
       context: context, expression: expression, scope: scope)
+    copy.programLabel = programLabel
+    return copy
   }
 }
 

@@ -56,7 +56,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 tried = <<>>
 
-State 2: <atLeastB>
+State 2: <atLeastB(-3, -2)>
 tried = [atLeastB |-> [a |-> -3, b |-> -2]]
 
 9 states generated, 9 distinct states found, 7 states left on queue.
@@ -170,21 +170,20 @@ search: every order of up to 6 calls
 Error: Invariant withdrawn is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ tried = <<>>
-/\ state = [balance |-> 2]
+balance = 2
 
-State 2: <withdraw_breaks_withdrawn(2) line 157, col 3 to line 164, col 255 of module Program>
+State 2: <withdraw(2) breaks withdrawn>
+/\ balance = 1
 /\ tried = [ withdrawn |->
       [ call |-> "withdraw",
         arguments |-> [amount |-> 2],
         alsoModified |-> {},
         returned |-> 1 ] ]
-/\ state = [balance |-> 1]
 
 9 states generated, 3 distinct states found, 1 states left on queue.
 ```
 
-The last step names the broken contract. `tried` holds the call with its arguments and what it returned, and a call that threw has `threw` instead. The `state` lines show the state before and after. Here the withdrawal of 2 took 1.
+The last step names the broken contract. `tried` holds the call with its arguments and what it returned, and a call that threw has `threw` instead. The `balance` lines show the state before and after. Here the withdrawal of 2 took 1.
 
 Add `modifies` and the names of the properties or global variables that the call may change, separated by commas. Write `modifies nothing` for a call that changes none. If the call changes another one, the contract fails and `alsoModified` lists it. To say that a value stays the same in some cases only, compare it before and after, as the `.failure` case does.
 
@@ -229,12 +228,12 @@ search: all reachable states, or every order of up to 6 calls if there are more 
 Error: Action property onlyGrows is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ G = [count |-> 0, total |-> 0]
-/\ tried = <<>>
+/\ total = 0
+/\ count = 0
 
-State 2: <record(-3) line 132, col 3 to line 134, col 18 of module Program>
-/\ G = [count |-> 1, total |-> -3]
-/\ tried = <<>>
+State 2: <record(-3)>
+/\ total = -3
+/\ count = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 ```

@@ -3,11 +3,11 @@ node [shape=box,style=rounded]
 nodesep=0.35;
 subgraph cluster_graph {
 color="white";
-2203617474846904332 [label="G = [a |-> 5]",style = filled]
-2203617474846904332 -> -2091649433801708623 [label="go",color="black",fontcolor="black"];
--2091649433801708623 [label="G = [a |-> 1]",tooltip="G = [a |-> 1]"];
--2091649433801708623 -> -2091649433801708623 [label="go",color="black",fontcolor="black"];
-{rank = same; 2203617474846904332;}
-{rank = same; -2091649433801708623;}
+-7837655533596962981 [label="a = 5",style = filled]
+-7837655533596962981 -> -9192910147207291610 [label="go",color="black",fontcolor="black"];
+-9192910147207291610 [label="a = 1",tooltip="a = 1"];
+-9192910147207291610 -> -9192910147207291610 [label="go",color="black",fontcolor="black"];
+{rank = same; -7837655533596962981;}
+{rank = same; -9192910147207291610;}
 }
 }

@@ -8,10 +8,12 @@ let silDefaultSlots = 2
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
 /// Swift package is compiled with the rest of its module.
 func compileSil(
-  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
+  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
+  trace: [ObservedState]? = nil
 ) throws -> SilModel {
   let models = try compileSilGroups(
-    paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked)
+    paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked,
+    trace: trace)
   guard models.count == 1 else {
     let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
     throw SilError(description: "\(titles) need a check of their own")
@@ -21,7 +23,8 @@ func compileSil(
 
 /// Makes a model for each state that the rules are about.
 func compileSilGroups(
-  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
+  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
+  trace: [ObservedState]? = nil
 ) throws -> [SilModel] {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
@@ -83,8 +86,11 @@ func compileSilGroups(
     func make(_ rung: SilRung, isDeferring: Bool) throws -> SilModel {
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
-        rung: rung, isDeferring: isDeferring, isPart: isPart, abstractPrograms: abstractPrograms)
-      if model.canNarrow, let next = model.isScheduled && rung == .all ? .few : rung.next {
+        rung: rung, isDeferring: isDeferring, isPart: isPart, trace: isPart ? nil : trace,
+        abstractPrograms: abstractPrograms)
+      if model.canNarrow, trace == nil,
+        let next = model.isScheduled && rung == .all ? .few : rung.next
+      {
         model.narrowed = [try make(next, isDeferring: isDeferring)]
       }
       if model.didDefer {

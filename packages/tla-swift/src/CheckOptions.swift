@@ -99,6 +99,8 @@ struct CheckOptions {
   var settings = CliSettings()
   /// Whether integers have 64 bits instead of the 32 that TLC has.
   var allowsWideIntegers = false
+  /// How to show the states of a Swift program.
+  var programView: SilView?
   var isTypedTierDisabled: Bool = false
 
   init(source: ModuleSource, config: Config) {

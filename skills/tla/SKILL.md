@@ -157,10 +157,10 @@ It prints a report and writes `chart.html`, `chart.svg`, `chart.mmd` and `report
 ```ts
 export const title = "Checkout";
 // One name, or a list that puts states inside a parent.
-export const state = (v) => [v.step.t, `${v.charges} charged`];
+export const state = (v) => [v.step, `${v.charges} charged`];
 // null hides the step.
 export const step = (action, before, after) => (action === "fail" ? null : action);
-export const group = (v) => v.step.t;
+export const group = (v) => v.step;
 export const colors = { paying: "orange", paid: "teal" };
 ```
 

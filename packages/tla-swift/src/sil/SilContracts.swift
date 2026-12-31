@@ -253,33 +253,31 @@ func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> 
 }
 
 /// The values in each set, as a reader of Swift would list them.
-func listValues(_ sets: [String], module: String, constants: String) throws -> [String] {
+func listValues(
+  _ sets: [String], module: String, constants: String, view: SilView, types: [String],
+  limit: Int = 8
+) throws -> [String] {
   let end = "\n\n====\n"
-  let prints = sets.map { "ASSUME PrintT(\($0))" }.joined(separator: "\n")
-  var printed: [String] = []
+  let definitions = sets.enumerated().map { "SilListed\($0) == \($1)" }.joined(separator: "\n")
   var options = CheckOptions(
-    source: .text(
-      String(module.dropLast(end.count)) + "\n\nSilNoStart == FALSE /\\ Init\n" + prints + end),
-    config: .text("INIT SilNoStart\nNEXT Next\n" + constants))
+    source: .text(String(module.dropLast(end.count)) + "\n\n" + definitions + end),
+    config: .text("INIT Init\nNEXT Next\n" + constants))
   options.allowsWideIntegers = true
   options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-  options.onPrint = { printed.append($0) }
-  let result = try parallelCheck(options)
-  guard result.status == .success, printed.count == sets.count else {
-    throw SilError(
-      description: "the values to try can't be listed: \(result.failure?.message ?? "")")
-  }
-  return printed.map { text in
-    let line = text.split(whereSeparator: \.isNewline).map {
-      $0.trimmingCharacters(in: .whitespaces)
-    }.joined(separator: " ")
-    if line == "BOOLEAN" || line == "{FALSE, TRUE}" { return "false, true" }
-    guard line.hasPrefix("{"), line.hasSuffix("}") else {
-      return line.replacingOccurrences(of: "..", with: "...")
+  let prepared = try prepareSearch(options, getCheckerConfigStrings(0))
+  return try sets.indices.map { index in
+    let set = try evaluate(
+      createIdentifier(getRootKey("SilListed\(index)", prepared.environment)),
+      Context(environment: prepared.environment, scope: nil, state: nil, next: nil))
+    if case .object(let object) = set, object.kind == .interval {
+      return try formatValue(set).replacingOccurrences(of: "..", with: "...")
     }
-    let values = silSplit(String(line.dropFirst().dropLast()))
-    let shown = values.prefix(8).joined(separator: ", ")
-    return values.count > 8 ? "\(shown) and \(values.count - 8) more" : shown
+    let values = try toFiniteSet(set).elements.map { value -> String in
+      if case .boolean(let isTrue) = value { return isTrue ? "true" : "false" }
+      return try view.format(view.resolve(value, index < types.count ? types[index] : "", nil))
+    }
+    let shown = values.prefix(limit).joined(separator: ", ")
+    return values.count > limit ? "\(shown) and \(values.count - limit) more" : shown
   }
 }
 

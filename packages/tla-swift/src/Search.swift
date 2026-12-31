@@ -548,6 +548,7 @@ final class Search {
       try state.getAssigned(index) ?? .object(createModelValue("null"))
     }
     let record = StateRecord(names: names, values: values)
+    if let programView = config.programView { record.programView = programView }
     guard let view else { return record }
     return setViewText(record) { level in try self.getViewText(view.expression, state, level) }
   }

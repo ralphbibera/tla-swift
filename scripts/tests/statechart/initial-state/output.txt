@@ -1,15 +1,15 @@
 TLC2 Version 0.0.28 (rev: tla-swift)
-Running breadth-first search Model-Checking with fp 74 and seed 82526926556882008 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 63297] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 98 and seed 1684952488495344816 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 30256] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
 state: a
 actions: go()
 rules: small
-search: all reachable states, without a call bound
-Starting... (2026-12-31 15:36:10)
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 02:07:43)
 Computing initial states...
 Error: Invariant small is violated by the initial state:
-G = [a |-> 5]
+a = 5
 
-Finished computing initial states: 1 distinct state generated at 2026-12-31 15:36:10.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 02:07:43.
 3 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.
-Finished in 00s at (2026-12-31 15:36:10)
+Finished in 00s at (2027-01-01 02:07:43)

@@ -5,7 +5,7 @@ Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and 
 - `-calls N` sets the call bound, normally six. For a program with async calls it sets how many calls of each async function run at once, normally two, and the checker starts up to `3 * N` calls. [Limits](/limits) explains when the checker uses it.
 - `tla sil -out generated Checkout.swift CheckoutRules.swift` also saves the generated files. See [How it works](/how-it-works).
 - `-github` adds a GitHub Actions error annotation on failure.
-- `-frame` prints the generated TLA+ module and its configuration before the check.
+- `-frame` prints the variables, the actions with the values of each parameter, and the rules before the check.
 - `tla same` [compares two functions](#compare-two-functions).
 - `tla tlapm` runs [proofs](/proving) with installed provers.
 
@@ -101,17 +101,33 @@ lamp = "on"
 
 ## Check a recorded execution
 
-Use `--trace` with a JSON array of steps or one JSON object per line. For example, `examples/app-code/Checkout.ndjson` records two attempts to charge a customer.
+`--trace <file>` checks whether the program allows a sequence of states that real code recorded. The checker follows the trace instead of searching every state. The file holds one step in JSON on each line, or a JSON array of steps.
 
-```jsonl
-{}
-{"action":"pay"}
-{"action":"finish"}
-{"action":"pay"}
-{"action":"finish"}
+Add this file to your app or test to record one. It writes a state as `JSONEncoder` does.
+
+```swift
+import Foundation
+
+struct Step<State: Encodable>: Encodable {
+  let action: String?
+  let state: State
+}
+
+func record<State: Encodable>(_ state: State, after action: String? = nil) throws {
+  let step = try JSONEncoder().encode(Step(action: action, state: state))
+  FileHandle.standardOutput.write(step + Data("\n".utf8))
+}
 ```
 
-The first object describes an initial state. Later objects can name an action, supply observed variables, or both. Omitted variables stay unconstrained. The checker keeps every matching path. A step without an action may leave the state unchanged.
+Call `try record(checkout)` at the start and `try record(checkout, after: "pay()")` after each call. Make the type `Encodable`. `examples/app-code/Checkout.ndjson` holds such a trace of two attempts to charge a customer:
+
+```jsonl
+{"state":{"charges":0,"step":"editing"}}
+{"action":"pay()","state":{"charges":0,"step":"paying"}}
+{"action":"finish()","state":{"charges":1,"step":"paid"}}
+{"action":"pay()","state":{"charges":1,"step":"paying"}}
+{"action":"finish()","state":{"charges":2,"step":"paid"}}
+```
 
 From the repository root, run the checkout with its rule and the recorded calls.
 
@@ -125,20 +141,96 @@ The last call raises the charge count to two. The command exits with status 12 a
 Error: Invariant chargesOnce is violated.
 ```
 
-A successful replay establishes that the model allows the observations and that the checked states satisfied the invariants. It does not check all executions or establish liveness. For Swift, use the generated action names and model variables. The checker does not record calls automatically or decode arbitrary Swift objects. Numeric observations must be integers.
+If the program doesn't allow the trace, the command names the first step that doesn't fit and exits with 15. Steps count from 0:
 
-## Print the generated module
+```text
+Error: The action pay() doesn't lead from step 1 of the trace to step 2. The closest that the spec comes: pay keeps step = "paying".
+```
 
-`-frame` prints the TLA+ module and its configuration before the notes. The `Next` definition shows the values that each parameter takes.
+A trace file that tla-swift can't read, or that names an unknown variable or action, exits with 255.
+
+A step is a state, or `{ "action", "args", "state" }`, where each key is optional:
+
+- **`action`** is the name of a function, with its arguments or without them: `acquire`, `acquire(_:)`, `acquire(.a)` or `acquire("a")`. A step without an action can also leave the state as it was.
+- **`args`** lists the arguments as JSON. Write them in `args` or in `action`, because the checker otherwise tries only the values that a search would try.
+- **`state`** holds the properties of the type that the rules take, or the global variables. A step constrains only what it holds. `JSONEncoder` leaves out a property that is `nil`, so an optional that some step holds counts as `nil` in the others.
+
+An enum is its raw value or the name of its case, a case with values is `{ "card": { "number": 7 } }`, a set is a list in any order, and an object of a class is its properties. A `Double` must be a multiple of 1/1024. Record a state after every action, because the checker doesn't fill in steps.
+
+### Trace a file with contracts
+
+In a file with `@contract`, each step after the first is a call of a function that has one. The checker evaluates the contract on the recorded values and doesn't run the function. Save this as `Counter.swift`.
+
+```swift
+var count = 0
+func increment(_ by: Int) -> Int { count += by; return count }
+
+/// @contract increment modifies count
+func incremented(_ by: Int, _ result: Int, _ before: (count: Int)) -> Bool {
+  count == before.count + by && result == count
+}
+```
+
+Save the trace as `counter.ndjson`.
+
+```jsonl
+{"count":0}
+{"action":"increment","args":[4],"returns":4,"state":{"count":4}}
+{"action":"increment","args":[2],"returns":6,"state":{"count":7}}
+```
+
+```shell
+tla Counter.swift --trace counter.ndjson
+```
+
+```text
+Error: The contract of increment doesn't allow the call from step 1 of the trace to step 2.
+Step 2 of the trace:
+increment(2) returns 6
+count = 7
+```
+
+The command exits with status 15. When every call keeps to its contract, it prints `The contracts allow the trace: all of its 3 steps keep to them.` A call has these keys:
+
+- **`action`** and **`args`**, with `null` for a closure.
+- **`returns`** with the result, or **`throws`** with the name of the error's case. A contract that reads how the call ended needs one of them.
+- **`calls`**: how the call used the closure it was given, as a list of `{ "args": [4], "returns": 7 }`.
+- **`state`** with every variable after the call.
+
+A state that breaks an `@always` rule exits with 12.
+
+`--trace` takes one spec and a file about one state. It doesn't combine with `-simulate`, `-generate`, `-dfid` or `-dump`. A trace check looks at no deadlock and no rule about the future. The checker doesn't stop when a call that the trace doesn't name crashes.
+
+## Write the error trace
+
+`-dumpTrace json <file>` writes the behavior that breaks a rule, with the calls, their arguments and the states as `JSONEncoder` writes them. A value that is `nil` is `null`. Other formats are for TLA+ modules.
+
+```shell
+tla examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift -dumpTrace json trace.json
+```
+
+```text
+"CounterExample written: trace.json"
+```
+
+## Print the actions and values
+
+`-frame` prints the variables, the actions with the values of each parameter, and the rules, before the notes. To see the whole TLA+ module, [write it to a folder](/how-it-works).
 
 ```shell
 tla -frame examples/swift-source/BankTransfer.swift
 ```
 
 ```text
+---- MODULE Frame ----
+VARIABLES checking, savings
 Next ==
-  \/ \E p1 \in -3..3 : transferToSavings(p1)
-  \/ \E p1 \in -3..3 : transferToChecking(p1)
+  \/ \E amount \in -3..3 : transferToSavings(amount)
+  \/ \E amount \in -3..3 : transferToChecking(amount)
+====
+RULES
+  keepsTotal
+  noOverdraft
 ```
 
 This example breaks its rule, so the command exits with status 12.

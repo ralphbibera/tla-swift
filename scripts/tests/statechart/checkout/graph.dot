@@ -3,56 +3,56 @@ node [shape=box,style=rounded]
 nodesep=0.35;
 subgraph cluster_graph {
 color="white";
-3673034060253616429 [label="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"none\"], charges |-> 0]",style = filled]
-3673034060253616429 -> -762253228564276647 [label="pay",color="black",fontcolor="black"];
--762253228564276647 [label="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 0]",tooltip="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 0]"];
-3673034060253616429 -> 3673034060253616429 [label="finish",color="black",fontcolor="black"];
-3673034060253616429 -> 3673034060253616429 [label="fail(\"a\")",color="black",fontcolor="black"];
-3673034060253616429 -> 3673034060253616429 [label="fail(\"\")",color="black",fontcolor="black"];
--762253228564276647 -> -762253228564276647 [label="pay",color="black",fontcolor="black"];
--762253228564276647 -> -4358135843266816622 [label="finish",color="black",fontcolor="black"];
--4358135843266816622 [label="state = [step |-> [t |-> \"paid\"], error |-> [t |-> \"none\"], charges |-> 1]",tooltip="state = [step |-> [t |-> \"paid\"], error |-> [t |-> \"none\"], charges |-> 1]"];
--762253228564276647 -> -2237935988270431451 [label="fail(\"a\")",color="black",fontcolor="black"];
--2237935988270431451 [label="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"a\"], charges |-> 0]",tooltip="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"a\"], charges |-> 0]"];
--762253228564276647 -> 8940135793708329541 [label="fail(\"\")",color="black",fontcolor="black"];
-8940135793708329541 [label="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"\"], charges |-> 0]",tooltip="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"\"], charges |-> 0]"];
--4358135843266816622 -> -6634738318733271258 [label="pay",color="black",fontcolor="black"];
--6634738318733271258 [label="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 1]",tooltip="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 1]"];
--4358135843266816622 -> -4358135843266816622 [label="finish",color="black",fontcolor="black"];
--4358135843266816622 -> -4358135843266816622 [label="fail(\"a\")",color="black",fontcolor="black"];
--4358135843266816622 -> -4358135843266816622 [label="fail(\"\")",color="black",fontcolor="black"];
--2237935988270431451 -> -762253228564276647 [label="pay",color="black",fontcolor="black"];
--2237935988270431451 -> -2237935988270431451 [label="finish",color="black",fontcolor="black"];
--2237935988270431451 -> -2237935988270431451 [label="fail(\"a\")",color="black",fontcolor="black"];
--2237935988270431451 -> -2237935988270431451 [label="fail(\"\")",color="black",fontcolor="black"];
-8940135793708329541 -> -762253228564276647 [label="pay",color="black",fontcolor="black"];
-8940135793708329541 -> 8940135793708329541 [label="finish",color="black",fontcolor="black"];
-8940135793708329541 -> 8940135793708329541 [label="fail(\"a\")",color="black",fontcolor="black"];
-8940135793708329541 -> 8940135793708329541 [label="fail(\"\")",color="black",fontcolor="black"];
--6634738318733271258 -> -6634738318733271258 [label="pay",color="black",fontcolor="black"];
--6634738318733271258 -> 4038898387905026579 [label="finish",color="black",fontcolor="black"];
-4038898387905026579 [label="state = [step |-> [t |-> \"paid\"], error |-> [t |-> \"none\"], charges |-> 2]",tooltip="state = [step |-> [t |-> \"paid\"], error |-> [t |-> \"none\"], charges |-> 2]"];
--6634738318733271258 -> -5299044546285992358 [label="fail(\"a\")",color="black",fontcolor="black"];
--5299044546285992358 [label="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"a\"], charges |-> 1]",tooltip="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"a\"], charges |-> 1]"];
--6634738318733271258 -> 3068917547354976058 [label="fail(\"\")",color="black",fontcolor="black"];
-3068917547354976058 [label="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"\"], charges |-> 1]",tooltip="state = [step |-> [t |-> \"editing\"], error |-> [t |-> \"some\", v |-> \"\"], charges |-> 1]"];
-4038898387905026579 -> 6369614362951159975 [label="pay",color="black",fontcolor="black"];
-6369614362951159975 [label="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 2]",tooltip="state = [step |-> [t |-> \"paying\"], error |-> [t |-> \"none\"], charges |-> 2]"];
-4038898387905026579 -> 4038898387905026579 [label="finish",color="black",fontcolor="black"];
-4038898387905026579 -> 4038898387905026579 [label="fail(\"a\")",color="black",fontcolor="black"];
-4038898387905026579 -> 4038898387905026579 [label="fail(\"\")",color="black",fontcolor="black"];
--5299044546285992358 -> -6634738318733271258 [label="pay",color="black",fontcolor="black"];
--5299044546285992358 -> -5299044546285992358 [label="finish",color="black",fontcolor="black"];
--5299044546285992358 -> -5299044546285992358 [label="fail(\"a\")",color="black",fontcolor="black"];
--5299044546285992358 -> -5299044546285992358 [label="fail(\"\")",color="black",fontcolor="black"];
-3068917547354976058 -> -6634738318733271258 [label="pay",color="black",fontcolor="black"];
-3068917547354976058 -> 3068917547354976058 [label="finish",color="black",fontcolor="black"];
-3068917547354976058 -> 3068917547354976058 [label="fail(\"a\")",color="black",fontcolor="black"];
-3068917547354976058 -> 3068917547354976058 [label="fail(\"\")",color="black",fontcolor="black"];
-{rank = same; 3673034060253616429;}
-{rank = same; -762253228564276647;}
-{rank = same; -4358135843266816622;-2237935988270431451;8940135793708329541;}
-{rank = same; -6634738318733271258;}
-{rank = same; -5299044546285992358;4038898387905026579;3068917547354976058;}
+3157904199123767375 [label="/\\ step = \"editing\"\n/\\ charges = 0\n/\\ error = nil",style = filled]
+3157904199123767375 -> -3612154276079912122 [label="pay",color="black",fontcolor="black"];
+-3612154276079912122 [label="/\\ step = \"paying\"\n/\\ charges = 0\n/\\ error = nil",tooltip="/\\ step = \"paying\"\n/\\ charges = 0\n/\\ error = nil"];
+3157904199123767375 -> 3157904199123767375 [label="finish",color="black",fontcolor="black"];
+3157904199123767375 -> 3157904199123767375 [label="fail(\"a\")",color="black",fontcolor="black"];
+3157904199123767375 -> 3157904199123767375 [label="fail(\"\")",color="black",fontcolor="black"];
+-3612154276079912122 -> -3612154276079912122 [label="pay",color="black",fontcolor="black"];
+-3612154276079912122 -> -3540521084304796285 [label="finish",color="black",fontcolor="black"];
+-3540521084304796285 [label="/\\ step = \"paid\"\n/\\ charges = 1\n/\\ error = nil",tooltip="/\\ step = \"paid\"\n/\\ charges = 1\n/\\ error = nil"];
+-3612154276079912122 -> -1204460642217355045 [label="fail(\"a\")",color="black",fontcolor="black"];
+-1204460642217355045 [label="/\\ step = \"editing\"\n/\\ charges = 0\n/\\ error = \"a\"",tooltip="/\\ step = \"editing\"\n/\\ charges = 0\n/\\ error = \"a\""];
+-3612154276079912122 -> -1279581457137438358 [label="fail(\"\")",color="black",fontcolor="black"];
+-1279581457137438358 [label="/\\ step = \"editing\"\n/\\ charges = 0\n/\\ error = \"\"",tooltip="/\\ step = \"editing\"\n/\\ charges = 0\n/\\ error = \"\""];
+-3540521084304796285 -> 3827779128632326932 [label="pay",color="black",fontcolor="black"];
+3827779128632326932 [label="/\\ step = \"paying\"\n/\\ charges = 1\n/\\ error = nil",tooltip="/\\ step = \"paying\"\n/\\ charges = 1\n/\\ error = nil"];
+-3540521084304796285 -> -3540521084304796285 [label="finish",color="black",fontcolor="black"];
+-3540521084304796285 -> -3540521084304796285 [label="fail(\"a\")",color="black",fontcolor="black"];
+-3540521084304796285 -> -3540521084304796285 [label="fail(\"\")",color="black",fontcolor="black"];
+-1204460642217355045 -> -3612154276079912122 [label="pay",color="black",fontcolor="black"];
+-1204460642217355045 -> -1204460642217355045 [label="finish",color="black",fontcolor="black"];
+-1204460642217355045 -> -1204460642217355045 [label="fail(\"a\")",color="black",fontcolor="black"];
+-1204460642217355045 -> -1204460642217355045 [label="fail(\"\")",color="black",fontcolor="black"];
+-1279581457137438358 -> -3612154276079912122 [label="pay",color="black",fontcolor="black"];
+-1279581457137438358 -> -1279581457137438358 [label="finish",color="black",fontcolor="black"];
+-1279581457137438358 -> -1279581457137438358 [label="fail(\"a\")",color="black",fontcolor="black"];
+-1279581457137438358 -> -1279581457137438358 [label="fail(\"\")",color="black",fontcolor="black"];
+3827779128632326932 -> 3827779128632326932 [label="pay",color="black",fontcolor="black"];
+3827779128632326932 -> 8372627007055425856 [label="finish",color="black",fontcolor="black"];
+8372627007055425856 [label="/\\ step = \"paid\"\n/\\ charges = 2\n/\\ error = nil",tooltip="/\\ step = \"paid\"\n/\\ charges = 2\n/\\ error = nil"];
+3827779128632326932 -> 1695861900344268937 [label="fail(\"a\")",color="black",fontcolor="black"];
+1695861900344268937 [label="/\\ step = \"editing\"\n/\\ charges = 1\n/\\ error = \"a\"",tooltip="/\\ step = \"editing\"\n/\\ charges = 1\n/\\ error = \"a\""];
+3827779128632326932 -> 1656778708619686200 [label="fail(\"\")",color="black",fontcolor="black"];
+1656778708619686200 [label="/\\ step = \"editing\"\n/\\ charges = 1\n/\\ error = \"\"",tooltip="/\\ step = \"editing\"\n/\\ charges = 1\n/\\ error = \"\""];
+8372627007055425856 -> -8074107626124566569 [label="pay",color="black",fontcolor="black"];
+-8074107626124566569 [label="/\\ step = \"paying\"\n/\\ charges = 2\n/\\ error = nil",tooltip="/\\ step = \"paying\"\n/\\ charges = 2\n/\\ error = nil"];
+8372627007055425856 -> 8372627007055425856 [label="finish",color="black",fontcolor="black"];
+8372627007055425856 -> 8372627007055425856 [label="fail(\"a\")",color="black",fontcolor="black"];
+8372627007055425856 -> 8372627007055425856 [label="fail(\"\")",color="black",fontcolor="black"];
+1695861900344268937 -> 3827779128632326932 [label="pay",color="black",fontcolor="black"];
+1695861900344268937 -> 1695861900344268937 [label="finish",color="black",fontcolor="black"];
+1695861900344268937 -> 1695861900344268937 [label="fail(\"a\")",color="black",fontcolor="black"];
+1695861900344268937 -> 1695861900344268937 [label="fail(\"\")",color="black",fontcolor="black"];
+1656778708619686200 -> 3827779128632326932 [label="pay",color="black",fontcolor="black"];
+1656778708619686200 -> 1656778708619686200 [label="finish",color="black",fontcolor="black"];
+1656778708619686200 -> 1656778708619686200 [label="fail(\"a\")",color="black",fontcolor="black"];
+1656778708619686200 -> 1656778708619686200 [label="fail(\"\")",color="black",fontcolor="black"];
+{rank = same; 3157904199123767375;}
+{rank = same; -3612154276079912122;}
+{rank = same; -3540521084304796285;-1279581457137438358;-1204460642217355045;}
+{rank = same; 3827779128632326932;}
+{rank = same; 8372627007055425856;1656778708619686200;1695861900344268937;}
 }
 }

@@ -100,7 +100,7 @@ test("reports a violation that tla printed before it exited with status 0", (con
   const folder = makeFolder(context);
   const run = fileURLToPath(new URL("../statechart/retried", import.meta.url));
   copyFileSync(join(run, "output.txt"), join(folder, "head.txt"));
-  copyFileSync(join(run, "status"), join(folder, "head.status"));
+  writeFileSync(join(folder, "head.status"), "0\n");
   const comment = getComment(folder, "");
   assert.match(comment, /1 check fails on this pull request's head, with exit status 0\./);
   assert.match(comment, /#### New failures\n\n- `isSmall`/);

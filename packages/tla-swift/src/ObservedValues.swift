@@ -1,14 +1,16 @@
 import Foundation
 
-func checkObserved(_ observed: JsonElement, _ depth: Int = 0) throws {
+func checkObserved(_ observed: JsonElement, _ depth: Int = 0, isDecimal: Bool = false) throws {
   if depth > 64 { throw TlaTraceError("The trace nests more than 64 levels of values") }
   switch observed {
   case .array(let items):
-    for item in items { try checkObserved(item, depth + 1) }
+    for item in items { try checkObserved(item, depth + 1, isDecimal: isDecimal) }
   case .object(let fields):
-    for field in fields.entries { try checkObserved(field.value, depth + 1) }
+    for field in fields.entries {
+      try checkObserved(field.value, depth + 1, isDecimal: isDecimal)
+    }
   case .number(let text):
-    guard Int(text) != nil
+    guard isDecimal || Int(text) != nil
     else { throw TlaTraceError("The trace number \(text) isn't a supported integer") }
   default: break
   }

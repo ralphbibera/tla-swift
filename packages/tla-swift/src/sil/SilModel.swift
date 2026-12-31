@@ -13,7 +13,9 @@ struct SilModel {
   let module: String
   let config: String
   let notes: [String]
-  var actionLabels: [String: String] = [:]
+  var view: SilView?
+  /// The parameters and values of each action, and the rules.
+  var frame: SilFrame?
   var modules = [silLibraryModuleName: silLibraryModule]
   /// Whether a search with fewer values is possible.
   var canNarrow = false
@@ -1221,6 +1223,12 @@ func addStaticStarts(to module: inout SilModule) {
   }
 }
 
+/// Whether a global is a variable of the program, and not one that the compiler adds.
+private func isSilVariable(_ global: SilGlobal) -> Bool {
+  !global.name.hasPrefix("clang name: _swiftEmpty")
+    && !global.name.hasPrefix("one-time initialization token") && global.symbol != silEmptyArray
+}
+
 /// The functions that give global variables their first values. Swift runs one when its variable
 /// is first used, so a variable comes after those that its value needs.
 func findGlobalStarts(
@@ -1229,10 +1237,7 @@ func findGlobalStarts(
   var starts: [SilStart] = []
   var done: Set<String> = []
   var visiting: Set<String> = []
-  let globals = module.globals.filter {
-    !$0.name.hasPrefix("clang name: _swiftEmpty")
-      && !$0.name.hasPrefix("one-time initialization token") && $0.symbol != silEmptyArray
-  }
+  let globals = module.globals.filter(isSilVariable)
   func visit(_ global: SilGlobal) throws {
     guard !done.contains(global.symbol) else { return }
     guard visiting.insert(global.symbol).inserted else {
@@ -1341,7 +1346,7 @@ private func checkAbstract(
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
   isDeadlockChecked: Bool = false, rung: SilRung = .all, isDeferring: Bool = false,
-  isPart: Bool = false,
+  isPart: Bool = false, trace: [ObservedState]? = nil,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
@@ -2076,6 +2081,53 @@ func makeSilModel(
     domains[index] = try bounded(
       shortName(action.function), action.parameters, domains[index])
   }
+  func makeView(_ globals: [(name: String, field: String, type: String)]) -> SilView {
+    SilView(
+      nominals: module.nominals, state: stateType, globals: globals,
+      symmetricCases: Dictionary(
+        symmetricCases.map { path, constant in
+          let name = String(path.split(separator: ".").last ?? "")
+          return (constant, (String(path.dropLast(name.count + 1)), name))
+        }
+      ) { first, _ in first },
+      rawValues: tags.rawValues, isScheduled: overlaps)
+  }
+  let ownFields = Set(module.globals.filter(isSilVariable).map { names.globalField($0.symbol) })
+  let recorder = makeView(
+    globalFields.filter { ownFields.contains($0.0) }.map {
+      ($0.0, $0.0, String($0.1.drop { $0 == "$" }))
+    })
+  let recorded = try (trace ?? []).enumerated().map {
+    try SilRecordedStep($1, $0, variables: recorder.variables)
+  }
+  // The arguments that the program recorded can be ones that a search would not try.
+  for (name, steps) in Dictionary(
+    grouping: recorded.enumerated().filter { $0.element.arguments?.isEmpty == false },
+    by: { $0.element.name ?? "" }
+  ).sorted(by: { $0.key < $1.key }) {
+    let targets = actions.indices.filter { index in
+      shortName(actions[index].function) == name && domains[index].allSatisfy { $0.maker == nil }
+    }
+    for index in targets {
+      let types = actions[index].parameters.map(\.type)
+      do {
+        let values: [[String?]] = try steps.filter { $0.element.arguments?.count == types.count }
+          .map { step in
+            try zip(step.element.arguments ?? [], types).enumerated().map { position, pair in
+              if case .null = pair.0, module.callback(pair.1) != nil { return nil }
+              return try recorder.encode(
+                pair.0, pair.1, "Argument \(position + 1) of step \(step.offset) of the trace")
+            }
+          }
+        for position in types.indices {
+          let given = Set(values.compactMap { $0[position] }).sorted()
+          if !given.isEmpty { domains[index][position].include(given) }
+        }
+      } catch let error as SilWrongValue {
+        guard targets.count > 1 else { throw TlaTraceError(error.reason) }
+      }
+    }
+  }
   /// The values to try for the parameters of a function that is not an action.
   func sample(_ function: SilFunction, _ types: [String]) throws -> [SilDomain] {
     do {
@@ -2456,7 +2508,8 @@ func makeSilModel(
   let scheduled = (hasGlobals ? "G" : "0") + ", " + (hasHeap ? "H" : "0")
   let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
   var schedule = SilSchedule(
-    hasChildren: hasChildren, slots: slots, starts: hasLiveness ? nil : asyncStarts,
+    hasChildren: hasChildren, slots: slots,
+    starts: hasLiveness || trace != nil ? nil : asyncStarts,
     memory: scheduled,
     isOrderChecked: isOrderChecked)
   if isScheduled { body.append(translator.scheduler.definitions) }
@@ -2468,6 +2521,8 @@ func makeSilModel(
   let tuple = "<<\(variables.joined(separator: ", "))>>"
   var steps: [String] = []
   var usedNames = Set(tagged.map(shortName))
+  var shownActions: [String: SilView.Action] = [:]
+  var frameActions: [(action: SilView.Action, choice: SilSampleChoice)] = []
   /// What is true in the state after a call.
   func updates(
     _ function: SilFunction, _ change: SilAction.Change, globals: String = "G", heap: String = "H"
@@ -2555,6 +2610,20 @@ func makeSilModel(
       isScheduled
         ? try translator.place(of: function, resultAddresses(function, translator) + given) : ""
     }
+    let shown = SilView.Action(
+      label: name, name: name, parameters: action.parameters.map(\.type),
+      names: silParameterNames(function, in: module), result: returnedType(function))
+    shownActions[name] = shown
+    if isTask {
+      for slot in 1...slots {
+        for (key, label) in schedule.labels(name, slot) {
+          shownActions[key] = SilView.Action(
+            label: label, name: name, parameters: shown.parameters, names: shown.names,
+            result: shown.result)
+        }
+      }
+    }
+    frameActions.append((shown, choice))
     let place = try isolate(action.values(names))
     let invocation = try call(
       function, action.values(ready.arguments), globals: ready.globals, heap: ready.heap,
@@ -2646,6 +2715,14 @@ func makeSilModel(
     }
     body.append("\(silOrderRule) == SilCalls.orders # {}")
   }
+  let shownGlobals = zip(globals, globalTypes).map { start, type in
+    let global = module.globals.first { translator.globalField($0.symbol) == start.field }
+    return (
+      name: global?.name ?? start.field, field: start.field, type: String(type.drop { $0 == "$" })
+    )
+  }
+  /// For each recorded call of a function with contracts, what has to hold.
+  var recordedCalls: [Int: SilRecordedCall] = [:]
   var silentContracts: [(definition: String, config: String)] = []
   var contractNames: [[String]] = []
   for (contract, sets) in zip(contracts, contractSets) {
@@ -2741,6 +2818,31 @@ func makeSilModel(
       broken = "(\(broken) \\/ others # {})"
       facts.append("alsoModified |-> others")
     }
+    for (index, step) in recorded.enumerated()
+    where index > 0 && [shortName(target), name].contains(step.name) {
+      let recorder = makeView(shownGlobals)
+      let call: (arguments: [String], done: String, label: String)
+      do {
+        call = try recorder.record(
+          step, index, of: target, arguments: arguments, needsOutcome: form.takesOutcome,
+          errors: module.dispatch.conformances.filter { $0.value.contains("Error") }.keys.sorted(),
+          callback: module.callback)
+      } catch let error as SilWrongValue {
+        recordedCalls[index] = SilRecordedCall(
+          label: step.call, updates: variables.filter { $0 != silTried }.map { "\($0)' = \($0)" },
+          wrongValue: error.reason)
+        continue
+      }
+      let bindings = zip(names, call.arguments).map { "\($0) == \($1)" }
+      let others = definitions.split(separator: "\n").dropFirst().map(String.init)
+      let head = bindings + others.map { $0.trimmingCharacters(in: .whitespaces) }
+      let condition = "~\(broken)"
+      recordedCalls[index, default: SilRecordedCall(label: call.label, updates: updates)]
+        .conditions.append(
+          head.isEmpty
+            ? condition : "LET \(head.joined(separator: "\n      "))\n     IN \(condition)")
+      recordedCalls[index]?.done = call.done
+    }
     let returned = resultTypes(target).isEmpty ? "\"nothing\"" : returnedValue(target, "done")
     let shown = facts.joined(separator: ", ")
     var record = "[\(shown), returned |-> \(returned)]"
@@ -2753,6 +2855,10 @@ func makeSilModel(
     var parts = [updates[0], broken] + updates.dropFirst()
     parts += pools.map { "\($0.value)' = \($0.value)" }
     parts.append("\(silTried)' = [\(name) |-> \(record)]")
+    let shownTarget = shortName(target)
+    shownActions[String(head.prefix { $0 != "(" })] = SilView.Action(
+      label: "\(shownTarget) breaks \(name)", name: shownTarget, parameters: arguments, result: nil,
+      isTrial: true)
     var guards = "DOMAIN \(silTried) = {}"
     if !contract.isMethod, stateType != nil { guards += " /\\ TLCGet(\"level\") = 1" }
     body.append(
@@ -2767,6 +2873,32 @@ func makeSilModel(
         "DOMAIN \(silTried) = {} => ~(\(prefix)LET done == \(invocation) IN \(updates[0]) /\\ \(spoken))"
       ))
   }
+  if !contracts.isEmpty {
+    let names = contracts.map { shortName($0.target) }
+    let listed = names.indices.filter { names.firstIndex(of: names[$0]) == $0 }.map { names[$0] }
+      .joined(separator: ", ")
+    for (index, step) in recorded.enumerated().dropFirst() where recordedCalls[index] == nil {
+      throw TlaTraceError(
+        step.name.map {
+          "Step \(index) of the trace names the call \(toJsonText($0)), which has no contract. The calls with one are \(listed)."
+        }
+          ?? "Step \(index) of the trace names no call. A step after the first is { action, args, state }, whose action is one of \(listed)."
+      )
+    }
+  }
+  for (index, call) in recordedCalls.sorted(by: { $0.key < $1.key }) {
+    let name = "SilRecorded_\(index)"
+    var parts = (call.wrongValue == nil ? [] : ["FALSE"]) + call.conditions.map { "(\($0))" }
+    parts += call.updates
+    parts += pools.map { "\($0.value)' = \($0.value)" }
+    parts.append("\(silTried)' = \(silTried)")
+    body.append(
+      "\(name) ==\n  LET done == \(call.done) IN\n  /\\ "
+        + parts.joined(separator: "\n  /\\ "))
+    steps.append(name)
+    shownActions[name] = SilView.Action(
+      label: call.label, name: call.label, parameters: [], result: nil)
+  }
   body += schedule.definitions
   steps += schedule.steps
   var lawConfig = ""
@@ -2780,7 +2912,9 @@ func makeSilModel(
     if !isStateless { parts += ["TLCGet(\"level\") = 1", "UNCHANGED <<\(others)>>"] }
     body.append("\(head) ==\n  /\\ \(parts.joined(separator: "\n  /\\ "))")
     steps.append(choose(trial.rule.name, trial.sets).quantify("\\E", names) + head)
-    schedule.labels["SilTry_\(name)"] = "\(name)"
+    shownActions["SilTry_\(name)"] = SilView.Action(
+      label: name, name: name, parameters: silParameters(trial.rule).map(\.type), result: nil,
+      isTrial: true)
     let arguments = trial.names.map { "\(silTried).\(name).\($0)" }
     func ask(_ function: SilFunction) throws -> String {
       let made = try call(
@@ -3253,7 +3387,11 @@ func makeSilModel(
     ? []
     : listValues(
       chosen.flatMap(\.self).filter { !isGrown($0) }, module: text,
-      constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined())[...]
+      constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined(),
+      view: makeView([]),
+      types: zip(allTrials, chosen).flatMap { trial, sets in
+        zip(silParameters(trial.rule).map(\.type), sets).filter { !isGrown($0.1) }.map(\.0)
+      })[...]
   for (trial, choice) in zip(allTrials, chosen) {
     let values = zip(trial.names, choice).map { name, set in
       "\(name): \(isGrown(set) ? "values that earlier calls returned" : listed.removeFirst())"
@@ -3351,8 +3489,20 @@ func makeSilModel(
       "up to \(slots) \(slots == 1 ? "call" : "calls") of each async function at once, interleaved where an await can let other code run"
     )
   }
+  for (key, label) in schedule.labels {
+    shownActions[key] = SilView.Action(label: label, name: label, parameters: [], result: nil)
+  }
+  var view = makeView(shownGlobals)
+  view.actions = shownActions
+  view.hasContracts = !contracts.isEmpty
+  view.wrongValues = recordedCalls.compactMapValues(\.wrongValue)
+  let constantAssignments = constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined()
+  let frame = SilFrame(
+    actions: frameActions.map { action, choice in
+      (action, choice.taken.map { isGrown($0) ? nil : $0 })
+    }, rules: checkedRules, module: text, constants: constantAssignments)
   return SilModel(
-    module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
+    module: text, config: config, notes: notes, view: view, frame: frame, modules: modules,
     canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer,
     unusedTags: unusedTags)
 }

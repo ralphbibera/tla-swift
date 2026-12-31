@@ -25,6 +25,15 @@ struct SilDomain {
   /// Limits that also hold for `few`.
   var keptLimits: [String] = []
 
+  /// Also takes these values, whatever else is left out.
+  mutating func include(_ values: [String]) {
+    let set = "{\(values.joined(separator: ", "))}"
+    (all, few) = ("(\(all) \\cup \(set))", "(\(few) \\cup \(set))")
+    if let some { self.some = ("(\(some.set) \\cup \(set))", some.size, some.limit) }
+    size += values.count
+    fewSize += values.count
+  }
+
   /// Also takes what an earlier argument is, so that two arguments can be one object.
   mutating func repeatArguments(_ places: [Int]) {
     guard !places.isEmpty else { return }

@@ -23,13 +23,13 @@ Error: Temporal property finishes was violated.
 Error: The following behavior constitutes a counter-example:
 
 State 1: <Initial predicate>
-G = [stage |-> 0]
+stage = 0
 
-State 2: <advance line 56, col 3 to line 57, col 16 of module Program>
-G = [stage |-> 1]
+State 2: <advance>
+stage = 1
 
-State 3: <advance line 56, col 3 to line 57, col 16 of module Program>
-G = [stage |-> 2]
+State 3: <advance>
+stage = 2
 
 State 4: Stuttering
 ```

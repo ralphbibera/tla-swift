@@ -24,4 +24,4 @@ search: every order of up to 6 calls
 Error: Invariant chargesOnce is violated.
 ```
 
-The command writes `Program.tla`, `Program.cfg` and `SwiftLibrary.tla` in `generated`. Trace locations refer to `Program.tla`. Compiler versions can change those line numbers.
+The command writes `Program.tla`, `Program.cfg` and `SwiftLibrary.tla` in `generated`. The positions that an error lists refer to `Program.tla`. Compiler versions can change those line numbers.

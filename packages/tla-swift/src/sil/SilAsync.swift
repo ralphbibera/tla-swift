@@ -1157,6 +1157,13 @@ struct SilSchedule {
     steps.append(quantify + name + arguments)
   }
 
+  /// How a reader names the steps of a call.
+  func labels(_ name: String, _ slot: Int) -> [(key: String, label: String)] {
+    ["starts", "resumes"].map {
+      ("\(name)_call\(slot)_\($0)", "\(name) (call \(slot)) \($0)")
+    }
+  }
+
   /// The step that starts an async function in any slot.
   func starts(_ name: String, _ arguments: String) -> String {
     (1...slots).map { "\(name)_call\($0)_starts\(arguments)" }.joined(separator: " \\/ ")
@@ -1189,7 +1196,6 @@ struct SilSchedule {
              /\\ next.k # "skip"
              /\\ \(join(updates + [started, change] + begun))
         """)
-      labels[start] = "\(name) (call \(slot)) starts"
       steps.append(quantify + start + arguments)
       let resume = "\(name)_call\(slot)_resumes"
       let run =
@@ -1204,7 +1210,6 @@ struct SilSchedule {
              /\\ next.k # "skip"
              /\\ \(join(updates + ["SilStarted' = SilStarted", change] + resumed))
         """)
-      labels[resume] = "\(name) (call \(slot)) resumes"
       steps.append(resume)
       continuing.append(resume)
     }

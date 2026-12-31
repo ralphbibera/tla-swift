@@ -48,7 +48,7 @@ tla Gate.swift
 
 ```text
 NOT COVERED by this result: other values of enter(_:), tried with () throws -> () as closures that change nothing, or throw
-State 2: <enter([constant |-> [t |-> "failure", v |-> [t |-> "another error", v |-> 0]]]) line 60, col 3 to line 61, col 16 of module Program>
+State 2: <enter([constant |-> [failure |-> "another error"]])>
 ```
 
 The gate stays open after an error. `defer { isOpen = false }` fixes it.
@@ -89,7 +89,7 @@ tla Transfer.swift
 
 ```text
 NOT COVERED by this result: other values of transfer(_:_:), tried with Account as one of up to 3 new objects, or one of the first 4 that earlier calls took or returned, which only these calls change
-State 2: <transfer([made |-> "Account.init()", of |-> <<>>],[argument |-> 1]) line 111, col 3 to line 118, col 97 of module Program>
+State 2: <transfer([made |-> "Account.init()", of |-> <<>>], [argument |-> 1])>
 ```
 
 `made` names the init and `of` lists its arguments. `[argument |-> 1]` is the object of the first argument, and `[known |-> 1]` is the first object that an earlier call left behind. Here one account is both sender and receiver.
@@ -122,7 +122,7 @@ tla Shapes.swift
 ```text
 actions: Plan.add(_:) with Square, Plan.add(_:) with Strip
 NOT COVERED by this result: Plan.add<A>(_:) with other types than Square or Strip
-State 2: <add_Strip([length |-> -3]) line 130, col 3 to line 131, col 21 of module Program>
+State 2: <add_Strip([length |-> -3])>
 ```
 
 ## Setters

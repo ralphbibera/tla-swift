@@ -57,19 +57,29 @@ search: every order of up to 6 calls
 Error: Invariant chargesOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+/\ step = "editing"
+/\ charges = 0
+/\ error = nil
 
-State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
-state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+State 2: <pay>
+/\ step = "paying"
+/\ charges = 0
+/\ error = nil
 
-State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
-state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+State 3: <finish>
+/\ step = "paid"
+/\ charges = 1
+/\ error = nil
 
-State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
-state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+State 4: <pay>
+/\ step = "paying"
+/\ charges = 1
+/\ error = nil
 
-State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
-state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+State 5: <finish>
+/\ step = "paid"
+/\ charges = 2
+/\ error = nil
 ```
 
 The command exits with status 12. After the first `finish`, the step is `paid`. The guard in `pay` rejects only `paying`, so a second payment can start.

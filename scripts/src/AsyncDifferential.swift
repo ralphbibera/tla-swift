@@ -65,10 +65,10 @@ private func findDifference(_ program: AsyncProgram, _ expected: Set<[Int]>, _ c
 
 /// The values of x and y in every dumped state in which no call is running.
 private func readFinalStates(_ dump: String) throws -> Set<[Int]> {
-  let field = try Pattern(#"\b([xy]) \|-> (-?\d+)"#)
+  let field = try Pattern(#"\b([xy]) (?:=|\|->) (-?\d+)"#)
   var finals: Set<[Int]> = []
   for block in try Pattern(#"(?m)^State \d+:\n"#).split(dump).dropFirst()
-  where !block.contains("pc |->") {
+  where !block.contains("running = <<\"") && !block.contains("childTasks = ") {
     var values: [String: Int] = [:]
     for match in field.matches(in: block) {
       if let name = match[1], let value = match[2] { values[name] = Int(value) }

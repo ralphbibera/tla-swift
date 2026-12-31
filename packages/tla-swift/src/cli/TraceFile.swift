@@ -60,12 +60,25 @@ func checkTraceFile(_ path: String, _ options: CheckOptions, _ printer: MessageP
       MessageCode.success, .none,
       "The spec allows the trace: a behavior of the spec matches \(count).")
     status = ExitStatus.success
+  case .contracts(let length):
+    let count = length == 1 ? "its 1 step keeps" : "all of its \(length) steps keep"
+    try printer.print(
+      MessageCode.success, .none, "The contracts allow the trace: \(count) to them.")
+    status = ExitStatus.success
+  case .brokenContractState(let name, let index):
+    try printer.print(
+      MessageCode.general, .error, "Invariant \(name) is violated at step \(index) of the trace.")
+    status = ExitStatus.safetyViolation
   case .mismatch(let message, let index, let step, let trace):
     try printer.print(MessageCode.general, .error, message)
-    let action = step.action.map { " (\($0))" } ?? ""
-    let fields = step.state.entries.map {
-      "\(String(decoding:$0.key,as:UTF16.self)) = \(formatObserved($0.value))"
-    }
+    let isCall = options.programView?.hasContracts == true
+    let action = isCall ? "" : step.action.map { " (\($0))" } ?? ""
+    let call = isCall && index > 0 ? step.program.map { [$0.call] } ?? [] : []
+    let fields =
+      call
+      + step.state.entries.map {
+        "\(String(decoding:$0.key,as:UTF16.self)) = \(formatObserved($0.value))"
+      }
     let values = fields.isEmpty ? "no variables" : fields.joined(separator: "\n")
     try printer.print(
       MessageCode.general, .none, "Step \(index) of the trace\(action):\n\(values)\n")

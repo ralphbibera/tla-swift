@@ -59,10 +59,7 @@ enum TraceMode {
 private func printTraceState(
   _ printer: MessagePrinter, _ level: Int, _ step: TraceStep, _ text: String
 ) throws {
-  var label = step.label ?? step.action
-  if !printer.actionLabels.isEmpty, let name = label?.prefix(while: { $0 != " " && $0 != "(" }) {
-    label = printer.actionLabels[String(name)] ?? label
-  }
+  let label = step.label ?? step.action
   try printer.print(
     MessageCode.statePrint2,
     .state,

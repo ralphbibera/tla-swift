@@ -674,7 +674,7 @@ private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
   var mismatch: TLA.TraceMismatch?
   var violation: TLA.Violation?
   switch result.verdict {
-  case .allowed(let steps):
+  case .allowed(let steps), .contracts(let steps):
     status = .success
     depth = steps
   case .assumption(let failed):
@@ -685,6 +685,10 @@ private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
     status = .invariantViolation
     depth = failed.trace.count - 1
     violation = convertViolation(failed)
+  case .brokenContractState(let name, let index):
+    status = .invariantViolation
+    depth = index
+    violation = convertViolation(Violation(name: name, trace: []))
   case .mismatch(let message, let index, let step, let prefix):
     status = .traceMismatch
     depth = index

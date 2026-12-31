@@ -121,6 +121,11 @@ func getSpecDescription(
     description.nextRelations.append((expression: nextBody, scope: nil))
     description.actions.append(createAction(config.next ?? "", nextBody))
   }
+  if let view = config.programView {
+    for action in description.actions {
+      action.programLabel = try view.label(action.name, action.parameters.map(\.1))
+    }
+  }
   // TLC creates the checker, which interns these, once Tool's constructor has split the next-state relation.
   for text in tlcRuntimeStrings { _ = rankString(TlaString.get(text)) }
   for text in configStrings { _ = rankString(TlaString.get(text)) }
@@ -182,6 +187,7 @@ private func formatParameters(_ action: SpecAction) throws -> String {
 }
 
 func getActionLabel(_ action: SpecAction, _ label: ActionLabel = ActionLabel()) throws -> String {
+  if let label = action.programLabel { return label }
   let name =
     action.name == unnamedAction
     ? (label.isInitial == true ? "Initial predicate" : "Action")
@@ -195,7 +201,8 @@ func isNamedAction(_ action: SpecAction) -> Bool {
 }
 
 func getActionSignature(_ action: SpecAction) throws -> String {
-  "\(action.name)\(try formatParameters(action))"
+  if let label = action.programLabel { return label }
+  return "\(action.name)\(try formatParameters(action))"
 }
 
 func getSpecificationValue(

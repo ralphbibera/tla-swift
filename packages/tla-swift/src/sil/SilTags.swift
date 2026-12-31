@@ -98,6 +98,7 @@ struct SilTags {
   var isPublicOnly = false
   var areCrashesSkipped = false
   var initial: [String: String] = [:]
+  var rawValues: [String: [String: SilRawValue]] = [:]
   /// What a proof is told about the loops of a function, and what it may assume.
   var loopInvariants: [(name: String, function: String)] = []
   var assumptions: [(name: String, function: String?)] = []
@@ -128,6 +129,7 @@ struct SilTags {
   mutating func read(
     _ source: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
   ) throws {
+    rawValues.merge(readRawValues(source)) { _, _ in [:] }
     // Other tags mean something else in a file without rules, such as the code under test.
     let hasRules =
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
@@ -345,6 +347,7 @@ func checkSilSearch(
     let loadModule = options.loadModule
     options.source = .text(next.module)
     options.config = .text(next.config)
+    options.programView = next.view
     options.loadModule = { $0 == "Program" ? next.module : try loadModule?($0) }
     result = try search()
     (narrowed, strict) = (next.narrowed.first, next.strict.first)

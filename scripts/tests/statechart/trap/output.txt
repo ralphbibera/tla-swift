@@ -1,38 +1,41 @@
 TLC2 Version 0.0.28 (rev: tla-swift)
-Running breadth-first search Model-Checking with fp 81 and seed -2627117396082208218 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 63301] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 18 and seed 6282871233533473139 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 30298] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
 state: items, index
 actions: next()
 rules: isPositive
-search: all reachable states, without a call bound
-Starting... (2026-12-31 15:36:12)
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 02:07:45)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-31 15:36:12.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 02:07:45.
 Error: The first argument of Assert evaluated to FALSE; the second argument was:
 "Swift traps: Index out of range"
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-G = [index |-> 0, items |-> <<1, 2>>]
+/\ items = <<1, 2>>
+/\ index = 0
 
-State 2: <next line 57, col 3 to line 58, col 16 of module Program>
-G = [index |-> 1, items |-> <<1, 2>>]
+State 2: <next>
+/\ items = <<1, 2>>
+/\ index = 1
 
-State 3: <next line 57, col 3 to line 58, col 16 of module Program>
-G = [index |-> 3, items |-> <<1, 2>>]
+State 3: <next>
+/\ items = <<1, 2>>
+/\ index = 3
 
 Error: The error occurred when TLC was evaluating the nested
 expressions at the following positions:
-0. Line 57, column 3 to line 58, column 16 in Program
-1. Line 57, column 6 to line 57, column 32 in Program
-2. Line 57, column 6 to line 57, column 11 in Program
-3. Line 57, column 6 to line 57, column 9 in Program
-4. Line 56, column 15 to line 56, column 24 in Program
+0. Line 54, column 3 to line 55, column 16 in Program
+1. Line 54, column 6 to line 54, column 32 in Program
+2. Line 54, column 6 to line 54, column 11 in Program
+3. Line 54, column 6 to line 54, column 9 in Program
+4. Line 53, column 15 to line 53, column 24 in Program
 5. Line 15, column 3 to line 27, column 35 in Program
 6. Line 16, column 3 to line 27, column 35 in Program
 7. Line 17, column 3 to line 27, column 35 in Program
-8. Line 17, column 38 to line 17, column 66 in Program
+8. Line 17, column 37 to line 17, column 65 in Program
 9. Line 6, column 21 to line 6, column 61 in Program
 
 
 3 states generated, 3 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
-Finished in 00s at (2026-12-31 15:36:12)
+Finished in 00s at (2027-01-01 02:07:45)

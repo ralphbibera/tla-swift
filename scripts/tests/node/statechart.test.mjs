@@ -43,7 +43,7 @@ test("names Swift states and steps with a view and marks the bug path", (context
     context,
     "checkout",
     `export const title = "Checkout";
-export const state = (checkout) => \`\${checkout.step.t}, \${checkout.charges} charges\`;
+export const state = (checkout) => \`\${checkout.step}, \${checkout.charges} charges\`;
 export const step = (action, before, after) => (action === "pay" ? "you pay" : action);`,
   );
   assert.equal(run.status, 0, run.stderr);

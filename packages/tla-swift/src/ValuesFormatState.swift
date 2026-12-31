@@ -126,6 +126,14 @@ func formatJava(_ format: String, _ args: [String]) throws -> String? {
 func formatState(_ state: StateRecord, _ previous: StateRecord? = nil, _ level: Int? = nil) throws
   -> String
 {
+  if let view = state.programView {
+    let before = try previous.map(view.fields)?.map { ($0.name, try view.format($0.value)) }
+    let fields = try view.fields(state).map { ($0.name ?? "", try view.format($0.value)) }
+    let head = fields.count == 1 ? "" : "/\\ "
+    return try fields.filter { field in
+      before?.contains { $0.0 == field.0 && $0.1 == field.1 } != true
+    }.map { "\(head)\($0.0) = \(prettyPrint($0.1))\n" }.joined()
+  }
   if previous == nil, let getViewText = viewTexts.get(state) {
     return try getViewText(level)
   }

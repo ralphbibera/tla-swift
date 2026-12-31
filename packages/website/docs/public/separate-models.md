@@ -109,25 +109,25 @@ Finished computing initial states: 1 distinct state generated at 2026-12-31 14:1
 Error: Action property movesMoneyAtOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-state = [ pendingAmount |-> 0,
-  savings |-> 2,
-  checking |-> 2,
-  pendingTransfer |-> [t |-> "checkingToSavings"],
-  isWithdrawn |-> FALSE ]
+/\ checking = 2
+/\ savings = 2
+/\ pendingAmount = 0
+/\ pendingTransfer = "checkingToSavings"
+/\ isWithdrawn = FALSE
 
-State 2: <begin(1,[t |-> "checkingToSavings"]) line 234, col 3 to line 235, col 21 of module Program>
-state = [ pendingAmount |-> 1,
-  savings |-> 2,
-  checking |-> 2,
-  pendingTransfer |-> [t |-> "checkingToSavings"],
-  isWithdrawn |-> FALSE ]
+State 2: <begin(1, "checkingToSavings")>
+/\ checking = 2
+/\ savings = 2
+/\ pendingAmount = 1
+/\ pendingTransfer = "checkingToSavings"
+/\ isWithdrawn = FALSE
 
-State 3: <withdraw line 239, col 3 to line 240, col 21 of module Program>
-state = [ pendingAmount |-> 1,
-  savings |-> 2,
-  checking |-> 1,
-  pendingTransfer |-> [t |-> "checkingToSavings"],
-  isWithdrawn |-> TRUE ]
+State 3: <withdraw>
+/\ checking = 1
+/\ savings = 2
+/\ pendingAmount = 1
+/\ pendingTransfer = "checkingToSavings"
+/\ isWithdrawn = TRUE
 ```
 
 `examples/refinement/Bank.swift` uses the same mapping but moves the money in one `commit` step. It exits with status 0:

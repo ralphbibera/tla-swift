@@ -861,6 +861,8 @@ struct TraceMark {
 final class StateRecord {
   var names: [TlaString]
   var values: [Value]
+  /// How to show the state of a Swift program.
+  var programView: SilView?
   init(names: [TlaString], values: [Value]) {
     self.names = names
     self.values = values

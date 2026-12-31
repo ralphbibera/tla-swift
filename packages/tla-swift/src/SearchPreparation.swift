@@ -240,7 +240,10 @@ func createTraceSpecWriter(
 
 func getModelConfig(_ options: CheckOptions) throws -> ModelConfig {
   switch options.config {
-  case .text(let text): return try parseConfig(text, options.version ?? .master)
+  case .text(let text):
+    var config = try parseConfig(text, options.version ?? .master)
+    config.programView = options.programView
+    return config
   case .model(let config): return config
   }
 }

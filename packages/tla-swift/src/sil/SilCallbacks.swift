@@ -153,6 +153,7 @@ extension SilModule {
 let silCallbackModule = #"""
   SilAnswer(closure, key) ==
     IF "constant" \in DOMAIN closure THEN closure.constant
+    ELSE IF "recorded" \in DOMAIN closure THEN IF key \in DOMAIN closure.recorded THEN closure.recorded[key] ELSE Assert(FALSE, "the trace has no call of the closure with this argument")
     ELSE LET table == closure.callback IN IF key \in DOMAIN table THEN table[key] ELSE table[CHOOSE silKey \in DOMAIN table : TRUE]
   """#
 

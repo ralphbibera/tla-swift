@@ -1,5 +1,5 @@
-{}
-{"action":"pay"}
-{"action":"finish"}
-{"action":"pay"}
-{"action":"finish"}
+{"state":{"charges":0,"step":"editing"}}
+{"action":"pay()","state":{"charges":0,"step":"paying"}}
+{"action":"finish()","state":{"charges":1,"step":"paid"}}
+{"action":"pay()","state":{"charges":1,"step":"paying"}}
+{"action":"finish()","state":{"charges":2,"step":"paid"}}

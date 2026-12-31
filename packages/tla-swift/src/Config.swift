@@ -40,6 +40,8 @@ struct ModelConfig {
   var possible: [String]
   var periodic: String?
   var rlReward: String?
+  /// How to show the states of a Swift program.
+  var programView: SilView?
 }
 
 private struct ConfigToken {

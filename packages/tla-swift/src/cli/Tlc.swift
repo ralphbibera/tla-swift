@@ -583,9 +583,13 @@ private func checkSwift(
   let models: [SilModel]
   do {
     models = try compileSilGroups(
-      paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked)
+      paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked,
+      trace: args.observedTracePath.map(readTraceFile))
   } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
+  } catch let error as TlaTraceError {
+    writeStderr("TlaTraceError: \(error.message)\n")
+    return ExitStatus.error
   }
   if models.count > 1, args.observedTracePath != nil || dump != nil {
     let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
@@ -620,7 +624,6 @@ private func checkModel(
   if args.mode != .modelCheck || args.dfidDepth != nil {
     config = config.replacingOccurrences(of: "CONSTRAINT SilWithinSamples\n", with: "")
   }
-  printer.actionLabels = model.actionLabels
   try printWelcome(printer)
   try printStartupBanner(printer, args)
   return try runSwiftModule(
@@ -630,7 +633,7 @@ private func checkModel(
       : model.notes.map {
         $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
       },
-    modules: model.modules,
+    modules: model.modules, view: model.view, frame: model.frame,
     sourceDirectory, args, dump, printer
   ) { options, clock in
     var current = model
@@ -661,19 +664,30 @@ private func runSwiftModule(
   _ output: (module: String, config: String),
   notes: [String],
   modules: [String: String],
+  view: SilView?,
+  frame: SilFrame?,
   _ directory: String,
   _ args: SeededArguments,
   _ dump: StateDump?,
   _ printer: MessagePrinter,
   check: (CheckOptions, Clock) throws -> CheckResult
 ) throws -> Int {
+  let dumpedTraces = try args.moduleOperators.map { dumped in
+    guard dumped.module == "_JsonTrace", let path = dumped.constants?.get("_JsonTraceFile") else {
+      throw TlaError(
+        "For a Swift file, tla-swift can write a trace only with -dumpTrace json <file>, and it can't load one with -loadTrace or run -postcondition."
+      )
+    }
+    return path
+  }
   if args.isFramePrinted {
-    writeStdout(output.module)
-    if !output.module.hasSuffix("\n") { writeStdout("\n") }
-    writeStdout(output.config)
+    writeStdout(try frame.map { try $0.text(view) } ?? "")
   }
   for note in notes {
-    if args.observedTracePath != nil && note.hasPrefix("search:") { continue }
+    // A trace holds its own values, whatever a search would try.
+    let isAboutSearch = ["search:", "tried:", "NOT COVERED by this result: other values of"]
+      .contains(where: note.hasPrefix)
+    if args.observedTracePath != nil && isAboutSearch { continue }
     writeStdout("\(note)\n")
   }
   let timing = Timing(startTime: tlcOutputNowMs())
@@ -724,6 +738,7 @@ private func runSwiftModule(
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
   options.allowsWideIntegers = true
+  options.programView = view
   options.onProgress = { progress in
     try printCheckProgress(printer, progress, timing, directory)
   }
@@ -779,6 +794,7 @@ private func runSwiftModule(
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
   let result = try check(options, clock)
   try printResult(result, printer, timing)
+  for path in dumpedTraces { try writeProgramTrace(result, path, options, printer) }
   try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
 }

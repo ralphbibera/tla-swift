@@ -253,6 +253,10 @@ struct DocsChecker {
         let name =
           try configName(in: page.prose(before: index)) ?? configName(in: page.prose(after: index))
         if let name { try writeText(block.body + "\n", to: sandbox.appendingPathComponent(name)) }
+      } else if block.language == "jsonl" {
+        let name = try Pattern(#"Save the trace as `([\w.-]+\.ndjson)`"#)
+          .firstMatch(in: page.prose(before: index))?[1]
+        if let name { try writeText(block.body + "\n", to: sandbox.appendingPathComponent(name)) }
       } else if block.language == "swift" || block.language == "tla" {
         if try checkExample(page, index: index, next: next, in: sandbox, report: &report) {
           claimed.insert(index + 1)

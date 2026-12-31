@@ -65,33 +65,11 @@ const TOKEN = /\s*(<<|>>|\|->|:>|@@|[[\]{}(),]|"(?:[^"\\]|\\.)*"|[^\s[\]{}(),<>|
 
 const getText = (label: string) => label.replaceAll("\\n", "\n").replaceAll(/\\(.)/g, "$1");
 
-const splitFields = (record: string) => {
-  const fields: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (const match of record.matchAll(/"(?:[^"\\]|\\.)*"|<<|>>|[[\]{}(),]/g)) {
-    if (match[0] === "," && depth === 0) {
-      fields.push(record.slice(start, match.index).trim());
-      start = match.index + 1;
-    } else if (/^(?:<<|[[{(])$/.test(match[0])) depth++;
-    else if (/^(?:>>|[\]})])$/.test(match[0])) depth--;
-  }
-  return [...fields, record.slice(start).trim()];
-};
-
-// Swift globals are the fields of G, and a checked type's are the fields of state.
-const splitSwiftState = (assignment: string) => {
-  const record = /^(?:G|state) = \[(.* \|-> .*)\]$/.exec(assignment);
-  if (record === null) return [assignment];
-  return splitFields(record[1]).map((field) => field.replace(" |-> ", " = "));
-};
-
 const getAssignments = (lines: string) =>
   lines
     .trim()
     .split(/\n(?=\/\\ )/)
-    .map((part) => part.replace(/^\/\\ /, "").replaceAll(/\s+/g, " "))
-    .flatMap((assignment) => (isSwift ? splitSwiftState(assignment) : [assignment]));
+    .map((part) => part.replace(/^\/\\ /, "").replaceAll(/\s+/g, " "));
 
 const readValue = (text: string): Value => {
   const tokens = [...text.matchAll(new RegExp(TOKEN.source, "g"))].map((match) => match[1]);
@@ -141,7 +119,6 @@ if (specPaths.length === 0) {
     "Usage: statechart.ts <File.swift...|Spec.tla> [--view view.ts] [--out directory]",
   );
 }
-const isSwift = specPaths.every((path) => !/\.(?:tla|cfg)$/.test(path));
 const view: View =
   options.values.view === undefined
     ? {}
