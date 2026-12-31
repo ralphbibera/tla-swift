@@ -375,8 +375,10 @@ private func executeTypedParallel(
   var depth = 1
   var outDegrees = [Int](repeating: 0, count: outDegreeBuckets)
   let stop = TypedStopState()
+  let requestedStop = getRequestedStop()
 
   while !frontier.isEmpty {
+    if let requestedStop, requestedStop.index < distinctStates { return .declined }
     let totalStates = frontier.count / stride
     let activeWorkers = totalStates < 512 ? 1 : min(workers, totalStates / 128)
     for w in 0..<activeWorkers { scratches[w].resetLevel() }
