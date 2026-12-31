@@ -386,4 +386,122 @@ final class SilArgumentTests: XCTestCase {
     XCTAssertEqual(
       try check(sum.replacingOccurrences(of: "&+", with: "+"), rule: "n < 5").result.status, .error)
   }
+
+  func testAsyncCallsTakeClosuresAndConformingTypes() throws {
+    let shop = """
+      var stock = 1
+      var sold = 0
+      func buy(_ isAllowed: (Int) -> Bool) async {
+        let seen = stock
+        guard seen > 0, isAllowed(seen) else { return }
+        SELL
+      }
+      /// @always
+      func ok() -> Bool { sold <= 1 }
+      """
+    let sell = "stock = seen - 1; sold += 1"
+    let race = shop.replacingOccurrences(of: "SELL", with: "await Task.yield(); \(sell)")
+    XCTAssertEqual(try check(race).result.violation?.name, "ok")
+    let safe = shop.replacingOccurrences(of: "SELL", with: "\(sell); await Task.yield()")
+    XCTAssertEqual(try check(safe).result.status, .success)
+    let generic = """
+      protocol Price { var cents: Int { get } }
+      struct Flat: Price { let cents: Int }
+      func pay(_ price: some Price) async { await Task.yield(); n = price.cents }
+      """
+    XCTAssertEqual(try check(generic, rule: "n != 3").result.violation?.name, "ok")
+    XCTAssertEqual(try check(generic, rule: "n < 4").result.status, .success)
+  }
+
+  func testAsyncCallsThatTakeOtherArgumentsAreRefusedByName() throws {
+    let item = "final class Item { var n = 0; init() {} }\n"
+    for (body, reason) in [
+      (
+        item + "func take(_ i: Item) async { await Task.yield(); n = i.n }",
+        "take(_:) can overlap other calls, so it can't be left out, but it takes a Item"
+      ),
+      ("func run(_ f: () async -> Void) async { await f() }", "run(_:)"),
+    ] {
+      XCTAssertThrowsError(try check(body, rule: "true")) { error in
+        XCTAssertTrue("\(error)".contains(reason), "\(error)")
+      }
+    }
+    let beside = try check(
+      item + "func take(_ i: Item) { n = 9 }\nfunc rest() async { await Task.yield(); n = 1 }",
+      rule: "n < 2")
+    XCTAssertEqual(beside.result.status, .success)
+    XCTAssertTrue(
+      beside.notes.contains {
+        $0.hasPrefix("take(_:) takes a Item") && $0.contains("together with async calls")
+      }, "\(beside.notes)")
+  }
+
+  func testAContractIsCheckedWithClosuresAndConformingTypes() throws {
+    let twice = """
+      func twice(_ f: (Int) -> Int, _ x: Int) -> Int { BODY }
+      /// @contract twice
+      func isTwice(_ f: (Int) -> Int, _ x: Int, _ result: Int) -> Bool { result == f(f(x)) }
+      """
+    let correct = twice.replacingOccurrences(of: "BODY", with: "f(f(x))")
+    XCTAssertEqual(try check(correct).result.status, .success)
+    let broken = twice.replacingOccurrences(of: "BODY", with: "x == 3 ? f(x) : f(f(x))")
+    XCTAssertEqual(try check(broken).result.violation?.name, "isTwice")
+    let object = """
+      final class Item { var n = 0; init() {} }
+      func read(_ i: Item) -> Int { n = i.n; return n }
+      /// @contract read
+      func isRead(_ i: Item, _ result: Int) -> Bool { result == 0 }
+      """
+    XCTAssertThrowsError(try check("var n = 0\n" + object)) { error in
+      XCTAssertTrue("\(error)".contains("read(_:) has a contract and takes objects"), "\(error)")
+    }
+  }
+
+  func testAProofCoversOrRefusesTheCallsThatTheCheckerMakes() async throws {
+    try requireSolver()
+    let grid = """
+      protocol Step { var size: Int { get } }
+      struct Hop: Step { let size: Int }
+      final class Box { var v = 0; init() {} }
+      struct Grid {
+        private(set) var n = 0
+        init() {}
+        mutating func add(_ x: Int) { if x > 0 { n += x } }
+        CALL
+      }
+      /// @always
+      func isPositive(_ grid: Grid) -> Bool { grid.n >= 0 }
+      """
+    let setter = "subscript(i: Int) -> Int { get { n } set { if GUARD { n = newValue } } }"
+    let correct = try await isTestProved(
+      grid.replacingOccurrences(
+        of: "CALL", with: setter.replacingOccurrences(of: "GUARD", with: "newValue > 0")))
+    XCTAssertTrue(correct)
+    let broken = try await isTestProved(
+      grid.replacingOccurrences(
+        of: "CALL", with: setter.replacingOccurrences(of: "GUARD", with: "true")))
+    XCTAssertFalse(broken)
+    for (call, name) in [
+      ("mutating func run(_ f: (Int) -> Int) { n = f(n) }", "Grid.run(_:)"),
+      ("mutating func move(_ s: some Step) { n = s.size }", "Grid.move<A>(_:)"),
+      ("mutating func read(_ b: Box) { n = b.v }", "Grid.read(_:)"),
+    ] {
+      XCTAssertThrowsError(try makeTestProof(grid.replacingOccurrences(of: "CALL", with: call))) {
+        XCTAssertTrue("\($0)".contains(name), "\($0)")
+      }
+    }
+  }
+
+  func testAProofOfAStepNamesAGenericFunctionThatItLeavesOut() throws {
+    let proof = try makeTestProof(
+      """
+      struct Count { private(set) var n = 0; init() {}; mutating func up() { n += 1 } }
+      func reset<T>(_ count: inout Count, _ t: T) { count = Count() }
+      /// @always
+      func grows(_ before: Count, _ after: Count) -> Bool { after.n >= before.n }
+      """)
+    XCTAssertTrue(
+      proof.notes.contains("NOT COVERED by this result: reset<A>(_:_:) is generic"),
+      "\(proof.notes)")
+  }
 }
