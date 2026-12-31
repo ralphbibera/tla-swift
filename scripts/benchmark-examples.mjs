@@ -7,20 +7,20 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const [, , checkout, examples, tlaps, relation, engine = "swift"] =
-  process.argv;
-if (!relation || !["swift", "ts"].includes(engine))
+const [, , checkout, examples, tlaps, relation, workers = "1"] = process.argv;
+if (!relation || !/^\d+$/.test(workers))
   throw new Error(
-    "Usage: node scripts/benchmark-examples.mjs <tla-ts> <Examples> <TLAPS.tla> <Relation.tla> [swift|ts]",
+    "Usage: node scripts/benchmark-examples.mjs <tla-ts> <Examples> <TLAPS.tla> <Relation.tla> [workers]",
   );
+const rounds = 3;
 const ts = resolve(checkout, "packages/tla-ts");
-const command =
-  engine === "swift"
-    ? [resolve(".build/release/tla")]
-    : [process.execPath, "--max-old-space-size=6144", join(ts, "dist/cli.js")];
+const checkers = [
+  [process.execPath, "--max-old-space-size=6144", join(ts, "dist/cli.js")],
+  [resolve(".build/release/tla")],
+];
 const models = [
   ["Queue", 87361, 44044],
   ["Philosophers", 524551, 128889],
@@ -34,8 +34,57 @@ const models = [
   ["PaxosCommit", 16959159, 1321761, "transaction_commit"],
 ];
 
-console.log("| Model | Generated | Distinct | Seconds | Peak RSS (MiB) |");
-console.log("| --- | ---: | ---: | ---: | ---: |");
+const getMedian = (samples) =>
+  samples.toSorted((left, right) => left - right)[rounds >> 1];
+
+const measure = (dir, name, generated, distinct, command) => {
+  const darwin = process.platform === "darwin";
+  const args = [
+    darwin ? "-l" : "-v",
+    ...command,
+    "-noGenerateSpecTE",
+    "-fp",
+    "0",
+    "-seed",
+    "0",
+    "-workers",
+    workers,
+    name + ".tla",
+  ];
+  const start = performance.now();
+  const run = spawnSync("/usr/bin/time", args, {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  const seconds = (performance.now() - start) / 1000;
+  if (run.error) throw run.error;
+  const rss = darwin
+    ? Number(run.stderr.match(/(\d+)\s+maximum resident set size/)?.[1]) /
+      1048576
+    : Number(
+        run.stderr.match(/Maximum resident set size \(kbytes\): (\d+)/)?.[1],
+      ) / 1024;
+  const counts = run.stdout.match(
+    /^(\d+) states generated, (\d+) distinct states found, 0 states left on queue\.$/m,
+  );
+  if (
+    run.status !== 0 ||
+    !(rss > 0) ||
+    Number(counts?.[1]) !== generated ||
+    Number(counts?.[2]) !== distinct
+  )
+    throw new Error(
+      `${name} expected ${generated} generated and ${distinct} distinct states\n${run.stdout}\n${run.stderr}`,
+    );
+  return { seconds, rss };
+};
+
+const loads = [];
+console.log(
+  "| Model | Generated | Distinct | TLA-ts (s) | Swift (s) | TLA-ts peak MiB | Swift peak MiB |",
+);
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
 for (const [name, generated, distinct, folder, dependency] of models) {
   const dir = mkdtempSync(join(tmpdir(), "tla-examples-"));
   try {
@@ -56,49 +105,30 @@ for (const [name, generated, distinct, folder, dependency] of models) {
       if (!original.includes("N = 3")) throw new Error("Unexpected EWD840.cfg");
       writeFileSync(cfg, original.replace("N = 3", "N = 7"));
     }
-    const darwin = process.platform === "darwin";
-    const args = [
-      darwin ? "-l" : "-v",
-      ...command,
-      "-noGenerateSpecTE",
-      "-fp",
-      "0",
-      "-seed",
-      "0",
-      "-workers",
-      "1",
-      name + ".tla",
+    const runs = checkers.map(() => []);
+    for (let round = 0; round < rounds; round++) {
+      loads.push(loadavg()[0]);
+      for (const [index, command] of checkers.entries())
+        runs[index].push(measure(dir, name, generated, distinct, command));
+    }
+    const seconds = runs.map((samples) =>
+      getMedian(samples.map((run) => run.seconds)).toFixed(2),
+    );
+    const peaks = runs.map((samples) =>
+      getMedian(samples.map((run) => run.rss)).toFixed(0),
+    );
+    const cells = [
+      name,
+      generated.toLocaleString("en-US"),
+      distinct.toLocaleString("en-US"),
+      ...seconds,
+      ...peaks,
     ];
-    const start = performance.now();
-    const run = spawnSync("/usr/bin/time", args, {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-    });
-    const seconds = (performance.now() - start) / 1000;
-    if (run.error) throw run.error;
-    const rss = darwin
-      ? Number(run.stderr.match(/(\d+)\s+maximum resident set size/)?.[1]) /
-        1048576
-      : Number(
-          run.stderr.match(/Maximum resident set size \(kbytes\): (\d+)/)?.[1],
-        ) / 1024;
-    const counts = run.stdout.match(
-      /^(\d+) states generated, (\d+) distinct states found, 0 states left on queue\.$/m,
-    );
-    if (
-      run.status !== 0 ||
-      !(rss > 0) ||
-      Number(counts?.[1]) !== generated ||
-      Number(counts?.[2]) !== distinct
-    )
-      throw new Error(
-        `${name} expected ${generated} generated and ${distinct} distinct states\n${run.stdout}\n${run.stderr}`,
-      );
-    console.log(
-      `| ${name} | ${generated} | ${distinct} | ${seconds.toFixed(3)} | ${rss.toFixed(1)} |`,
-    );
+    console.log(`| ${cells.join(" | ")} |`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+console.log(
+  `\nWorkers: ${workers}. Load average during the runs: ${Math.min(...loads).toFixed(1)} to ${Math.max(...loads).toFixed(1)}.`,
+);
