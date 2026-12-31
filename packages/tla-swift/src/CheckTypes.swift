@@ -170,7 +170,6 @@ struct EvaluationFailure {
   var callStack: [Expression]?
   /// The expressions a failed liveness check was evaluating, which TLC prints before the error.
   var liveCallStack: [Expression]?
-  var isReplaySkipped: Bool?
   var fingerprint: FingerprintFailure?
   /// How TLC reports failing again as it prints the trace, since it can't fingerprint the state.
   var traceFailure: TraceFailure?
@@ -206,7 +205,6 @@ struct CheckResult {
   var additionalViolation: Violation?
   /// Where TLC's worker fails to add the state to the behavior graph after it reports a violation.
   var liveCallStack: [Expression]?
-  var isReplaySkipped: Bool?
   /// The outdegrees when TLC's workers stop on a violation that TLC 1.7.4 reports as a success.
   var violationOutDegrees: [Int]?
   var traceSpec: String?
