@@ -15,6 +15,18 @@ indirect enum UnfoldedBase {
   /// Only written positions have a value.
   case empty
   case joined(UnfoldedArray, UnfoldedArray)
+  /// What a closure makes of each element, and the elements that it keeps.
+  case mapped(UnfoldedArray, UnfoldedElementStep)
+  case filtered(UnfoldedArray, UnfoldedElementStep, count: UnfoldedValue)
+}
+
+/// A call of a closure for one element.
+struct UnfoldedElementStep {
+  let call: Expression
+  /// What the closure returned, in terms of the call.
+  let result: Expression
+  let values: [String: UnfoldedValue]
+  let memory: [(field: String, given: String)]
 }
 
 /// What a finished call of `allSatisfy` or `contains(where:)` says about each element.
@@ -104,7 +116,42 @@ extension SilProofUnfolder {
       if case .bool(true) = try compare(position, read.position) { return [(read.value, path)] }
     }
     let made: [UnfoldedOutcome]
+    var outside: [UnfoldedOutcome] = []
+    /// The paths inside the array. Outside, nothing is known but the kind of the values.
+    func enter(
+      _ count: UnfoldedValue, _ samples: (UnfoldedPath) throws -> [UnfoldedOutcome]
+    ) throws -> [UnfoldedPath] {
+      let conditions = [
+        try combine("<=", [zero(), position]) ?? .bool(false),
+        try combine("<", [position, count]) ?? .bool(false),
+      ]
+      return try split((try join(conditions, isAnd: true), path)).compactMap { isInside, path in
+        if isInside { return path }
+        let sample = try samples(path).first?.value
+        if let sample, !containsArray(sample), !hasTag(sample) {
+          outside += try forgetValue(sample, path)
+        } else {
+          outside.append((.missing, path))
+        }
+        return nil
+      }
+    }
     switch bases[base] {
+    case .mapped(let source, let step):
+      func find(_ path: UnfoldedPath) throws -> [UnfoldedOutcome] {
+        try read(source, at: try add(source.start, position), path).flatMap {
+          try run(step, on: $0, $1).filter { $0.kind == "ret" }.map { ($0.value, $0.path) }
+        }
+      }
+      made = try enter(try count(source), find).flatMap(find)
+    case .filtered(let source, let step, let count):
+      made = try enter(count) { try read(source, at: source.start, $0) }.flatMap { path in
+        try readSome(source, path).flatMap { value, path in
+          try run(step, on: value, path).filter { $0.kind == "ret" }.flatMap {
+            try split(($0.value, $0.path)).filter(\.0).map { (value, $0.1) }
+          }
+        }
+      }
     case .any(let name, let set): made = try makeAny(name, of: set, path)
     case .like(let value): made = try forgetValue(value, path)
     case .empty: return [(.missing, path)]
@@ -118,34 +165,35 @@ extension SilProofUnfolder {
             right, at: try add(right.start, try subtract(position, try count(left))), path)
       }
     }
-    return try made.flatMap { value, path -> [UnfoldedOutcome] in
-      var path = path
-      if case .joined = bases[base] {
-      } else {
-        // The same position always has the same value.
-        for read in known where !containsArray(value) && !containsArray(read.value) {
-          let isSame = try join(
-            [
-              negate(try compare(position, read.position)) ?? .bool(true),
-              try compare(value, read.value),
-            ], isAnd: false)
-          if case .bool(true) = isSame { continue }
-          path.steps.append(.assume(try text(isSame)))
+    return try outside
+      + made.flatMap { value, path -> [UnfoldedOutcome] in
+        var path = path
+        if case .joined = bases[base] {
+        } else {
+          // The same position always has the same value.
+          for read in known where !containsArray(value) && !containsArray(read.value) {
+            let isSame = try join(
+              [
+                negate(try compare(position, read.position)) ?? .bool(true),
+                try compare(value, read.value),
+              ], isAnd: false)
+            if case .bool(true) = isSame { continue }
+            path.steps.append(.assume(try text(isSame)))
+          }
         }
-      }
-      for (own, other) in path.equalArrays.flatMap({ [($0.0, $0.1), ($0.1, $0.0)] })
-      where own.base == base {
-        for read in path.reads[other.base] ?? [] {
-          try match(own, position, value, other, read.position, read.value, &path)
+        for (own, other) in path.equalArrays.flatMap({ [($0.0, $0.1), ($0.1, $0.0)] })
+        where own.base == base {
+          for read in path.reads[other.base] ?? [] {
+            try match(own, position, value, other, read.position, read.value, &path)
+          }
         }
+        path.reads[base, default: []].append((position, value))
+        var paths = [path]
+        for fact in path.elementFacts where fact.array.base == base {
+          paths = try paths.flatMap { try apply(fact, at: position, value, $0) }
+        }
+        return paths.map { (value, $0) }
       }
-      path.reads[base, default: []].append((position, value))
-      var paths = [path]
-      for fact in path.elementFacts where fact.array.base == base {
-        paths = try paths.flatMap { try apply(fact, at: position, value, $0) }
-      }
-      return paths.map { (value, $0) }
-    }
   }
 
   /// Equal arrays have equal values at the same distance from their starts.
@@ -187,6 +235,15 @@ extension SilProofUnfolder {
     }
   }
 
+  private func hasTag(_ value: UnfoldedValue) -> Bool {
+    switch value {
+    case .record(let fields):
+      return fields.first?.name == "t" || fields.contains { hasTag($0.value) }
+    case .tuple, .missing: return true
+    default: return false
+    }
+  }
+
   enum ElementEnd { case answered, refused, trapped }
 
   /// The ways in which the closure can end for one element.
@@ -197,7 +254,7 @@ extension SilProofUnfolder {
     values["silItem"] = value
     return try evaluate(fact.call, values, path).flatMap {
       result, path -> [(end: ElementEnd, path: UnfoldedPath)] in
-      try requireSameMemory(fact, result)
+      try requireSameMemory(fact.memory, fact.values, result)
       guard case .record(let fields) = result,
         case .atom(let kind, _)? = fields.first(where: { $0.name == "k" })?.value
       else { throw refuseArray() }
@@ -214,20 +271,21 @@ extension SilProofUnfolder {
   }
 
   private func requireSameMemory(
-    _ fact: UnfoldedElementFact, _ result: UnfoldedValue
+    _ memory: [(field: String, given: String)], _ values: [String: UnfoldedValue],
+    _ result: UnfoldedValue
   ) throws {
     guard case .record(let fields) = result else { throw refuseArray() }
-    for item in fact.memory {
+    for item in memory {
       // A trapped call has no memory.
       guard let after = fields.first(where: { $0.name == item.field })?.value else { continue }
-      guard let before = fact.values[item.given], try isIdentical(before, after) else {
+      guard let before = values[item.given], try isIdentical(before, after) else {
         throw SilError(
           description: "a closure for each element that changes state can't be proved yet")
       }
     }
   }
 
-  private func isIdentical(_ left: UnfoldedValue, _ right: UnfoldedValue) throws -> Bool {
+  func isIdentical(_ left: UnfoldedValue, _ right: UnfoldedValue) throws -> Bool {
     switch (left, right) {
     case (.record(let fields), .record(let others)):
       return try fields.map(\.name) == others.map(\.name)
@@ -237,6 +295,7 @@ extension SilProofUnfolder {
         && zip(parts, others).allSatisfy { try isIdentical($0, $1) }
     case (.array(let array), .array(let other)): return try isSameArray(array, other)
     case (.missing, .missing): return true
+    case (.map(let map), .map(let other)): return try isSameMap(map, other)
     default:
       if containsArray(left) || containsArray(right) { return false }
       if case .bool(true) = try compare(left, right) { return true }
@@ -249,7 +308,9 @@ extension SilProofUnfolder {
   func runElements(
     _ definition: Definition, _ given: [String: UnfoldedValue], _ path: UnfoldedPath
   ) throws -> [UnfoldedOutcome] {
+    if let made = try runBuilder(definition, given, path) { return made }
     guard let loop = readElementLoop(definition), let items = given["silItems"] else {
+      if hasLoop(definition) { return try runLoop(definition, given, path) }
       throw SilError(
         description:
           "\(definition.name.drop { $0 != "_" }.dropFirst().prefix { $0 != "_" }) calls a closure for each element in a way that proofs can't follow yet"
@@ -297,6 +358,80 @@ extension SilProofUnfolder {
     return found
   }
 
+  /// `map` and `filter`: the elements of the result are found when they are read.
+  private func runBuilder(
+    _ definition: Definition, _ given: [String: UnfoldedValue], _ path: UnfoldedPath
+  ) throws -> [UnfoldedOutcome]? {
+    guard let parts = readElementCall(definition), let next = parts.rest, next.kind == .apply,
+      next.operatorName == definition.name, next.args.count > 2, let items = given["silItems"],
+      let answer = given["silAnswer"], let at = given["silAt"], number(at) == 1,
+      case .tuple(let start) = answer, start.isEmpty
+    else { return nil }
+    func isAppend(_ expression: Expression?, _ item: String) -> Bool {
+      expression?.kind == .apply && expression?.operatorName == "Append"
+        && expression?.args.map(\.name) == ["silAnswer", item]
+    }
+    let added = next.args[2]
+    let isMap = isAppend(added, "silOne")
+    let isFilter =
+      added.kind == .ifThenElse && added.condition?.name == "silOne"
+      && isAppend(added.consequent, "silItem") && added.alternative?.name == "silAnswer"
+    guard isMap || isFilter else { return nil }
+    let step = UnfoldedElementStep(
+      call: parts.call, result: parts.result, values: given, memory: parts.memory)
+    let memory = parts.memory.compactMap { item in
+      given[item.given].map { (name: item.field, value: $0) }
+    }
+    func finish(_ kind: String, _ value: UnfoldedValue) -> UnfoldedValue {
+      .record([("k", .atom("\"\(kind)\"", isInteger: false)), ("r", value)] + memory)
+    }
+    let source = try makeArray(items)
+    let size = try count(source)
+    var found: [UnfoldedOutcome] = []
+    // Some element ends the loop early or stops the program.
+    for (value, path) in try readSome(source, path) {
+      for end in try run(step, on: value, path) where end.kind != "ret" {
+        found.append((finish(end.kind, end.kind == "throw" ? end.value : .bool(false)), end.path))
+      }
+    }
+    var made = UnfoldedArray(base: 0, start: zero(), end: size)
+    var path = path
+    if isMap {
+      made = UnfoldedArray(base: addBase(.mapped(source, step)), start: zero(), end: size)
+    } else {
+      let name = fresh("kept")
+      let kept = UnfoldedValue.atom(name, isInteger: true)
+      path.steps.append(.any(name, set: "Int"))
+      path.steps.append(.assume("(0 <= \(name))"))
+      path.steps.append(.assume(try text(combine("<=", [kept, size]) ?? .bool(true))))
+      made = UnfoldedArray(
+        base: addBase(.filtered(source, step, count: kept)), start: zero(), end: kept)
+    }
+    return found + [(finish("ret", .array(made)), path)]
+  }
+
+  /// How the closure can end for one element, with what it returns or throws.
+  private func run(
+    _ step: UnfoldedElementStep, on value: UnfoldedValue, _ path: UnfoldedPath
+  ) throws -> [(kind: String, value: UnfoldedValue, path: UnfoldedPath)] {
+    var values = step.values
+    values["silItem"] = value
+    return try evaluate(step.call, values, path).flatMap {
+      result, path -> [(kind: String, value: UnfoldedValue, path: UnfoldedPath)] in
+      try requireSameMemory(step.memory, step.values, result)
+      guard case .record(let fields) = result,
+        case .atom(let kind, _)? = fields.first(where: { $0.name == "k" })?.value
+      else { throw refuseArray() }
+      if kind == "\"throw\"", let error = fields.first(where: { $0.name == "r" })?.value {
+        return [("throw", error, path)]
+      }
+      guard kind == "\"ret\"" else { return [("trap", .missing, path)] }
+      var values = values
+      values["silCall"] = result
+      return try evaluate(step.result, values, path).map { ("ret", $0, $1) }
+    }
+  }
+
   /// The element at some position of the array.
   private func readSome(
     _ array: UnfoldedArray, _ path: UnfoldedPath
@@ -317,10 +452,13 @@ extension SilProofUnfolder {
     }
   }
 
-  /// The closure call of a loop that ends at the first element with the other answer.
-  private func readElementLoop(
+  /// The closure call for each element, what it returns, and what follows it.
+  private func readElementCall(
     _ definition: Definition
-  ) -> (call: Expression, answer: Bool, memory: [(field: String, given: String)])? {
+  ) -> (
+    call: Expression, result: Expression, rest: Expression?, end: Expression,
+    memory: [(field: String, given: String)]
+  )? {
     guard definition.body.kind == .ifThenElse,
       let end = definition.body.consequent, end.kind == .record,
       let item = definition.body.alternative, item.kind == .letIn,
@@ -329,24 +467,35 @@ extension SilProofUnfolder {
     else { return nil }
     var rest = next.body
     while rest?.kind == .ifThenElse { rest = rest?.alternative }
-    guard let one = rest, one.kind == .letIn, one.definitions.map(\.name) == ["silOne"],
-      let stop = one.body, stop.kind == .ifThenElse, let condition = stop.condition,
-      let early = stop.consequent, early.kind == .record, early.fields.count == end.fields.count,
-      early.fields[1].value.kind == .identifier,
-      let again = stop.alternative, again.kind == .apply, again.args.count > 2,
-      let answer = again.args[2].name
-    else { return nil }
+    guard let one = rest, one.kind == .letIn, one.definitions.map(\.name) == ["silOne"] else {
+      return nil
+    }
     let memory = end.fields.dropFirst(2).compactMap { field in
       field.value.name.map { (field: field.name, given: $0) }
     }
     guard memory.count == end.fields.count - 2 else { return nil }
+    return (next.definitions[0].body, one.definitions[0].body, one.body, end, memory)
+  }
+
+  /// The closure call of a loop that ends at the first element with the other answer.
+  private func readElementLoop(
+    _ definition: Definition
+  ) -> (call: Expression, answer: Bool, memory: [(field: String, given: String)])? {
+    guard let parts = readElementCall(definition), let stop = parts.rest,
+      stop.kind == .ifThenElse, let condition = stop.condition,
+      let early = stop.consequent, early.kind == .record,
+      early.fields.count == parts.end.fields.count,
+      early.fields[1].value.kind == .identifier,
+      let again = stop.alternative, again.kind == .apply, again.args.count > 2,
+      let answer = again.args[2].name
+    else { return nil }
     let isNegated = condition.kind == .apply && condition.operatorName == "~"
     let tested = isNegated ? condition.args.first : condition
     guard tested?.name == "silOne",
       early.fields[1].value.name == (isNegated ? "FALSE" : "TRUE"),
       answer == (isNegated ? "TRUE" : "FALSE")
     else { return nil }
-    return (next.definitions[0].body, isNegated, memory)
+    return (parts.call, isNegated, parts.memory)
   }
 
   // MARK: Operators
@@ -418,7 +567,7 @@ extension SilProofUnfolder {
 
   func containsArray(_ value: UnfoldedValue) -> Bool {
     switch value {
-    case .array: return true
+    case .array, .map: return true
     case .record(let fields): return fields.contains { containsArray($0.value) }
     case .tuple(let parts): return parts.contains(where: containsArray)
     default: return false
@@ -446,6 +595,7 @@ extension SilProofUnfolder {
       guard parts.count == others.count else { return [(false, path)] }
       return try evaluateEqualities(Array(zip(parts, others))[...], path)
     }
+    if case .map = left { return try compareMaps(left, right, path) }
     let first = try makeArray(left)
     let second = try makeArray(right)
     if try isSameArray(first, second) { return [(true, path)] }

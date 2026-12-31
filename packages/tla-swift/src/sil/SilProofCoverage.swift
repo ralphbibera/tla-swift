@@ -48,6 +48,12 @@ struct SilProofCoverage {
       }
       calls[function.symbol] = called
       for instruction in instructions where !instruction.name.hasSuffix("function_ref") {
+        // Swift runs these only while the function that makes them does.
+        let isInner =
+          (instruction.name == "partial_apply" && instruction.text.contains("[on_stack]"))
+          || (instruction.name == "thin_to_thick_function"
+            && instruction.text.contains("$@noescape "))
+        if isInner { continue }
         let isCall = ["apply", "try_apply", "begin_apply"].contains(instruction.name)
         for (index, id) in instruction.operands.enumerated() where !isCall || index > 0 {
           if let symbol = names[id] { detached.insert(symbol) }

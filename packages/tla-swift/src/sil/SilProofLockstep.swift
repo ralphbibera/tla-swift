@@ -337,7 +337,7 @@ extension SilProofUnfolder {
     return outcomes.contains(where: \.0)
   }
 
-  private enum Kind { case integer, name, truth, record, array, missing }
+  private enum Kind { case integer, name, truth, record, array, map, missing }
 
   private static func isArray(_ value: UnfoldedValue) -> Bool { kind(value) == .array }
 
@@ -347,6 +347,7 @@ extension SilProofUnfolder {
     case .atom(_, let isInteger): return isInteger ? .integer : .name
     case .record: return .record
     case .tuple, .array: return .array
+    case .map: return .map
     case .missing: return .missing
     }
   }
