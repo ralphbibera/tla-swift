@@ -101,4 +101,21 @@ final class SilNoteTests: XCTestCase {
       notes.last,
       "search: all reachable states, or every order of up to 4 calls if there are more than 10000")
   }
+
+  func testLazyPropertyIsChecked() throws {
+    let source = """
+      struct Total {
+        private(set) var n = 0
+        private lazy var first: Int = n + 1
+        init() {}
+        mutating func go() { if n < 3 { n = first + n } }
+      }
+      /// @always
+      func ok(_ t: Total) -> Bool { t.n <= LIMIT }
+      """
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LIMIT", with: "3")).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LIMIT", with: "2")).violation?.trace.count, 4)
+  }
 }

@@ -304,7 +304,9 @@ extension SilModule {
   }
 }
 
-func parseSil(_ source: String) throws -> SilModule {
+func parseSil(_ text: String) throws -> SilModule {
+  // The compiler's name for what a lazy property keeps isn't one in TLA+.
+  let source = text.replacingOccurrences(of: "$__lazy_storage_$_", with: "lazy_storage_")
   var module = SilModule()
   module.nominals["FloatingPointRoundingRule"] = SilNominal(
     kind: .enumeration, name: "FloatingPointRoundingRule",
