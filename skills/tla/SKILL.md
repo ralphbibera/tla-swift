@@ -33,7 +33,7 @@ tla Checkout.swift CheckoutRules.swift
 - A rule with one parameter checks that struct, enum, class or actor. With two parameters of the same type it compares the states before and after a call. With none it reads global variables. All rules of one run must take the same state.
 - For a type, `tla` starts from its inits and from functions that return it. It calls its mutating methods, functions that take it `inout`, and methods that change an object it holds. For global variables, it calls every nonprivate top-level function. Make a helper `private` if callers can't call it.
 - A rule whose parameters are plain values, such as `func doubles(_ n: Int) -> Bool { double(n) == 2 * n }`, is tried with every combination of the values below. It needs no state.
-- For a race, check the `actor`, the `@MainActor` class or the global variables that the async code uses. Two calls of each async function run at the same time, and synchronous calls run between their steps. They switch at an `await` that waits, moves to another actor or runs code outside every actor. An `await` that stays on the same actor doesn't let another call in.
+- For a race, check the `actor`, the `@MainActor` class or the global variables that the async code uses. Two calls of each async function run at the same time, and synchronous calls run between their steps. They switch at an `await` that moves to another actor, runs code outside every actor, or calls the library: `MainActor.run`, a stream, a task's value, `async let`, a task group, `Task.yield` or `Task.sleep`, also when nothing has to wait and also on the main actor. An `await` of your own function on the same actor doesn't let another call in until that function reaches such an `await`.
 - Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to it.
 
 | Tag | Meaning |
@@ -74,7 +74,7 @@ Read every line above `Starting...` before you trust a pass:
 - `not called when a precondition forbids it:` names actions whose `precondition` was taken as a promise of the caller.
 - `tried:` lists the values that a plain rule or a contract was tried with.
 - `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`. With async calls, `-calls 3` runs 3 calls of each async function at once and up to 9 in all.
-- `code between awaits is treated as one step` names async functions outside an actor. Two threads can run them at once, and the check doesn't find such races.
+- `code between awaits is treated as one step` names async functions outside an actor, and functions on different actors that use the same object or global variable. Two threads can run them at once, and the check doesn't find such races.
 
 Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` as `""`, `"a"` and the literals of the code, a floating-point number as -1, 0, 0.5 and 1, and an array with up to 3 elements. `Int8`, `Int16`, `UInt8` and `UInt16` also take their limits. Structs take every combination of their fields, from each init. When that is too many, a `NOT COVERED` line says what was tried.
 

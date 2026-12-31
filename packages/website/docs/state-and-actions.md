@@ -21,4 +21,15 @@ For [global state](/concepts), write a rule without parameters. Nonprivate top-l
 
 ## Overlapping calls
 
-The checker keeps up to two calls of each async function in flight and runs synchronous calls between their steps. An `await` ends a step when other code can run there: at `Task.yield()` and `Task.sleep`, when the call moves to another actor, and when it runs code outside every actor. An `await` that stays on the same actor goes on in the same step, as the Swift runtime does. [Finding a race](/finding-a-race) has an example, and [Limits](/limits) lists what isn't checked.
+The checker keeps up to two calls of each async function in flight and runs synchronous calls between their steps. An `await` ends a step when other code can run there:
+
+- when the call moves to another actor or runs code outside every actor
+- at `Task.yield()` and `Task.sleep`
+- at `MainActor.run`, before and after its closure, also when the caller is on the main actor
+- at each read of a stream, also when a value is ready
+- at the value of a task or an `async let`, also when it has finished
+- at `next()` and at the end of a task group, also when the group is empty
+
+An `await` of your own function on the same actor goes on in the same step until that function reaches one of these. A continuation that is resumed before its closure returns goes on too. Compiled Swift never let another call in at these two.
+
+[Finding a race](/finding-a-race) has an example, and [Limits](/limits) lists what isn't checked.
