@@ -377,6 +377,13 @@ func parseSil(_ source: String) throws -> SilModule {
       {
         witnessType = String(type)
       }
+      if let mark = line.range(of: ": "),
+        let type = line[..<mark.lowerBound].split(separator: " ").last,
+        let name = line[mark.upperBound...].split(separator: " ").first
+      {
+        module.dispatch.conformances[String(type.prefix { $0 != "<" }), default: []]
+          .insert(String(name))
+      }
       continue
     }
     if let type = witnessType {
@@ -441,6 +448,10 @@ func parseSil(_ source: String) throws -> SilModule {
     let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
     let words = line.split(separator: " ")
     if words.contains("public") || words.contains("open") || extensionAccess == "public " {
+      if let property = line.range(of: "var ") ?? line.range(of: "let ") {
+        let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }
+        module.publicNames.insert("\(owner).\(name).getter")
+      }
       if !words.contains(where: { $0.hasSuffix("(set)") }) {
         if let property = line.range(of: "var ") {
           let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }

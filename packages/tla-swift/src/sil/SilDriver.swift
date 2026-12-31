@@ -33,19 +33,21 @@ struct SilDriver {
     guard let generics = module.nominals[base]?.generics, generics.count == arguments.count else {
       return nil
     }
-    let isClass = module.nominals[base]?.isFinalClass == true
-    let modifier = isClass ? "" : "mutating "
+    let holdsObjects = module.nominals.canHoldObjects(state)
     head =
       "extension \(base) where "
       + zip(generics, arguments).map { "\($0) == \($1)" }.joined(separator: ", ") + " {"
     for declaration in module.declarations where declaration.owner == base {
       if declaration.isPrivate || (isPublicOnly && !declaration.isPublic) { continue }
       guard let parts = SilSignature(declaration.text) else { continue }
+      let isStatic = declaration.text.split(separator: " ").contains("static")
+      let result = String(parts.result.dropFirst(4).prefix { $0 != "<" && $0 != "?" })
+      let isReturningState = result == base || result == "Self"
       guard
-        parts.isMutating || parts.name == "init"
-          || (isClass && !declaration.text.split(separator: " ").contains("static"))
+        parts.isMutating || parts.name == "init" || isReturningState || (holdsObjects && !isStatic)
       else { continue }
-      let target = "\(base).\(parts.name)(\(parts.labels.map { "\($0):" }.joined()))"
+      let target =
+        "\(isStatic ? "static " : "")\(base).\(parts.name)(\(parts.labels.map { "\($0):" }.joined()))"
       let number = calls.count + 1
       if let reason = parts.reasonNotToCall {
         leftOut.append("\(target) \(reason)")
@@ -56,7 +58,15 @@ struct SilDriver {
             name: name, target: target,
             text: "static func \(name)\(parts.parameters)\(parts.effects) -> \(state) "
               + "{ \(parts.attempt)\(state)(\(parts.arguments)) }"))
+      } else if isStatic {
+        let name = "tlaMake\(number)"
+        calls.append(
+          Call(
+            name: name, target: target,
+            text: "static func \(name)\(parts.parameters)\(parts.effects)\(parts.result) "
+              + "{ \(parts.attempt)\(state).\(parts.name)(\(parts.arguments)) }"))
       } else {
+        let modifier = parts.isMutating ? "mutating " : ""
         let name = "tlaCall\(number)"
         calls.append(
           Call(

@@ -9,6 +9,8 @@ struct SilTarget: Equatable {
 struct SilDispatch {
   var methods: [String: [SilTarget]] = [:]
   var closures: [String: [SilTarget]] = [:]
+  /// The protocols of each type of the program.
+  var conformances: [String: Set<String>] = [:]
 
   mutating func addWitness(_ line: String, for type: String) {
     guard let requirement = silBetween(line, "method #", ": "),
