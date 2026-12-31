@@ -76,7 +76,7 @@ jobs:
           cp -R packages/tla-swift/modules "dist/$ASSET/modules"
           tar -czf "$ASSET.tar.gz" -C dist "$ASSET"
           shasum -a 256 "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: |
@@ -97,7 +97,7 @@ jobs:
           cd artifacts
           sha256sum *.tar.gz > SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-artifacts
           path: |
@@ -152,7 +152,7 @@ jobs:
             done
           done
       - name: Upload profile logs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-profile
           path: |

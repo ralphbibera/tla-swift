@@ -47,7 +47,7 @@ jobs:
           test -d "$resource_dir/modules"
           tar -C "$RUNNER_TEMP/conformance-bin" -czf "$RUNNER_TEMP/conformance-bin.tar.gz" .
       - name: Upload binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conformance-bin
           path: ${{ runner.temp }}/conformance-bin.tar.gz
@@ -105,7 +105,7 @@ jobs:
           fi
       - name: Upload shard result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conformance-result-${{ matrix.id }}
           path: ${{ runner.temp }}/result-${{ matrix.id }}.log
@@ -172,13 +172,13 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - name: Upload failure list
         if: always() && needs.build.result == 'success' && needs.replay.result == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conformance-failures
           path: ${{ runner.temp }}/failures.tsv
       - name: Upload summary
         if: always() && needs.build.result == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conformance-summary
           path: ${{ runner.temp }}/summary.md
