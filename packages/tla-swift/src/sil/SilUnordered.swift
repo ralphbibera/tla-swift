@@ -39,6 +39,9 @@ let silUnorderedModule = #"""
     IN IF Len(s) = 0 THEN SilNone
        ELSE IF SilIsOrder(s, less) /\ Cardinality(best) = 1 THEN [t |-> "some", v |-> s[CHOOSE silI \in best : TRUE]]
        ELSE Assert(FALSE, "tla-swift can't model which of several elements of a set or dictionary comes first")
+  SilOnlyFloat(s, less(_, _), isMax) ==
+    IF Len(s) = 0 THEN SilNone
+    ELSE LET sorted == SilSort(s, less, TRUE) IN [t |-> "some", v |-> sorted[IF isMax THEN Len(s) ELSE 1]]
   SilOnly(found) ==
     IF found = {} THEN SilNone ELSE IF Cardinality(found) = 1 THEN [t |-> "some", v |-> (CHOOSE silItem \in found : TRUE)]
     ELSE Assert(FALSE, "tla-swift can't model which of several elements of a set or dictionary comes first")

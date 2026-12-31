@@ -42,12 +42,22 @@ The checker models text made of printable ASCII, tabs and ordinary line breaks. 
 - `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
 - `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
 - The indices of a `Substring` are refused. Make a `String` from it first.
-- `String(format:)`, `capitalized`, and printing a `Double`, an array or an enum case with values are refused.
+- `String(format:)`, `capitalized`, and printing an array or an enum case with values are refused.
 - Bytes in `utf8` and `String(decoding:as:)` work for ASCII.
 
 ## Numbers in text
 
-`Int(_:)`, `Int(_:radix:)` and the other integer types read text as Swift does. `UInt` values above `Int.max` are refused. `Double(_:)` reads decimal numbers that are a whole number of 1/1024, such as `"1.25"`. It refuses `"0.1"`, exponents, hexadecimal numbers, `"inf"` and `"nan"`.
+`Int(_:)`, `Int(_:radix:)` and the other integer types read text as Swift does. `UInt` values above `Int.max` are refused. `Double(_:)` and `Float(_:)` read what Swift reads, such as `"0.1"`, `"1e-3"`, `"0x10"` and `"inf"`.
+
+## Floating-point numbers
+
+`Double`, `Float`, `CGFloat` and `Date` are computed by the processor, so `0.1 + 0.2` gives `0.30000000000000004` as in the compiled program. The trace shows a number as the shortest text that reads back as the same number. Three things are refused:
+
+- The text, the sign and the bits of a NaN, which differ between processors.
+- A set, a dictionary key or an equal array that holds a NaN or a negative zero.
+- A conversion to `UInt` of a number that `UInt` can't hold, and to `Int` of one that `Int` can't hold. Swift traps there.
+
+`sin`, `pow` and the like come from the system where you check, and can differ in the last digit elsewhere. Only TLA⁺ checkers from this package can run a module that uses floating-point numbers.
 
 ## Sets and dictionaries
 
@@ -123,7 +133,7 @@ The command exits with status 0, but it says nothing about `order` and `run`. To
 
 - `type(of:)`, `T.self == U.self`, `ObjectIdentifier` and `String(describing: T.self)` compare and name types. The type of an `AnyObject` and of an object of a generic class are refused, and so is the name of a generic type.
 - `#available` takes the branch that runs on the system where you check. A `NOT COVERED` line says that the other branch was not checked.
-- `CGRect` supports its edges, size, `contains(_:)`, `insetBy(dx:dy:)` and `offsetBy(dx:dy:)`. `union`, `intersection`, `integral` and `null` are refused.
+- `CGRect` supports its edges, size, `contains(_:)`, `insetBy(dx:dy:)`, `offsetBy(dx:dy:)`, `union(_:)`, `intersection(_:)`, `integral` and `null`.
 
 ## Unsupported calls
 

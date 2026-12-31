@@ -17,9 +17,9 @@ let silFoundationLibrary = [
   "@$sSo8NSNumberC5valueABSf_tcfC": "SilNumber(\"Float\", $0)",
   "@NSValue.objCType!getter.foreign": "[silCString |-> $0.encoding]",
   "@$sSS7cStringSSSPys4Int8VG_tcfC": "$0.silCString",
-  "@NSNumber.boolValue!getter.foreign": "($0.number # 0)",
+  "@NSNumber.boolValue!getter.foreign": "(~SilFloatSame($0.number, \"0.0\"))",
   "@NSNumber.compare!foreign":
-    #"[t |-> IF $1.number = $0.number THEN "orderedSame" ELSE IF $1.number < $0.number THEN "orderedAscending" ELSE "orderedDescending"]"#,
+    #"[t |-> IF SilFloatSame($1.number, $0.number) THEN "orderedSame" ELSE IF SilFloatLess($1.number, $0.number) THEN "orderedAscending" ELSE "orderedDescending"]"#,
   "@$sSo18NSComparisonResultVSQSCSQ2eeoiySbx_xtFZTW": "($0 = $1)",
   "@$sS2cEycfC": "0",
   // A Duration is its number of nanoseconds.
@@ -32,9 +32,9 @@ let silFoundationLibrary = [
 let silFoundationModule = #"""
   SilScaled(x) ==
     IF x < -9007199254740992 \/ x >= 9007199254740992
-    THEN Assert(FALSE, "tla-swift can't scale this NSNumber") ELSE x * 1024
+    THEN Assert(FALSE, "tla-swift can't scale this NSNumber") ELSE SilFloatOfInt(x, 64)
   SilNumber(kind, x) ==
-    CASE kind = "Bool" -> [number |-> IF x THEN 1024 ELSE 0, encoding |-> "c"]
+    CASE kind = "Bool" -> [number |-> IF x THEN "1.0" ELSE "0.0", encoding |-> "c"]
       [] kind = "Float" -> [number |-> x, encoding |-> "f"]
       [] kind = "Double" -> [number |-> x, encoding |-> "d"]
       [] kind = "Int8" -> [number |-> SilScaled(x), encoding |-> "c"]

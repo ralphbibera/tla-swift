@@ -84,24 +84,6 @@ let silStringModule = #"""
        ELSE IF parsed.v < 0 THEN SilNone
        ELSE IF bits = 64 THEN parsed
        ELSE IF parsed.v >= SilPower(bits) THEN SilNone ELSE [t |-> "some", v |-> SilNarrow(parsed.v, bits)]
-  SilParseDouble(text) ==
-    LET s == SilText(text)
-        first == IF Len(s) = 0 THEN "" ELSE SubSeq(s, 1, 1)
-        from == IF first \in {"+", "-"} THEN 2 ELSE 1
-        sign == IF first = "-" THEN -1 ELSE 1
-        body == SubSeq(s, from, Len(s))
-        point == SilFind(body, ".", 1)
-        whole == IF point = 0 THEN body ELSE SubSeq(body, 1, point - 1)
-        part == IF point = 0 THEN "" ELSE SubSeq(body, point + 1, Len(body))
-        digits == whole \o part
-        value == SilParseDigits(digits, 1, 10, 1, 0).v * 1024
-        scale == SilParseDigits("1" \o SubSeq("0000000000", 1, Len(part)), 1, 10, 1, 0).v
-    IN IF Len(body) = 0 THEN SilNone
-       ELSE IF Len(digits) > 0 /\ SilScalars(digits) \subseteq SilCharacterSet("decimalDigits") THEN
-         (IF Len(digits) > 10 \/ value % scale # 0 \/ (value = 0 /\ sign < 0) THEN SilInexact ELSE [t |-> "some", v |-> sign * (value \div scale)])
-       ELSE IF SilScalars(body) \subseteq (SilCharacterSet("decimalDigits") \cup {".", "+", "-"}) THEN SilNone
-       ELSE IF SubSeq(body, 1, 1) \notin (SilCharacterSet("decimalDigits") \cup {".", "i", "I", "n", "N"}) THEN SilNone
-       ELSE Assert(FALSE, "tla-swift can't model reading this Double")
   SilTypeName(name, isQualified) ==
     LET parts == SilComponents(name, ".")
     IN IF isQualified \/ ~(SilScalars(name) \subseteq (SilCharacterSet("alphanumerics") \cup {"_", "."}))
@@ -120,6 +102,8 @@ func isSilText(_ type: String) -> Bool { type == "String" || type == "Substring"
 /// The text of a value in an interpolation or `String(_:)`.
 func silInterpolated(_ type: String) -> String? {
   if ["String", "Substring", "Character"].contains(type) { return "$0" }
+  if ["Double", "CGFloat"].contains(type) { return "SilFloatText($0, 64)" }
+  if type == "Float" { return "SilFloatText($0, 32)" }
   if type == "Bool" { return "(IF $0 THEN \"true\" ELSE \"false\")" }
   guard let bits = integerBitWidth(type) else { return nil }
   return type.hasPrefix("U") ? "SilUIntToString($0, \(bits))" : "SilIntToString($0)"
@@ -228,7 +212,7 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
   case "@$sSSySSSshcfC", "@$sSSySSSJcfC", "@$sSSySSSscfC": return SilEffect(result: "$0")
   case "@$sSSySSxcSTRzSJ7ElementRtzlufC":
     return silJoined(type, 0).map { SilEffect(result: $0) }
-  case "@$sSSySSxcs25LosslessStringConvertibleRzlufC",
+  case "@$sSzsE11descriptionSSvg", "@$sSSySSxcs25LosslessStringConvertibleRzlufC",
     "@$sSS10describingSSx_tcs23CustomStringConvertibleRzlufC",
     "@$sSS10describingSSx_tcs23CustomStringConvertibleRzs20TextOutputStreamableRzlufC":
     return silInterpolated(type).map { SilEffect(result: $0) }
@@ -309,12 +293,15 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     return SilEffect(
       trap: "$1 < 2 \\/ $1 > 36", message: "Radix not in range 2...36",
       result: "SilParseInteger($0, $1, \(bits), \(type.hasPrefix("U") ? "FALSE" : "TRUE"))")
+  case "@$sSfySfSgSscfC", "@$sSfySfSgSScfC": return SilEffect(result: "SilFloatParsed($0, 32)")
   case "@$sSdySdSgxcSyRzlufC" where isSilText(type):
-    return SilEffect(result: "SilParseDouble($0)")
-  case "@$sSdySdSgSscfC", "@$sSdySdSgSScfC": return SilEffect(result: "SilParseDouble($0)")
+    return SilEffect(result: "SilFloatParsed($0, 64)")
+  case "@$sSdySdSgSscfC", "@$sSdySdSgSScfC": return SilEffect(result: "SilFloatParsed($0, 64)")
   case "@$sSbySbSgSScfC":
     return SilEffect(
       result: "(IF $0 \\in {\"true\", \"false\"} THEN \(some("($0 = \"true\")")) ELSE SilNone)")
+  case "@$sSfySfSgxcSyRzlufC" where isSilText(type):
+    return SilEffect(result: "SilFloatParsed($0, 32)")
   case "@$sSysE2eeoiySbx_qd__tSyRd__lFZ": return SilEffect(result: "($0 = $1)")
 
   case "Foundation.CharacterSet.init(charactersIn: String) -> Foundation.CharacterSet":

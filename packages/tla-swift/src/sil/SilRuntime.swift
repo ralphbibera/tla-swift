@@ -137,7 +137,8 @@ let silRuntimeModule = #"""
   SilDigit(d) == SubSeq("0123456789", d + 1, d + 1)
   RECURSIVE SilNatToString(_)
   SilNatToString(x) == IF x < 10 THEN SilDigit(x) ELSE SilNatToString(x \div 10) \o SilDigit(x % 10)
-  SilIntToString(x) == IF x < 0 THEN "-" \o SilNatToString(-x) ELSE SilNatToString(x)
+  SilIntToString(x) ==
+    IF x = SilMin THEN "-9223372036854775808" ELSE IF x < 0 THEN "-" \o SilNatToString(-x) ELSE SilNatToString(x)
   SilUIntToString(x, n) == SilNatToString(SilU(x, n))
   """#
 

@@ -149,8 +149,9 @@ final class SilTranslator {
     case task(String)
     case constant(String)
     case wide(isNegative: Bool)
-    /// The bits of a Double or Float, of which only the sign and exponent are known.
-    case floatBits(String, bias: Int)
+    /// The bits of a Double or Float, which a NaN has only in part.
+    case floatBits(String, size: Int)
+    case floatHighBits(String, size: Int)
     /// The bits of a String.Index, of which only the order is known.
     case indexBits(String)
     case address(Place)
@@ -427,6 +428,24 @@ final class SilTranslator {
     return nil
   }
 
+  /// Whether a value of one of the types can hold a floating-point number.
+  fileprivate func holdsFloats(_ types: [String]) -> Bool {
+    var seen: Set<String> = []
+    var pending = types
+    while let text = pending.popLast() {
+      for word in text.split(whereSeparator: {
+        !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
+      }) {
+        let name = String(word)
+        guard seen.insert(name).inserted else { continue }
+        if silFloatTypes.contains(name) { return true }
+        guard let nominal = module.nominals[name] else { continue }
+        pending += nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload)
+      }
+    }
+    return false
+  }
+
   func usesGlobals(_ symbol: String) -> Bool {
     findMemoryUse(symbol)
     return touchesGlobals.contains(symbol)
@@ -669,6 +688,7 @@ final class SilTranslator {
       return "[t |-> \"unset\", v |-> \(initialValue(String(type.dropLast())))]"
     }
     if type.hasSuffix(".Continuation.BufferingPolicy") { return "[t |-> \"unset\", v |-> 0]" }
+    if silFloatTypes.contains(type) { return "\"0.0\"" }
     guard let nominal = module.nominals[type] else { return "0" }
     switch nominal.kind {
     case .enumeration: return "[t |-> \"unset\", v |-> 0]"
@@ -829,7 +849,10 @@ final class SilTranslator {
       for id in live[label] ?? [] {
         if let tag = opened[id] { names.insert(tag) }
         switch symbols[id] {
-        case .value(let name), .task(let name), .witness(let name, _): names.insert(name)
+        case .value(let name), .task(let name), .witness(let name, _), .floatBits(let name, _),
+          .floatHighBits(let name, _),
+          .indexBits(let name):
+          names.insert(name)
         case .address(let place), .box(let place):
           names.insert(place.root)
           names.formUnion(place.steps.compactMap(\.variable))
@@ -1065,7 +1088,9 @@ final class SilTranslator {
           "a key path to a computed property is used as a value, which is not translated yet")
       case .nothing: return "0"
       case .stride: throw fail("the size of a type in memory is not translated yet")
-      case .floatBits: throw fail("the bits of a Double are used, which is not translated yet")
+      case .floatBits(let number, let size): return "SilFloatBits(\(number), \(size))"
+      case .floatHighBits(let number, let size):
+        return "SilLshr(SilFloatBits(\(number), \(size)), \(silFractionBits(size)), \(size))"
       case .indexBits:
         throw fail("the bits of a String.Index are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
@@ -1803,7 +1828,9 @@ final class SilTranslator {
     /// Lends the entry of a dictionary, or the default, which is made only when there is no entry.
     func lendEntry(_ instruction: SilInstruction, isOptional: Bool) throws {
       let ids = instruction.operands
-      try requireLibraryEquality(Array(typeArguments(instruction.text).prefix(1)))
+      let keys = Array(typeArguments(instruction.text).prefix(1))
+      try requireLibraryEquality(keys)
+      try requirePlainNumbers(keys, Array(ids.dropFirst()))
       guard let last = ids.last else { throw fail(instruction.text) }
       let dictionary = try place(last)
       let key = "v\(instruction.results[1])"
@@ -1832,6 +1859,19 @@ final class SilTranslator {
       }
       owner.usesOrder = true
       return sequence.replacingOccurrences(of: "$0", with: value)
+    }
+
+    /// Values that are equal are the same value here, except that 0 equals -0 and NaN nothing.
+    func requirePlainNumbers(_ types: [String], _ arguments: [Int]) throws {
+      guard owner.holdsFloats(types) else { return }
+      let values = try arguments.compactMap { id -> String? in
+        switch try symbol(id) {
+        case .value, .constant, .address: return try value(id)
+        default: return nil
+        }
+      }
+      output +=
+        "IF SilFloatIsOdd(<<\(values.joined(separator: ", "))>>) THEN Assert(FALSE, \"tla-swift can't model a collection that compares a NaN or a negative zero\") ELSE\n  "
     }
 
     func requireLibraryEquality(_ types: [String]) throws {
@@ -1895,12 +1935,9 @@ final class SilTranslator {
           symbols[id] = .wide(isNegative: number.hasPrefix("-"))
         }
       case "float_literal":
-        switch silFloatLiteral(text) {
-        case .exact(let value): symbols[id] = .constant(value < 0 ? "(\(value))" : "\(value)")
-        case .huge(let isNegative): symbols[id] = .wide(isNegative: isNegative)
-        case .inexact:
-          symbols[id] = .unsupported("the number \(text) has no exact form in TLC's integers")
-        }
+        symbols[id] =
+          silFloatLiteral(text).map(Symbol.constant)
+          ?? .unsupported("the number \(text) of this size is not translated yet")
       case "string_literal":
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
@@ -2035,7 +2072,8 @@ final class SilTranslator {
       case "struct_extract":
         let field = lastField(text)
         if text.contains("#String.Index._rawBits") {
-          symbols[id] = .indexBits(try value(ids[0]))
+          bind(instruction, try value(ids[0]))
+          symbols[id] = .indexBits("v\(id)")
         } else if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native", "_rawValue"]
           .contains(
             field),
@@ -2301,7 +2339,8 @@ final class SilTranslator {
       case "load":
         let source = try place(ids[0])
         if source.isIndexBits {
-          symbols[id] = .indexBits(read(source))
+          bind(instruction, read(source))
+          symbols[id] = .indexBits("v\(id)")
         } else {
           bind(instruction, read(source))
         }
@@ -2744,7 +2783,11 @@ final class SilTranslator {
       if let reason = silOrderRefusal(base) { throw fail(reason) }
       if let kind = silPureCalls[base] {
         if kind.usesKeys {
-          try requireLibraryEquality(Array(typeArguments(text).prefix(1)))
+          let keys = Array(typeArguments(text).prefix(1))
+          try requireLibraryEquality(keys)
+          if owner.holdsFloats(keys) {
+            throw fail("a dictionary made with floating-point keys is not translated yet")
+          }
         }
         try call(kind, arguments, instruction)
         return
@@ -2788,8 +2831,10 @@ final class SilTranslator {
       let types = typeArguments(text)
       // The mangled names of Set, Dictionary, and anything that needs Equatable.
       if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ") {
-        try requireLibraryEquality(
-          base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types)
+        let compared =
+          base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types
+        try requireLibraryEquality(compared)
+        try requirePlainNumbers(compared, arguments)
       }
       if base == "@$sSS10describingSSx_tclufC" {
         try finish(
@@ -3086,7 +3131,8 @@ final class SilTranslator {
       if operation == "==", type.hasSuffix(">.Continuation"), type.hasPrefix("Async") {
         return .function("@equal")
       }
-      if SilTranslator.isScalar(type) || ["String", "String.Index", "UUID", "Date"].contains(type) {
+      if silFloatTypes.contains(type) { return .function("@float\(operation)") }
+      if SilTranslator.isScalar(type) || ["String", "String.Index", "UUID"].contains(type) {
         if operation == "==" { return .function("@equal") }
         guard type != "UUID" else { throw fail("the order of two UUIDs is not translated yet") }
         let order = type == "String" ? "text" : type.hasPrefix("UInt") ? "unsigned" : "signed"
@@ -3353,7 +3399,7 @@ final class SilTranslator {
       }
       if type.hasSuffix(".Type") { return "SilTypeName(\(value), FALSE)" }
       if type.hasPrefix("Optional<"), let inner = silArguments(type).first,
-        inner == "Bool" || integerBitWidth(inner) != nil
+        ["Bool", "Double", "Float"].contains(inner) || integerBitWidth(inner) != nil
       {
         let text = try describe(inner, "\(value).v")
         return "(IF \(value).t = \"none\" THEN \"nil\" ELSE \"Optional(\" \\o \(text) \\o \")\")"
@@ -4188,22 +4234,42 @@ final class SilTranslator {
         return
       }
       if name == "bitcast_FPIEEE64_Int64" || name == "bitcast_FPIEEE32_Int32" {
+        bind(instruction, try value(ids[0]))
         symbols[instruction.results[0]] = .floatBits(
-          try value(ids[0]), bias: name.contains("64") ? 1023 : 127)
+          "v\(instruction.results[0])", size: name.contains("64") ? 64 : 32)
         return
       }
-      if name == "lshr_Int64" || name == "lshr_Int32",
-        case .floatBits(let bits, let bias) = try symbol(ids[0]),
-        try value(ids[1]) == (bias == 1023 ? "52" : "23")
+      if name.hasPrefix("lshr_Int"), case .floatBits(let number, let size) = try symbol(ids[0]),
+        try value(ids[1]) == "\(silFractionBits(size))"
       {
-        bind(instruction, "SilFloatHigh(\(bits), \(bias))")
+        symbols[instruction.results[0]] = .floatHighBits(number, size: size)
         return
       }
-      if name == "lshr_Int64" || name == "lshr_Int32",
-        case .floatBits(let bits, let bias) = try symbol(ids[0]),
-        try value(ids[1]) == (bias == 1023 ? "63" : "31")
+      if name.hasPrefix("zext"), ids.count == 1, case .floatHighBits = try symbol(ids[0]) {
+        symbols[instruction.results[0]] = try symbol(ids[0])
+        return
+      }
+      if name.hasPrefix("and_Int"), case .constant(let mask) = try symbol(ids[1]),
+        !mask.hasPrefix("(-"), !mask.hasPrefix("((-")
       {
-        bind(instruction, "SilFloatSign(\(bits))")
+        if case .floatHighBits(let number, let size) = try symbol(ids[0]), let high = Int(mask),
+          high < 1 << (size - silFractionBits(size) - 1)
+        {
+          let high =
+            "SilLshr(SilFloatBitsOf(\(number), \(size)), \(silFractionBits(size)), \(size))"
+          bind(instruction, "SilBitwise(\"and\", \(high), \(mask), \(size))")
+          return
+        }
+        if case .floatBits(let number, let size) = try symbol(ids[0]) {
+          bind(
+            instruction, "SilBitwise(\"and\", SilFloatBitsOf(\(number), \(size)), \(mask), \(size))"
+          )
+          return
+        }
+      }
+      if name == "bitcast_Int64_FPIEEE64" || name == "bitcast_Int32_FPIEEE32" {
+        bind(
+          instruction, "SilFloatFromBits(\(try value(ids[0])), \(name.contains("64") ? 64 : 32))")
         return
       }
       if name == "lshr_Int64", case .indexBits(let index) = try symbol(ids[0]),
@@ -4213,20 +4279,6 @@ final class SilTranslator {
         return
       }
       if name.contains("FPIEEE") {
-        if name.hasPrefix("fcmp_"), let kind = name.components(separatedBy: "_").dropFirst().first {
-          for (index, item) in try ids.prefix(2).map(symbol).enumerated() {
-            guard case .wide(let isNegative) = item else { continue }
-            let isLess: Bool
-            switch kind.dropFirst() {
-            case "lt", "le": isLess = true
-            case "gt", "ge": isLess = false
-            default: throw fail("comparing with a very large Double is not translated yet")
-            }
-            let isBelow = (index == 0) == isNegative
-            symbols[instruction.results[0]] = .constant(isBelow == isLess ? "TRUE" : "FALSE")
-            return
-          }
-        }
         guard let expression = silFloatBuiltin(name, try ids.map(value)) else {
           throw fail("the SIL builtin \(name) is not translated yet")
         }
@@ -4297,9 +4349,9 @@ final class SilTranslator {
         case "sgt": expression = "(\(a) > \(b))"
         case "sge": expression = "(\(a) >= \(b))"
         case "ult": expression = "SilUlt(\(a), \(b))"
-        case "ule": expression = "~SilUlt(\(b), \(a))"
+        case "ule": expression = b == "(-1)" ? "TRUE" : "~SilUlt(\(b), \(a))"
         case "ugt": expression = "SilUlt(\(b), \(a))"
-        case "uge": expression = "~SilUlt(\(a), \(b))"
+        case "uge": expression = a == "(-1)" ? "TRUE" : "~SilUlt(\(a), \(b))"
         default: expression = nil
         }
       case "sadd", "ssub", "smul", "uadd", "usub", "umul":

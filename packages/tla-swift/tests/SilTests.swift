@@ -452,16 +452,41 @@ final class SilTests: XCTestCase {
       func valid(_ f: Field) -> Bool { f.value == 0 || f.value == 1 || f.value == -7 }
       """
     try checkBug(source, "?? 1", "?? 2")
-    try checkRefusal(
-      """
-      struct Field {
-        var value = 0.5
-        var text = "0.1"
-        mutating func enter() { value = Double(text) ?? 1 }
+  }
+
+  func testComputesFloatingPointNumbers() throws {
+    let price = """
+      struct Cart {
+        var price = 0.7
+        mutating func add() { if price < 1 { price += 0.2 } }
       }
       /// @always
-      func valid(_ f: Field) -> Bool { f.value < 1 }
-      """, "Double exactly")
+      func valid(_ cart: Cart) -> Bool { cart.price <= 1.0999999999999999 }
+      """
+    try checkBug(price, "<= 1.0999999999999999", "< 1.0999999999999999")
+    let ratio = """
+      struct Meter {
+        var done = 0.0
+        var text = ""
+        mutating func finish(_ isEmpty: Bool) {
+          let share = done / (isEmpty ? 0 : 3)
+          text = share.isNaN ? "none" : "\\(share + 0.1)"
+        }
+      }
+      /// @always
+      func valid(_ meter: Meter) -> Bool { ["", "none", "0.1"].contains(meter.text) }
+      """
+    try checkBug(ratio, "? \"none\"", "? \"-\"")
+    try checkRefusal(ratio.replacingOccurrences(of: "share.isNaN", with: "share == .nan"), "NaN")
+    try checkRefusal(
+      """
+      struct Marks {
+        var seen: Set<Double> = []
+        mutating func add(_ isDown: Bool) { seen.insert(isDown ? -0.0 : 0.0) }
+      }
+      /// @always
+      func valid(_ marks: Marks) -> Bool { marks.seen.count < 2 }
+      """, "compares a NaN or a negative zero")
   }
 
   func testReadsEnumsFromText() throws {

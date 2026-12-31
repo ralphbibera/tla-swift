@@ -5,7 +5,6 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silGeometryModule,
   silSortingModule, silUnorderedModule, silFoundationModule, silValueModule,
   silCallbackModule, silObjectModule, "\n====\n",
 ].joined(separator: "\n")
@@ -831,7 +830,8 @@ private final class SilValues {
     case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", size: 2)
     case _ where wholeNumberTypes.contains(type):
       wholeNumbers.insert(type)
-      return basic("{-1024, 0, 512, 1024}", few: "{0, 1024}", size: 4, fewSize: 2, "0 and 1")
+      return basic(
+        #"{"-1.0", "0.0", "0.5", "1.0"}"#, few: #"{"0.0", "1.0"}"#, size: 4, fewSize: 2, "0 and 1")
     default: break
     }
     if let callback = module.callback(type) {
@@ -3094,7 +3094,7 @@ func makeSilModel(
   }
   if !values.wholeNumbers.isEmpty {
     notes.append(
-      "shown times 1024, and tried with -1, 0, 0.5 and 1 only: \(values.wholeNumbers.sorted().joined(separator: ", "))"
+      "tried with -1, 0, 0.5 and 1 only: \(values.wholeNumbers.sorted().joined(separator: ", "))"
     )
   }
   for item in limited { notes.append("NOT COVERED by this result: \(item)") }

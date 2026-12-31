@@ -26,15 +26,17 @@ private func isDictionaryType(_ type: String) -> Bool {
   type.hasPrefix("Dictionary<") || (type.hasPrefix("[") && type.contains(":"))
 }
 
+let silFloatTypes: Set<String> = ["Double", "Float", "CGFloat", "Date"]
+
 /// The operator that orders values of a type whose equal values are the same value.
 private func totalOrder(_ type: String) -> String? {
   if isUnsignedIntegerType(type) { return "SilUlt" }
-  if isSignedIntegerType(type) || type == "Date" { return "SilLt" }
+  if isSignedIntegerType(type) { return "SilLt" }
   return ["String", "Substring", "Character"].contains(type) ? "SilStringLess" : nil
 }
 
 private func isSignedIntegerType(_ type: String) -> Bool {
-  ["Int", "Int8", "Int16", "Int32", "Int64", "Double", "Float", "CGFloat"].contains(type)
+  ["Int", "Int8", "Int16", "Int32", "Int64"].contains(type)
 }
 
 private func isUnsignedIntegerType(_ type: String) -> Bool {
@@ -211,7 +213,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "(Len($0) = 0)")
   case "@$sSFsE19truncatingRemainder10dividingByxx_tF"
   where ["Double", "CGFloat"].contains(type):
-    return SilEffect(result: "SilFloatRem($1, $0)")
+    return SilEffect(result: "SilFloatTwo(\"fmod\", $1, $0, 64)")
   case "@$sSTsE8dropLastySay7ElementQzGSiFfA_": return SilEffect(result: "1")
   case "@$sSd14_roundSlowPathyys25FloatingPointRoundingRuleOF",
     "@$sSf14_roundSlowPathyys25FloatingPointRoundingRuleOF":
@@ -250,6 +252,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSKsE4last7ElementQzSgvg" where isArrayBackedCollection(type):
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0[Len($0)]])")
+  case "@$ss3absyxxSLRzs13SignedNumericRzlF" where silFloatTypes.contains(type):
+    return SilEffect(result: "SilFloatOne(\"abs\", $0, \(type == "Float" ? 32 : 64))")
   case "@$ss3absyxxSLRzs13SignedNumericRzlF" where isSignedIntegerType(type):
     return SilEffect(
       trap: integerBitWidth(type).map { "$0 = \(silInteger(Int.min >> (64 - $0)))" },
@@ -295,9 +299,16 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
       message: "Index out of range",
       writes: [2: "[$2 EXCEPT ![$0 + 1] = $2[$1 + 1], ![$1 + 1] = $2[$0 + 1]]"])
   case "@$sSTsSL7ElementRpzrlE3minABSgyF", "@$sSTsSL7ElementRpzrlE3maxABSgyF":
-    guard let element = silElementType(type), let less = totalOrder(element),
+    guard let element = silElementType(type),
       let elements = silAnySequence(type) ?? silElements(type)
     else { return nil }
+    if silFloatTypes.contains(element) {
+      let isMax = symbol == "@$sSTsSL7ElementRpzrlE3maxABSgyF" ? "TRUE" : "FALSE"
+      let rule = silAnySequence(type) == nil ? "SilFirstBy" : "SilOnlyFloat"
+      return SilEffect(
+        result: "\(rule)(\(elements), LAMBDA silA, silB : SilFloatLess(silA, silB), \(isMax))")
+    }
+    guard let less = totalOrder(element) else { return nil }
     let isMax = symbol == "@$sSTsSL7ElementRpzrlE3maxABSgyF" ? "TRUE" : "FALSE"
     return SilEffect(result: "SilExtreme(\(elements), \(less), \(isMax))")
   case "@$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg" where isArrayType(type):
@@ -468,7 +479,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return silFlattened(type).map { _ in sequenceNextEffect }
 
   case "@$ss3maxyxx_xtSLRzlF":
-    if isSignedIntegerType(type) || type == "Date" {
+    if silFloatTypes.contains(type) { return SilEffect(result: "SilFloatMax($0, $1)") }
+    if isSignedIntegerType(type) {
       return SilEffect(result: "(IF $0 < $1 THEN $1 ELSE $0)")
     }
     if isUnsignedIntegerType(type) {
@@ -479,7 +491,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     }
     return nil
   case "@$ss3minyxx_xtSLRzlF":
-    if isSignedIntegerType(type) || type == "Date" {
+    if silFloatTypes.contains(type) { return SilEffect(result: "SilFloatMin($0, $1)") }
+    if isSignedIntegerType(type) {
       return SilEffect(result: "(IF $0 < $1 THEN $0 ELSE $1)")
     }
     if isUnsignedIntegerType(type) {
@@ -521,8 +534,10 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     guard let text = silInterpolated(type) else { return nil }
     return SilEffect(writes: [1: "($1 \\o \(text))"])
   case "@$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzs20TextOutputStreamableRzlF":
-    guard ["String", "Substring", "Character"].contains(type) else { return nil }
-    return SilEffect(writes: [1: "($1 \\o $0)"])
+    guard ["String", "Substring", "Character", "Double", "Float"].contains(type),
+      let text = silInterpolated(type)
+    else { return nil }
+    return SilEffect(writes: [1: "($1 \\o \(text))"])
   case "@$sSS19stringInterpolationSSs013DefaultStringB0V_tcfC":
     return SilEffect(result: "$0")
 
