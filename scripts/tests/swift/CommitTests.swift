@@ -150,6 +150,12 @@ extension ScriptsTests {
     XCTAssertThrowsError(
       try repository.pushRange("refs/tags/v0.1.0 \(head) refs/tags/v0.1.0 \(base)"))
     XCTAssertThrowsError(try repository.pushRange("HEAD \(base) refs/heads/main \(head)"))
+    XCTAssertEqual(
+      try repository.pushRange("HEAD \(head) refs/heads/swarm-a \(zero)"),
+      "refs/remotes/origin/main..\(head)")
+    XCTAssertEqual(
+      try repository.pushRange("(delete) \(zero) refs/heads/swarm-a \(head)"), "")
+    XCTAssertThrowsError(try repository.pushRange("HEAD \(head) refs/heads/other \(zero)"))
     let range = try repository.pushRange("HEAD \(head) refs/heads/main \(base)")
     XCTAssertThrowsError(try repository.checkRange(range, rules: rules)) { error in
       for reason in ["Possible secret", "Expected type", "tla.requiredEmail"] {

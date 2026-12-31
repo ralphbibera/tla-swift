@@ -38,6 +38,15 @@ git rebase origin/main
 git push origin HEAD:main
 ```
 
+To test a large merge on GitHub first, push it to a temporary `swarm-*` branch and delete the branch afterwards:
+
+```sh
+git push origin HEAD:refs/heads/swarm-topic
+gh workflow run ci.yml --ref swarm-topic
+gh workflow run conformance.yml --ref swarm-topic
+git push origin --delete swarm-topic
+```
+
 GitHub runs the full suite on every push. If a case stops passing, fix the regression or revert the change before the next push. If main CI is red, use `TLA_FIX_MAIN=1` only for the repair.
 
 ## Commits

@@ -1,5 +1,7 @@
 import Foundation
 
+private let testBranchPrefix = "refs/heads/swarm-"
+
 struct CommitRules {
   let email: String
   let blocked: [String]
@@ -211,8 +213,11 @@ struct CommitRepository {
       }
       return ""
     }
+    if remoteRef.hasPrefix(testBranchPrefix) {
+      return localSha.allSatisfy { $0 == "0" } ? "" : "refs/remotes/origin/main..\(localSha)"
+    }
     guard remoteRef == "refs/heads/main" else {
-      throw ScriptError("Push to main only")
+      throw ScriptError("Push to main, or to a temporary swarm-* branch for CI")
     }
     for sha in [localSha, remoteSha] {
       guard [40, 64].contains(sha.count), sha.allSatisfy(\.isHexDigit),
@@ -270,7 +275,10 @@ struct CommitRepository {
         let range = try pushRange(update)
         if !range.isEmpty { try checkRange(range, rules: rules) }
       }
-      if !updates.isEmpty { try checkPush() }
+      let isOnlyTested = updates.allSatisfy { update in
+        update.split(separator: " ").dropFirst(2).first?.hasPrefix(testBranchPrefix) == true
+      }
+      if !isOnlyTested { try checkPush() }
     default:
       if arguments.count == 2 && arguments[0] == "--message" {
         try rules.checkMessage(readText(URL(fileURLWithPath: arguments[1])), editing: true)
