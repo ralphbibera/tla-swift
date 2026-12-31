@@ -162,6 +162,27 @@ final class SilContractTests: XCTestCase {
       try check(source.replacingOccurrences(of: "x + x", with: "x")).violation?.name, "even")
   }
 
+  func testRuleThatReadsAnObjectIsCheckedInEveryState() throws {
+    let source = """
+      final class Box { var n = 0 }
+      let box = Box()
+      func up() { if box.n < 3 { box.n += 1 } }
+      /// @always
+      func small(_ extra: Int) -> Bool { box.n + extra < 4 }
+      """
+    XCTAssertEqual(try check(source).violation?.trace.count, 2)
+  }
+
+  func testLawBesideAnOverload() throws {
+    let source =
+      biggest + """
+
+        private func right(_ a: Int) -> Bool { a > 0 }
+        func use(_ a: Int) -> Bool { right(a) }
+        """
+    XCTAssertEqual(try check(source).violation?.name, "right")
+  }
+
   func testLawRefusals() {
     let throwing = biggest.replacingOccurrences(of: "-> Bool", with: "throws -> Bool")
     assertRefused(throwing, "must not be async, throw or take inout parameters")
@@ -469,5 +490,94 @@ final class SilContractTests: XCTestCase {
       /// @contract set
       func ok() -> Bool { n == 1 }
       """, "uses global variables, but the rules take")
+  }
+
+  func testStepRuleOnGlobalsWithAValue() throws {
+    let source = """
+      var count = 0
+      var last = 0
+      func add(_ n: Int) { if n > 0 && count < 5 { last = count; count += n } }
+      /// @always
+      func grows(before: (count: Int)) -> Bool { count > before.count }
+      /// @always
+      func remembers(before: (count: Int, last: Int)) -> Bool { last == before.count }
+      """
+    let right = try check(source)
+    XCTAssertEqual(right.status, .success)
+    XCTAssertGreaterThan(right.distinctStates, 5)
+    let wrong = try check(source.replacingOccurrences(of: "count += n", with: "count -= n"))
+    XCTAssertEqual(wrong.violation?.name, "grows")
+    XCTAssertEqual(wrong.violation?.trace.count, 2)
+    let forgets = source.replacingOccurrences(of: "last = count; ", with: "")
+    XCTAssertEqual(try check(forgets).violation?.name, "remembers")
+  }
+
+  func testStepRuleOnAGlobalStruct() throws {
+    let source = """
+      typealias Total = Int
+      struct Till { var coins = 3; mutating func take() { if coins > 0 { coins -= 1 } } }
+      var till = Till()
+      var taken: Total = 0
+      func take() { if till.coins > 0 { till.take(); taken += 1 } }
+      /// @always
+      func balanced(before: (till: Till, taken: Total)) -> Bool {
+        till.coins + taken == before.till.coins + before.taken
+      }
+      """
+    XCTAssertEqual(try check(source).distinctStates, 4)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "taken += 1", with: "taken += 2")).violation?.name,
+      "balanced")
+  }
+
+  func testStepConstraintOnGlobalsWithAValue() throws {
+    let source = """
+      var count = 0
+      func set(_ n: Int) { count = n }
+      /// @constraint
+      func slow(before: (count: Int)) -> Bool { count == before.count + 1 }
+      /// @always
+      func small() -> Bool { count < 9 }
+      """
+    XCTAssertEqual(try check(source).distinctStates, 4)
+  }
+
+  func testStepRuleRefusals() {
+    let source = """
+      var count = 0
+      func up() { if count < 3 { count += 1 } }
+      /// @always
+      func grows(before: (count: Int)) -> Bool { count > before.count }
+      """
+    assertRefused(
+      source.replacingOccurrences(of: "(count: Int)", with: "(total: Int)").replacingOccurrences(
+        of: "before.count", with: "before.total"), "before.total is not a global variable")
+    assertRefused(
+      source.replacingOccurrences(of: "@always", with: "@eventually"),
+      "must be @always or @constraint")
+    assertRefused(
+      source.replacingOccurrences(of: "grows(before", with: "grows(_ n: Int, before"),
+      "must be @always or @constraint and take nothing else")
+    assertRefused(
+      """
+      final class Box { var n = 0 }
+      var box = Box()
+      var count = 0
+      func up() { box.n += 1; count = 1 }
+      /// @always
+      func grows(before: (count: Int)) -> Bool { box.n > before.count }
+      """, "reads objects of a class")
+  }
+
+  func testContractWithOneGlobalPart() throws {
+    let source = """
+      var count = 0
+      func up() { if count < 4 { count += 1 } }
+      /// @contract up
+      func upOk(before: (count: Int)) -> Bool { count == min(before.count + 1, 4) }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "+= 1", with: "+= 2")).violation?.name, "upOk")
   }
 }

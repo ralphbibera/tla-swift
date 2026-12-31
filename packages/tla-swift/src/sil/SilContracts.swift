@@ -2,6 +2,8 @@ import Foundation
 
 /// The variable that holds the values a rule was tried with.
 let silTried = "tried"
+/// The struct that stands for a `before` with one part.
+let silPreviousPrefix = "SilPrevious"
 private let silentPrefix = "SilSilent_"
 
 /// What `/// @contract withdraw modifies balance, log` says.
@@ -38,21 +40,28 @@ struct SilParameter {
 /// The parameters of a top-level function as Swift declares them, which SIL splits up.
 func declaredParameters(_ function: SilFunction, in module: SilModule) throws -> [SilParameter] {
   let name = String(function.name.prefix { $0 != "(" })
-  let found = module.declarations.filter {
-    $0.owner.isEmpty && ($0.text.contains("func \(name)(") || $0.text.contains("func \(name)<("))
-  }
-  guard found.count == 1, let text = found.first?.text, let open = text.firstIndex(of: "("),
-    let close = findClosing(open, in: text)
-  else { throw SilError(description: "\(name) must be declared once at the top level") }
-  return try silSplit(String(text[text.index(after: open)..<close])).map { item in
-    guard let colon = item.range(of: ": ") else {
-      throw SilError(description: "the parameters of \(name) are not translated yet")
+  let found = try module.declarations.filter { $0.owner.isEmpty }.compactMap {
+    declaration -> [SilParameter]? in
+    let text = declaration.text
+    guard let start = text.range(of: "func \(name)("),
+      let close = findClosing(text.index(before: start.upperBound), in: text)
+    else { return nil }
+    let parameters = try silSplit(String(text[start.upperBound..<close])).map { item in
+      guard let colon = item.range(of: ": ") else {
+        throw SilError(description: "the parameters of \(name) are not translated yet")
+      }
+      let names = item[..<colon.lowerBound].split(separator: " ").map(String.init)
+      var type = String(item[colon.upperBound...])
+      if let value = type.range(of: " = ") { type = String(type[..<value.lowerBound]) }
+      return SilParameter(label: names.first ?? "_", name: names.last ?? "_", type: type)
     }
-    let names = item[..<colon.lowerBound].split(separator: " ").map(String.init)
-    var type = String(item[colon.upperBound...])
-    if let value = type.range(of: " = ") { type = String(type[..<value.lowerBound]) }
-    return SilParameter(label: names.first ?? "_", name: names.last ?? "_", type: type)
+    let labels = parameters.map { $0.label + ":" }.joined()
+    return function.name == "\(name)(\(labels))" ? parameters : nil
   }
+  guard found.count == 1 else {
+    throw SilError(description: "\(function.name) must be declared once at the top level")
+  }
+  return found[0]
 }
 
 /// The parts of a tuple type with their labels, or nothing for another type.
@@ -370,15 +379,20 @@ func previousState(
   _ parameter: SilParameter?, _ globals: [(name: String, type: String)], in module: SilModule
 ) throws -> (types: [String], values: [String])? {
   guard let parameter, parameter.label == "before" || parameter.name == "before" else { return nil }
-  func check(_ name: String?, _ type: String) throws -> String {
+  func find(_ name: String?, _ type: String) throws -> (name: String, type: String) {
     guard let name, let global = globals.first(where: { $0.name == name }) else {
       throw SilError(description: "before.\(name ?? "0") is not a global variable of the file")
     }
-    guard canonicalType(type) == global.type else {
+    let declared = canonicalType(type)
+    // A name that the module doesn't declare is an alias, which SIL resolves.
+    let isKnown =
+      SilTranslator.isScalar(declared) || declared == "String" || declared.contains("<")
+      || module.nominals[declared] != nil
+    guard declared == global.type || !isKnown else {
       throw SilError(
         description: "before.\(name) is a \(type), but the global variable is a \(global.type)")
     }
-    return "G.\(name)"
+    return global
   }
   func open(_ type: String, _ value: String) -> [(type: String, value: String)] {
     let parts = tupleParts(type)
@@ -387,12 +401,16 @@ func previousState(
   }
   let parts = tupleParts(parameter.type)
   if !parts.isEmpty {
-    let opened = try parts.flatMap { open($0.type, try check($0.label, $0.type)) }
+    let opened = try parts.flatMap { part in
+      let global = try find(part.label, part.type)
+      return open(global.type, "G.\(global.name)")
+    }
     return (opened.map(\.type), opened.map(\.value))
   }
   guard let nominal = module.nominals[parameter.type], nominal.kind == .structure,
-    nominal.fields.contains(where: { field in globals.contains { $0.name == field.name } })
+    parameter.type.hasPrefix(silPreviousPrefix)
+      || nominal.fields.contains(where: { field in globals.contains { $0.name == field.name } })
   else { return nil }
-  let fields = try nominal.fields.map { "\($0.name) |-> \(try check($0.name, $0.type))" }
+  let fields = try nominal.fields.map { "\($0.name) |-> G.\(try find($0.name, $0.type).name)" }
   return ([parameter.type], ["[\(fields.joined(separator: ", "))]"])
 }

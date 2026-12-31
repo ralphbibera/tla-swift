@@ -81,7 +81,6 @@ struct SilTags {
   var isPublicOnly = false
   var areCrashesSkipped = false
   var initial: [String: String] = [:]
-  var previous: [String: String] = [:]
 
   mutating func read(_ source: String, directory: URL = URL(fileURLWithPath: ".")) throws {
     // Other tags mean something else in a file without rules, such as the code under test.
@@ -264,14 +263,14 @@ extension SilTags {
       }
       if line.hasPrefix("func "), let field = silBetween(line, "before: (", ")"),
         !field.contains(","),
-        let name = silBetween(line, "func ", "("),
-        properties[name] == .always || properties[name] == .constraint,
-        let key = field.split(separator: ":").first, let type = initial[String(key)]
+        let name = silBetween(line, "func ", "("), properties[name] != nil,
+        let colon = field.firstIndex(of: ":")
       {
-        previous[name] = String(key)
+        // Swift has no tuple with one labeled part.
         lines[index] = line.replacingOccurrences(
-          of: "before: (\(field))", with: "before: SilPrevious\(name)")
-        lines.append("struct SilPrevious\(name) { let \(key): \(type) }")
+          of: "before: (\(field))", with: "before: \(silPreviousPrefix)\(name)")
+        let key = field[..<colon]
+        lines.append("struct \(silPreviousPrefix)\(name) { let \(key)\(field[colon...]) }")
       }
     }
     return lines.joined(separator: "\n")

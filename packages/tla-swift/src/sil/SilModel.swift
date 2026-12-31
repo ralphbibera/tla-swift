@@ -982,10 +982,33 @@ func makeSilModel(
     }
     return rule
   }
+  /// Whether calls can change what the functions read. The objects of a global constant can change.
+  func readsState(_ symbols: [String]) -> Bool {
+    usesVariables(findReachable(symbols, in: module))
+      || symbols.contains { names.usesGlobals($0) && names.usesHeap($0) }
+  }
+  /// The global variables that each rule reads as they were before a call.
+  var previousValues: [String: [String]] = [:]
+  for rule in tagged where rule.name.contains(":") && !rule.name.contains(".") {
+    if case .contract = tags.properties[shortName(rule)] { continue }
+    let declared = try declaredParameters(rule, in: module)
+    guard let last = declared.last,
+      takesPlainValues(rule, in: module) || !tupleParts(last.type).isEmpty,
+      let before = try previousState(last, globalFields, in: module)
+    else { continue }
+    let property = tags.properties[shortName(rule)]
+    guard declared.count == 1, property == .always || property == .constraint else {
+      throw SilError(
+        description:
+          "\(rule.name) compares global variables before and after a call, so it must be @always or @constraint and take nothing else"
+      )
+    }
+    previousValues[rule.symbol] = before.values
+  }
   let laws = tagged.filter { rule in
-    tags.properties[shortName(rule)] == .always && tags.previous[shortName(rule)] == nil
+    tags.properties[shortName(rule)] == .always && previousValues[rule.symbol] == nil
       && takesPlainValues(rule, in: module)
-      && !usesVariables(findReachable([rule.symbol], in: module))
+      && !readsState([rule.symbol])
   }
   let contracts = try tagged.compactMap { rule -> SilContractCase? in
     guard case .contract(let contract) = tags.properties[shortName(rule)] else { return nil }
@@ -1004,7 +1027,7 @@ func makeSilModel(
     rules.isEmpty && !apart.isEmpty && tags.initial.isEmpty
     && contracts.allSatisfy {
       !$0.isMethod
-        && !usesVariables(findReachable([$0.rule.symbol, $0.target.symbol], in: module))
+        && !readsState([$0.rule.symbol, $0.target.symbol])
     }
   let checks = ruleNames.filter { tags.properties[$0] != .view }
   guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
@@ -1058,7 +1081,8 @@ func makeSilModel(
   let stateType =
     tags.initial.isEmpty
       && !rules.contains(where: {
-        parameters($0).isEmpty || takesPlainValues($0, in: module)
+        parameters($0).isEmpty || previousValues[$0.symbol] != nil
+          || takesPlainValues($0, in: module)
       })
     ? abstract?.state
       ?? (rules.first ?? contracts.first { $0.isMethod }?.target).flatMap { function in
@@ -1391,7 +1415,7 @@ func makeSilModel(
       )
     }
     if !contract.isMethod, stateType != nil,
-      usesVariables(findReachable([target.symbol], in: module))
+      readsState([target.symbol])
     {
       throw SilError(
         description:
@@ -1731,7 +1755,7 @@ func makeSilModel(
       states: contract.isMethod ? state : previous?.types ?? [])
     guard
       form.takesOutcome || form.takesStates
-        || usesVariables(findReachable([rule.symbol], in: module))
+        || readsState([rule.symbol])
     else {
       throw SilError(
         description:
@@ -1889,14 +1913,18 @@ func makeSilModel(
   for rule in rules {
     let name = shortName(rule)
     let property = tags.properties[name] ?? .always
-    if let field = tags.previous[name] {
-      let before = "[\(field) |-> G.\(field)]"
+    if let before = previousValues[rule.symbol] {
+      guard !holdsObjects || !translator.usesHeap(rule.symbol) else {
+        throw SilError(
+          description:
+            "\(rule.name) reads objects of a class, and the state before a call keeps only values")
+      }
       if property == .constraint {
-        body.append("\(name) == \(try call(rule, [before], globals: "G'")).r")
+        body.append("\(name) == \(try call(rule, before, globals: "G'")).r")
         config += "ACTION_CONSTRAINT \(name)\n"
         continue
       }
-      body.append("\(name) == [][\(try call(rule, [before], globals: "G'")).r]_G")
+      body.append("\(name) == [][\(try call(rule, before, globals: "G'")).r]_G")
       config += "PROPERTY \(name)\n"
       continue
     }
@@ -2212,7 +2240,7 @@ func makeSilModel(
   }
   notes.append(
     isStateless
-      ? "search: every combination of the values tried, and no others"
+      ? "search: only the values tried"
       : isBounded || isScheduled
         ? "search: every order of up to \(calls) calls"
         : "search: all reachable states, without a call bound")
