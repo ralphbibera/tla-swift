@@ -49,7 +49,7 @@ private func findDifference(_ program: AsyncProgram, _ expected: Set<[Int]>, _ c
   let dump = directory.appendingPathComponent("states")
   try writeText(program.sourceText, to: source)
   let run = try runCommand(
-    [checker.path, "-calls", "6", "-dump", dump.path, source.path], timeout: 120)
+    [checker.path, "-calls", "2", "-dump", dump.path, source.path], timeout: 120)
   guard let status = run.exitCode, status == 0 || status == 12 else {
     let status = run.exitCode.map { "exit code \($0)" } ?? "timeout"
     return "checker \(status): \(run.allOutput.suffix(800))"

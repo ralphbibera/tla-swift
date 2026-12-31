@@ -12,6 +12,8 @@ enum AsyncEnd {
   case awaitCall(callee: String, target: String?)
   case awaitLet(name: String, target: String?)
   case scopeEnd(name: String)
+  /// `await Task.yield()`, which lets other calls run even on the same actor.
+  case yields
   case returns(String?)
 }
 
@@ -60,6 +62,14 @@ private struct AsyncState: Hashable {
 }
 
 private let maximumCalls = 2
+/// Enough for the child tasks of every call that the checker starts.
+private let maximumTasks = 6
+
+private func freeTaskSlot(_ state: AsyncState, _ callee: String) -> Int? {
+  (0..<maximumTasks).first {
+    state.frames[AsyncCall(name: callee, slot: $0), default: AsyncFrame()].state == 0
+  }
+}
 
 private let fieldOperations = [
   "x = 1 - x", "y = 1 - y", "x = y", "y = x", "x = 0", "x = 1", "y = 0", "y = 1",
@@ -155,6 +165,18 @@ func makeAsyncLetProgram(id: Int, seed: Int) -> AsyncProgram {
   return AsyncProgram(id: id, functions: functions, initial: initial)
 }
 
+private func makePause(_ operations: [AsyncOperation], _ random: inout SeededRandom)
+  -> [AsyncSegment]
+{
+  guard random.fraction() < 0.6 else {
+    return [AsyncSegment(operations: operations, end: .returns(nil))]
+  }
+  return [
+    AsyncSegment(operations: operations, end: .yields),
+    AsyncSegment(operations: [], end: .returns(nil)),
+  ]
+}
+
 func makeTaskProgram(id: Int, seed: Int) -> AsyncProgram {
   var random = SeededRandom(seed: seed)
   let x = random.integer(in: 0...1)
@@ -166,7 +188,7 @@ func makeTaskProgram(id: Int, seed: Int) -> AsyncProgram {
       name: "pause",
       isPublic: false,
       returnsValue: false,
-      segments: [AsyncSegment(operations: [], end: .returns(nil))]
+      segments: makePause([], &random)
     )
   )
   let childCount = random.integer(in: 1...2)
@@ -214,7 +236,7 @@ func makeAwaitProgram(id: Int, seed: Int) -> AsyncProgram {
       name: "pause",
       isPublic: false,
       returnsValue: false,
-      segments: [AsyncSegment(operations: pauseOps, end: .returns(nil))]
+      segments: makePause(pauseOps, &random)
     )
   )
 
@@ -307,7 +329,7 @@ func makeAwaitProgram(id: Int, seed: Int) -> AsyncProgram {
 private func emptyFrames(_ program: AsyncProgram) -> [AsyncCall: AsyncFrame] {
   var frames: [AsyncCall: AsyncFrame] = [:]
   for function in program.functions {
-    for slot in 0..<maximumCalls {
+    for slot in 0..<maximumTasks {
       frames[AsyncCall(name: function.name, slot: slot)] = AsyncFrame()
     }
   }
@@ -352,9 +374,9 @@ private func run(
         state.fields[name] = value
       }
     case .asyncLet(let name, let callee):
-      let childCall = AsyncCall(name: callee, slot: 0)
+      guard let slot = freeTaskSlot(state, callee) else { return false }
+      let childCall = AsyncCall(name: callee, slot: slot)
       var childFrame = state.frames[childCall, default: AsyncFrame()]
-      if childFrame.state != 0 { return false }
       childFrame.state = 1
       childFrame.parent = getToken(program, call)
       childFrame.calleeSlot = 0
@@ -366,9 +388,9 @@ private func run(
       parentFrame.futures[name] = childCall
       state.frames[call] = parentFrame
     case .task(let callee):
-      let childCall = AsyncCall(name: callee, slot: 0)
+      guard let slot = freeTaskSlot(state, callee) else { return false }
+      let childCall = AsyncCall(name: callee, slot: slot)
       var childFrame = state.frames[childCall, default: AsyncFrame()]
-      if childFrame.state != 0 { return false }
       childFrame.state = 1
       childFrame.parent = 0
       childFrame.calleeSlot = 0
@@ -408,6 +430,10 @@ private func runSegment(
     frame.isWaiting = true
     if let target { frame.returnTarget = target }
     state.frames[call] = frame
+    // The callee is on the same actor, so it starts at once.
+    return runSegment(program, &state, calleeCall, 0)
+  case .yields:
+    state.frames[call, default: AsyncFrame()].next = segmentIndex + 1
     return true
   case .awaitLet(let name, let target):
     var frame = state.frames[call, default: AsyncFrame()]
@@ -435,8 +461,29 @@ private func runSegment(
     frame.isWaiting = false
     frame.state = frame.parent == 0 ? 0 : 2
     state.frames[call] = frame
-    return true
+    return returnToCaller(program, &state, call)
   }
+}
+
+/// Goes on with the function that awaits a finished call, in the same step.
+private func returnToCaller(
+  _ program: AsyncProgram, _ state: inout AsyncState, _ call: AsyncCall
+) -> Bool {
+  guard let callee = state.frames[call], callee.state == 2 else { return true }
+  for function in program.functions {
+    let caller = AsyncCall(name: function.name, slot: call.slot)
+    guard var frame = state.frames[caller], frame.isWaiting, frame.awaitedFuture == nil,
+      getToken(program, caller) == callee.parent
+    else { continue }
+    if let target = frame.returnTarget { frame.locals[target] = callee.result }
+    frame.returnTarget = nil
+    frame.isWaiting = false
+    state.frames[caller] = frame
+    state.frames[call, default: AsyncFrame()].state = 0
+    state.frames[call, default: AsyncFrame()].parent = 0
+    return runSegment(program, &state, caller, frame.next)
+  }
+  return true
 }
 
 private func successors(_ program: AsyncProgram, _ state: AsyncState) -> [AsyncState] {
@@ -462,7 +509,7 @@ private func successors(_ program: AsyncProgram, _ state: AsyncState) -> [AsyncS
         }
       }
     }
-    for slot in 0..<maximumCalls {
+    for slot in 0..<maximumTasks {
       let call = AsyncCall(name: name, slot: slot)
       let frame = state.frames[call, default: AsyncFrame()]
       if frame.state != 1 || frame.isWaiting { continue }
@@ -474,7 +521,7 @@ private func successors(_ program: AsyncProgram, _ state: AsyncState) -> [AsyncS
   }
   for function in program.functions {
     let name = function.name
-    for slot in 0..<maximumCalls {
+    for slot in 0..<maximumTasks {
       let call = AsyncCall(name: name, slot: slot)
       let frame = state.frames[call, default: AsyncFrame()]
       if frame.state != 1 || !frame.isWaiting { continue }
@@ -505,39 +552,13 @@ private func successors(_ program: AsyncProgram, _ state: AsyncState) -> [AsyncS
         result.append(next)
         continue
       }
-      for calleeFunction in program.functions {
-        let callee = calleeFunction.name
-        let calleeCall = AsyncCall(name: callee, slot: slot)
-        let calleeFrame = state.frames[calleeCall, default: AsyncFrame()]
-        if calleeFrame.state != 2 { continue }
-        if calleeFrame.parent != getToken(program, call) { continue }
-        var next = state
-        if let target = next.frames[call, default: AsyncFrame()].returnTarget {
-          next.frames[call, default: AsyncFrame()].returnTarget = nil
-          next.frames[call, default: AsyncFrame()].locals[target] = calleeFrame.result
-        }
-        next.frames[calleeCall, default: AsyncFrame()].state = 0
-        next.frames[calleeCall, default: AsyncFrame()].parent = 0
-        next.frames[call, default: AsyncFrame()].isWaiting = false
-        if next.frames[call, default: AsyncFrame()].next < function.segments.count {
-          let segmentIndex = next.frames[call, default: AsyncFrame()].next
-          if !runSegment(program, &next, call, segmentIndex) {
-            continue
-          }
-        } else {
-          var updated = next.frames[call, default: AsyncFrame()]
-          updated.state = updated.parent == 0 ? 0 : 2
-          next.frames[call] = updated
-        }
-        result.append(next)
-      }
     }
   }
   return result
 }
 
 private func getToken(_ program: AsyncProgram, _ call: AsyncCall) -> Int {
-  (program.functions.firstIndex { $0.name == call.name } ?? 0) * maximumCalls + call.slot + 1
+  (program.functions.firstIndex { $0.name == call.name } ?? 0) * maximumTasks + call.slot + 1
 }
 
 func finalStates(of program: AsyncProgram) -> (finals: Set<[Int]>, explored: Int) {
@@ -596,6 +617,7 @@ extension AsyncProgram {
           }
         case .scopeEnd:
           break
+        case .yields: lines.append("    await Task.yield()")
         case .returns(let field):
           if let field {
             lines.append("    return \(field)")
