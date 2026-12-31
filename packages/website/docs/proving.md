@@ -211,9 +211,61 @@ Note: Swift proofs cover completed calls. They do not prove that calls never tra
 
 A contract is refused if it says nothing about any of the values that the proof tries, because it returns `true` early for all of them.
 
+A method of a final class can have a contract too. `before` and `after` are copies of the object, so the rule can compare their properties but not ask whether they are the same object. Save this as `Meter.swift`.
+
+```swift
+final class Meter {
+  private(set) var total = 0
+  init() {}
+  func add(_ amount: Int) -> Int {
+    total += amount
+    return total
+  }
+}
+
+/// @contract add modifies total
+func adds(_ amount: Int, _ result: Int, _ before: Meter, _ after: Meter) -> Bool {
+  after.total == before.total + amount && result == after.total
+}
+```
+
+```shell
+tla tlapm Meter.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 2 obligations proved.
+```
+
+A method that returns an object, or that takes another object of its class, is refused. The checker refuses every contract of a class.
+
 ## Prove a loop
 
-A proof can't try every number of turns. Say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
+A proof follows a loop with few turns, such as `for i in 0..<3`, turn by turn. For any other loop it shows that each turn keeps the rules about the state. Save this as `Open.swift`.
+
+```swift
+private(set) var total = 0
+func add(_ times: Int) {
+  var i = 0
+  while i < times { total += 1; i += 1 }
+}
+/// @always
+func counted() -> Bool { total >= 0 }
+```
+
+```shell
+tla tlapm Open.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+Note: without a @loopInvariant, each turn of a loop in add(_:) must keep the rules, and the proof knows nothing else about its variables
+assumed: each loop in add(_:) ends
+[INFO]: All 4 obligations proved.
+```
+
+If the proof needs to know more about a loop, say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
 
 ```swift
 private(set) var total = 0
@@ -283,6 +335,39 @@ assumed: each loop that has a @loopInvariant ends
 
 The loop needs both facts at the start of each turn: that the sum so far is not negative, and that no price is.
 
+## Prove a rule about a set or dictionary
+
+`contains`, `isEmpty`, `==`, `allSatisfy` and `contains(where:)` say something about a set, a dictionary, its keys or its values. Save this as `Stock.swift`.
+
+```swift
+private(set) var counts: [String: Int] = [:]
+private(set) var closed: Set<String> = []
+
+func add(_ name: String) {
+  if !closed.contains(name) { counts[name, default: 0] += 1 }
+}
+func close(_ name: String) {
+  closed.insert(name)
+  counts[name] = nil
+}
+
+/// @always
+func positive() -> Bool { counts.values.allSatisfy { $0 > 0 } }
+/// @always
+func closedIsEmpty() -> Bool { counts.allSatisfy { !closed.contains($0.key) } }
+```
+
+```shell
+tla tlapm Stock.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 6 obligations proved.
+```
+
+A proof doesn't relate `count` to the elements, and it refuses a loop over a set or dictionary, because Swift gives its elements no order.
+
 ## State an assumption
 
 `@assume` and the name of a function say what is true at each call from outside. Without a name, the condition is about the state before each call. Save this as `Till.swift`.
@@ -314,36 +399,38 @@ The checker does not use these two tags.
 
 ## What a Swift proof refuses
 
-State, parameters and stored properties can be `Int`, `Bool`, and optionals, arrays, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
+State, parameters and stored properties can be `Int`, `Bool`, `String`, and optionals, arrays, sets, dictionaries, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
 
-- loops without a `@loopInvariant`, recursion, sets, dictionaries, and strings as state
-- array functions other than reading and writing elements, adding and removing them, `==`, `count`, `isEmpty`, `first`, `last`, `allSatisfy` and `contains(where:)`
+- recursion, loops that never end, and loops over a set or dictionary
+- array functions other than reading and writing elements, adding and removing them, `==`, `count`, `isEmpty`, `first`, `last`, `map`, `filter`, `reduce`, `forEach`, `allSatisfy` and `contains(where:)`
+- what a `String` is made of, such as `count` or `hasPrefix`. A proof can compare and join strings.
 - floating-point numbers, bitwise operators and unsigned comparisons
-- `async` functions, generic functions, and closures as parameters
+- `async` functions, generic functions, functions that return a closure, and closures as parameters of a function that other code can call
 - unsafe pointers, classes with a superclass, and `_modify` accessors
 - `assert` and `assertionFailure`, which do nothing in a release build
 - an initial value that reads another variable, because Swift computes it when it is first used
 
 Code that can change the state in a way that the proof can't follow is refused too, wherever it is in the files. The proof sees only the files that you pass.
 
-This loop is refused by name. Save it as `Open.swift`.
+This function is refused by name. Other code can run while an `async` function waits, and a proof that took the call as one step would miss that. Save it as `Later.swift`.
 
 ```swift
-private(set) var total = 0
-func add(_ times: Int) {
-  var i = 0
-  while i < times { total += 1; i += 1 }
+private(set) var sent = 0
+func save() async {}
+func send() async {
+  sent += 1
+  await save()
 }
 /// @always
-func counted() -> Bool { total >= 0 }
+func counted() -> Bool { sent >= 0 }
 ```
 
 ```shell
-tla tlapm Open.swift
+tla tlapm Later.swift
 ```
 
 ```text
-TlaUnsupportedError: Open.swift: add(_:) has 1 loop and 0 of them have a @loopInvariant: state what holds at the start of each turn
+TlaUnsupportedError: Later.swift: send() is async: other calls can run while it waits, which a proof doesn't cover. Check it with tla instead
 ```
 
 Rules other than `@always` and `@contract` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
