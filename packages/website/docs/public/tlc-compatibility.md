@@ -26,7 +26,7 @@ These are deliberate architectural limits rather than TLC mismatches:
 - The checker runs one process with an in-memory state set. Checkpointing, disk-backed state queues and JSON output are not implemented.
 - Module lookup reads sibling `.tla` files and the bundled standard modules; there is no module search path flag for `tla` (use `-I` with `tla tlapm`).
 - Swift source verification covers the documented subset and bounds listed in [Types and bounds](/types-and-bounds) and [Limits](/limits).
-- CI checks proof results against the tlapm recordings. The files in `packages/conformance/tlapm-baseline.txt` are allowed to differ.
+- CI checks proof results against the tlapm recordings. Where a recording shows a bug of TLC or tlapm, `packages/conformance/corrections` holds the correct result.
 
 Any unintended difference from the reference tool is a bug to fix.
 
@@ -74,7 +74,7 @@ The kinds are the same as in tla-ts:
 
 ## How the match is measured
 
-The repository holds a conformance tool that replays recorded TLC output from tla-ts. Its input is the tla-ts conformance corpus; the four fixtures under `packages/conformance/test/tlc` are only a smoke subset. From the repository root, after `swift build`:
+The repository holds a conformance tool that replays recorded TLC output from tla-ts. Its input is the tla-ts conformance corpus; the fixtures under `packages/conformance/test/tlc` are only a smoke subset. From the repository root, after `swift build`:
 
 ```shell
 .build/debug/conformance --timeout 3 --limit 100 \
@@ -83,7 +83,7 @@ The repository holds a conformance tool that replays recorded TLC output from tl
 
 Across the full tla-ts TLC corpus (14 shards, no `--limit`), TLA-swift passes **72,885 / 72,885** recorded contexts with **0 failures**. The tool prints the first differing line or exit code for each failure.
 
-The proof job compares solver results and transcripts. A passing job can include differences listed in `packages/conformance/tlapm-baseline.txt`.
+The proof job compares solver results and transcripts. It allows no differences.
 
 ## Next step
 

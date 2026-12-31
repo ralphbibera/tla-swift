@@ -125,4 +125,12 @@ final class ObligationLevelsTests: XCTestCase {
     XCTAssertEqual(freshInfo.level, 0)
     XCTAssertEqual(freshInfo.weights, [true, true])
   }
+
+  func testBoundOverAVariableMakesTheScopeNow() throws {
+    func getBoundTime(_ domain: Hyp) throws -> Time {
+      getScopeTime([domain], [getBoundedFresh("c", obIx(1))], .always)
+    }
+    XCTAssertEqual(try getBoundTime(obFresh("x", .state)), .now)
+    XCTAssertEqual(try getBoundTime(obFresh("k", .constant)), .always)
+  }
 }

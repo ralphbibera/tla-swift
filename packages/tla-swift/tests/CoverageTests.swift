@@ -107,6 +107,26 @@ final class CoverageTests: XCTestCase {
     }
   }
 
+  func testPrintedFunctionCopyCountsItsBody() throws {
+    let model = #"""
+      ---- MODULE Coverage ----
+      EXTENDS Naturals, TLC
+      CONSTANT Edges
+      VARIABLE x
+      Loops == [edge \in {1, 2} \X {1, 2} |-> edge[1] = edge[2]]
+      Init == PrintT(Edges) /\ x = 1
+      Next == x' \in {node \in {1, 2} : Edges[x, node]}
+      ====
+      """#
+    let (status, output) = try run(
+      coverage: 9999, config: "INIT Init\nNEXT Next\nCONSTANT Edges <- Loops", source: model)
+    XCTAssertEqual(status, 0, output)
+    XCTAssertTrue(
+      output.contains("line 5, col 10 to line 5, col 58 of module Coverage: 1:4"), output)
+    XCTAssertTrue(
+      output.contains("line 5, col 41 to line 5, col 57 of module Coverage: 4"), output)
+  }
+
   func testCoverageOffPrintsNoReport() throws {
     let (status, output) = try run(coverage: nil)
     XCTAssertEqual(status, 0, output)

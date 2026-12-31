@@ -8,9 +8,9 @@ swift run conformance --tla .build/release/tla --filter actions --limit 10
 swift run conformance --timeout 5 /path/to/conformance/test/tlc/expressions
 ```
 
-The default input is `packages/conformance/test/tlc`. The four included fixtures
-are an unchanged smoke subset of the `tla-ts` TLC recordings (see the root
-`LICENSE`), not a full compatibility benchmark. Pass files or directories
+The default input is `packages/conformance/test/tlc`. Its fixtures are unchanged
+`tla-ts` recordings (see the root `LICENSE`). They are a smoke subset, not a full
+compatibility benchmark. Pass files or directories
 to replay additional trusted fixtures. `--filter` matches a path substring;
 `--limit` counts contexts, not files. `--list FILE` keeps only fixtures whose
 path ends with a line in FILE. `--shard I/N` keeps every Nth context after
@@ -37,6 +37,16 @@ from its recording with a second checker, such as `packages/tla-ts/dist/cli.js`
 of a built tla-ts. It prints `SHARED` instead of `FAIL` when both checkers write
 the same bytes. A `SHARED` case still counts as failed. A wrong exit code, a
 wrong output file and a fixture with a `correct:` block are always a `FAIL`.
+
+## Corrections
+
+`corrections` holds a `correct:` block for each tla-ts recording that shows a bug of TLC or tlapm and has no such block upstream. This script inserts them into the fixtures of a tla-ts checkout, and stops at a fixture that already has one:
+
+```sh
+packages/conformance/scripts/apply-corrections.sh /path/to/tla-ts/packages/conformance/test
+```
+
+## Fixture format
 
 The reader supports the corpus's simple indented metadata, lists, literal
 blocks and scalar recordings, not arbitrary YAML. Tests with recorded output

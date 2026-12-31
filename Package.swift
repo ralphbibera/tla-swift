@@ -27,7 +27,8 @@ let package = Package(
       sources: ["main.swift"],
       swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(
-      name: "conformance", path: "packages/conformance/scripts", exclude: ["fetch-tlapm.sh"]),
+      name: "conformance", path: "packages/conformance/scripts",
+      exclude: ["apply-corrections.sh", "fetch-tlapm.sh"]),
     .executableTarget(name: "scripts", path: "scripts/src"),
     .testTarget(
       name: "TLATests", dependencies: ["TLA"], path: "packages/tla-swift/tests",

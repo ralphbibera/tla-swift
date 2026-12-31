@@ -99,29 +99,10 @@ jobs:
           git init --quiet "$fixtures"
           git -C "$fixtures" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 15a97a1d6121c510acdf4bb942bef34030910605
           git -C "$fixtures" checkout --quiet FETCH_HEAD
+          packages/conformance/scripts/apply-corrections.sh "$fixtures/packages/conformance/test"
           echo "FIXTURES=$fixtures/packages/conformance/test/tlapm" >> "$GITHUB_ENV"
       - name: Run TLAPM recordings
-        shell: bash
-        run: |
-          set +e
-          .build/debug/conformance --timeout 60 "$FIXTURES" > "$RUNNER_TEMP/tlapm.log" 2>&1
-          status=$?
-          cat "$RUNNER_TEMP/tlapm.log"
-          grep -E '^FAIL ' "$RUNNER_TEMP/tlapm.log" |
-            sed -E 's#^FAIL [^ ]*/packages/conformance/test/tlapm/##; s# .*##' |
-            sort -u > "$RUNNER_TEMP/tlapm-failed.txt"
-          sort -u packages/conformance/tlapm-baseline.txt > "$RUNNER_TEMP/tlapm-known.txt"
-          comm -23 "$RUNNER_TEMP/tlapm-failed.txt" "$RUNNER_TEMP/tlapm-known.txt" > "$RUNNER_TEMP/tlapm-new.txt"
-          if [ -s "$RUNNER_TEMP/tlapm-new.txt" ]; then
-            echo "New TLAPM failures:"
-            cat "$RUNNER_TEMP/tlapm-new.txt"
-            exit 1
-          fi
-          if [ "$status" -ne 0 ] && ! grep -qE '^[0-9]+ passed, [0-9]+ failed$' "$RUNNER_TEMP/tlapm.log"; then
-            echo "TLAPM recordings did not produce a result summary"
-            exit "$status"
-          fi
-          echo "TLAPM recordings: $(wc -l < "$RUNNER_TEMP/tlapm-failed.txt" | tr -d ' ') known failures, 0 new"
+        run: .build/debug/conformance --timeout 60 "$FIXTURES"
 
   swift-differential:
     name: Swift differential smoke
