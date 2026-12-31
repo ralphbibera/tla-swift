@@ -255,7 +255,7 @@ The checker refuses these and says why:
 - `modifies` for a function without state or for state that holds objects
 - a check with async calls, and `-checkDeadlock` in a file that also has state and rules about plain values
 
-A [proof](/proving) covers contracts and rules with `before` too. A random run with `-simulate` doesn't refuse a rule that never gets past its guards.
+A [proof](/proving) covers contracts and rules with `before` too, and also contracts for the methods of a final class. A random run with `-simulate` doesn't refuse a rule that never gets past its guards.
 
 ## Avoid side effects
 

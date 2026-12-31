@@ -62,7 +62,7 @@ func withdraws(_ n: Int, _ ok: Bool, _ before: Account, _ after: Account) -> Boo
 }
 ```
 
-A method of a class, a static, generic or async function, and one that takes an `inout` parameter or an object can't have a contract.
+A static, generic or async function, and one that takes an `inout` parameter or an object can't have a contract. A method of a final class can have one only in a proof.
 
 ## Read the result
 
@@ -105,12 +105,12 @@ For a failure, map each step of the trace to the app's code, and decide whether 
 A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves `@always` and `@contract` rules for all of them, with Z3 on `PATH`. Check first: a trace says more than a failed proof.
 
 - It proves rules about global variables, about a struct or a final class, about a struct or global variables before and after a call, about plain values, and about each call of a function with a contract.
-- Values can be `Int`, `Bool`, and optionals, arrays, enums, tuples and structs of these. Say something about every element with `allSatisfy` or `contains(where:)`, not with a loop. Anything else is refused by name with exit status 255.
+- Values can be `Int`, `Bool`, `String`, and optionals, arrays, sets, dictionaries, enums, tuples and structs of these. Say something about every element with `allSatisfy` or `contains(where:)`, not with a loop. Anything else is refused by name with exit status 255.
 - Exit status 0 with `All N obligations proved` is a proof. Status 3 means that a theorem was not proved: the rule can be false, too weak for induction, or too hard for Z3 in 5 seconds.
 - The proof is about calls that finish. It doesn't show that no call crashes, or that a loop ends.
 - Report each `NOT COVERED` and `assumed:` line. The proof holds only with them.
 - A struct needs an init of its own that keeps the rule, and `private(set)` on the properties, because Swift's memberwise init and code outside can set any value.
-- Each loop needs `/// @loopInvariant total` above a top-level function that returns `Bool` and says what holds at the start of each turn. Its parameters take the variables of the function `total` by name. `/// @assume add` says what is true at each call of `add` from outside. The checker doesn't use these two tags. Don't add an assumption to make a proof pass.
+- Each turn of a loop must keep the `@always` rules. If the proof fails because it needs more, put `/// @loopInvariant total` above a top-level function that returns `Bool` and says what holds at the start of each turn. Its parameters take the variables of the function `total` by name. `/// @assume add` says what is true at each call of `add` from outside. The checker doesn't use these two tags. Don't add an assumption to make a proof pass.
 
 ## Limits
 

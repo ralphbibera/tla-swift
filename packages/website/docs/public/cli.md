@@ -185,7 +185,46 @@ tla same Clamp.swift:either Clamp.swift:neitherNot
 same: either and neitherNot do the same for every input
 ```
 
-This run exits with status 0. When the command can't tell, it exits with status 75. That happens when Z3 is not installed or finds no proof, and when it doesn't see everything that a function does. It refuses functions with loops, recursion, generic or `inout` parameters, global variables, classes, sets, dictionaries or floating-point numbers, functions that print, that call `exit`, or that use `assert`. A bad file or function name gives status 255.
+This run exits with status 0. A loop, or a function such as `map` that calls a closure for each element, is compared turn by turn. Save this as `Prices.swift`.
+
+```swift
+func total(_ prices: [Int]) -> Int { prices.filter { $0 > 0 }.reduce(0, +) }
+func totalInOneLoop(_ prices: [Int]) -> Int {
+  var sum = 0
+  for price in prices where price > 0 { sum += price }
+  return sum
+}
+func totalWithLimit(_ prices: [Int]) -> Int {
+  var sum = 0
+  for price in prices where price > 0 && sum < 5000 { sum += price }
+  return sum
+}
+```
+
+```shell
+tla same Prices.swift:total Prices.swift:totalInOneLoop
+```
+
+```text
+same: total and totalInOneLoop do the same for every input
+  Assumed: Int has 64 bits, and two crashes are the same.
+```
+
+If it finds no proof, it asks Z3 for an input where the functions differ, and runs both functions on it before it says so.
+
+```shell
+tla same Prices.swift:total Prices.swift:totalWithLimit
+```
+
+```text
+different: total and totalWithLimit differ for ([5000, 1])
+  total returns 5001
+  totalWithLimit returns 5000
+```
+
+This run exits with status 12.
+
+When the command can't tell, it exits with status 75. That happens when Z3 is not installed or finds no proof, and when it doesn't see everything that a function does. It pairs the loops of one function with those of the other in order, and both must take the same number of turns. It refuses functions with recursion, generic or `inout` parameters, global variables, classes, sets, dictionaries or floating-point numbers, functions that print, that call `exit`, or that use `assert`, and loops that may never end. A bad file or function name gives status 255.
 
 ## Exit status
 
