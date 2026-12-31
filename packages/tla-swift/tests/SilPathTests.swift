@@ -56,6 +56,7 @@ final class SilPathTests: XCTestCase {
   func testFunctionsThatReplaceTheStateAreActions() throws {
     for other in [
       "func drain(_ a: inout Account) { a = Account(balance: VALUE) }",
+      "func drain(_ a: inout Account) async { a = Account(balance: VALUE) }",
       "struct Clerk { func drain(_ a: inout Account) { a = Account(balance: VALUE) } }",
       "extension Account { func drained() -> Account { Account(balance: VALUE) } }",
       "extension Account { func drained() -> Account? { Account(balance: VALUE) } }",
@@ -77,7 +78,6 @@ final class SilPathTests: XCTestCase {
         "func clear(_ all: inout [Account]) { all = [Account(balance: -5)] }",
         "clear(_:) takes a type that holds the state: Array<Account>"
       ),
-      ("func later(_ a: inout Account) async { a = Account(balance: -5) }", "later(_:) is async"),
       (
         "func swap<T>(_ a: inout Account, _ t: T) { a = Account(balance: -5) }",
         "swap<A>(_:_:) is generic"
