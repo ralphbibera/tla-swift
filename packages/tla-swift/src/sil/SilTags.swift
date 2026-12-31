@@ -253,7 +253,12 @@ struct SilTags {
           rule = .leadsTo(rest)
         default: throw SilError(description: "unknown tag @\(tag)")
         }
-        guard properties[name] == nil else { throw error }
+        guard properties[name] == nil else {
+          throw SilError(
+            description:
+              "two rules are named \(name). Files named one by one are one program. To check each file on its own, quote a pattern, such as \"models/*.swift\""
+          )
+        }
         rules.append(name)
         properties[name] = rule
       }

@@ -848,6 +848,14 @@ func checkSpecs(
   }
   let inputs = try getInputPaths(parsed.specs)
   var specPaths: [String] = []
+  // The Swift files that are named plainly are one program. Each match of a pattern is another,
+  // checked together with them.
+  var named: [String] = []
+  var matched: [[String]] = []
+  func addSwift(_ files: [String], _ input: InputPath) {
+    specPaths.append(contentsOf: files)
+    if input.isGlobbed { matched.append(files) } else { named += files }
+  }
   for input in inputs {
     let hasTlaOrCfg = input.path.hasSuffix(".tla") || input.path.hasSuffix(".cfg")
     let isSwift = isSwiftSourcePath(input.path)
@@ -861,7 +869,7 @@ func checkSpecs(
         logStderr("Error: no .swift files found in directory \(input.path)")
         return ExitStatus.error
       }
-      specPaths.append(contentsOf: swiftFiles)
+      addSwift(swiftFiles, input)
       continue
     }
     let path: String
@@ -873,7 +881,7 @@ func checkSpecs(
       path = "\(input.path).tla"
     }
     if isSwiftSourcePath(path) {
-      specPaths.append(path)
+      addSwift([path], input)
       continue
     }
     guard path.hasSuffix(".tla") else { continue }
@@ -899,7 +907,19 @@ func checkSpecs(
       .map { directory in resolveModulePath(directory, path) }
       .first { FileManager.default.fileExists(atPath: $0) } ?? path
   }
-  let paths = OrderedSet(specPaths.map(findSpec)).items
+  let shared = OrderedSet(named.map(findSpec)).items
+  var programs: [[String]] = []
+  for path in OrderedSet(specPaths.map(findSpec)).items {
+    if !isSwiftSourcePath(path) {
+      programs.append([path])
+    } else if !shared.contains(path) {
+      guard let files = matched.first(where: { $0.map(findSpec).contains(path) }) else { continue }
+      let program = files.map(findSpec) + shared
+      if !programs.contains(program) { programs.append(program) }
+    } else if matched.isEmpty, !programs.contains(shared) {
+      programs.append(shared)
+    }
+  }
   let userFile = parsed.userFile
   func makePrinter() -> MessagePrinter {
     createMessagePrinter(
@@ -920,7 +940,7 @@ func checkSpecs(
       )
     )
   }
-  if paths.allSatisfy(isSwiftSourcePath) {
+  if programs.count == 1, let paths = programs.first, paths.allSatisfy(isSwiftSourcePath) {
     let printer = makePrinter()
     let exitCode = try reportErrors(
       {
@@ -932,18 +952,23 @@ func checkSpecs(
     }
     return exitCode
   }
-  if parsed.observedTracePath != nil && paths.count > 1 {
+  if parsed.observedTracePath != nil && programs.count > 1 {
     writeStderr("Error: --trace applies to one specification, but several were given.\n")
     return 1
   }
+  if compiledSwift?.directory != nil {
+    writeStderr("Error: -out applies to one program, but several were given.\n")
+    return 1
+  }
   var exitCodes: [Int] = []
-  for (index, path) in paths.enumerated() {
+  for (index, files) in programs.enumerated() {
+    let path = files[0]
     if index > 0 { writeStdout("\n") }
     let printer = makePrinter()
     let isSwift = isSwiftSourcePath(path)
     let exitCode = try reportErrors(
       {
-        if paths.count > 1 {
+        if programs.count > 1 {
           writeStdout(
             isSwift
               ? "Checking \(tlcBasename(path))\n"
@@ -951,7 +976,7 @@ func checkSpecs(
           )
         }
         if isSwift {
-          return try checkSwift([path], directory: nil, drawSeeds(parsed, 1), dump, printer)
+          return try checkSwift(files, directory: nil, drawSeeds(parsed, 1), dump, printer)
         }
         try printWelcome(printer)
         do {

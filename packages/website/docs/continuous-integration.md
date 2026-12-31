@@ -46,7 +46,7 @@ jobs:
           specs: Sources/Shop/Cart.swift Sources/Shop/CartRules.swift
 ```
 
-`specs` takes files, directories and globs, separated by spaces. The action checks all Swift files in it as one program. `args` passes more flags to `tla`, and `version` picks a release. The job fails if the head fails, whatever the base does. The same text goes to the job summary.
+`specs` takes files, directories and globs, separated by spaces. The action checks all Swift files in it as one program, because the shell expands a glob there. To check independent models, run `tla "models/*.swift"` in a step of its own. `args` passes more flags to `tla`, and `version` picks a release. The job fails if the head fails, whatever the base does. The same text goes to the job summary.
 
 The comment has these parts, and leaves out the empty ones:
 
