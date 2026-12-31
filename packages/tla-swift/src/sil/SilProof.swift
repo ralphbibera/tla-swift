@@ -17,6 +17,11 @@ private let proofArithmetic = [
   "SilPower(n) == 2 * SilHalf(n)",
   #"SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))"#,
   "SilRem(a, b) == a - b * SilDiv(a, b)",
+  // Proofs refuse arrays, so every sequence is what is left of a range.
+  "SilCount(from, to) == [at |-> from, end |-> IF to < from THEN from ELSE to + 1]",
+  "Len(s) == s.end - s.at",
+  "Head(s) == s.at",
+  "Tail(s) == [at |-> s.at + 1, end |-> s.end]",
 ]
 
 func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws -> String {
@@ -48,7 +53,7 @@ private struct ProofOperators {
   private var words: [String: Set<String>] = [:]
   private var order: [String] = []
 
-  init(_ definitions: [String]) throws {
+  init(_ definitions: [String], loops: Set<String>) throws {
     var names: [String] = []
     for body in definitions {
       let found = try Self.readNames(body)
@@ -72,7 +77,7 @@ private struct ProofOperators {
     var defined: Set<String> = []
     while !pending.isEmpty {
       let start = pending.count
-      for name in pending where uses(of: name).isSubset(of: defined) {
+      for name in pending where uses(of: name).subtracting(loops).isSubset(of: defined) {
         order.append(name)
         defined.insert(name)
       }
@@ -113,7 +118,7 @@ func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
   }
   var module = try readSilProgram(paths)
   addStaticStarts(to: &module)
-  let maker = try SilProofMaker(module, tagged: tags.rules)
+  let maker = try SilProofMaker(module, tags)
   do { return try withLargeStack { try maker.makeProof(name) } } catch is EngineStackOverflow {
     throw SilError(description: "the code is nested too deeply for a proof")
   }
@@ -125,12 +130,20 @@ final class SilProofMaker {
   let translator: SilTranslator
   let coverage: SilProofCoverage
   private let rules: [SilFunction]
+  let loopInvariants: [(invariant: SilFunction, function: SilFunction)]
+  let assumptions: [(condition: SilFunction, function: SilFunction?)]
+  var loops: [String: (function: SilFunction, invariant: SilFunction)] = [:]
+  var loopFunctions: Set<String> = []
   var definitions: [String] = []
   var goals: [String] = []
   var notes: [String] = []
+  var usedAssumptions: Set<Int> = []
+  /// What the theorems of a function assume, to find values that meet it.
+  var examples: [(function: String, formula: String)] = []
 
-  init(_ module: SilModule, tagged: [String]) throws {
+  init(_ module: SilModule, _ tags: SilTags) throws {
     self.module = module
+    let tagged = tags.rules
     translator = SilTranslator(module)
     coverage = SilProofCoverage(module)
     if let type = module.repeatedTypes.min() {
@@ -155,10 +168,38 @@ final class SilProofMaker {
     let named = tagged.map { tag in
       candidates.filter { SilTranslator.identifier($0.name) == tag }
     }
+    func findCondition(_ name: String) throws -> SilFunction {
+      let found = candidates.filter { SilTranslator.identifier($0.name) == name }
+      guard found.count == 1, returnedType(found[0]) == "Bool", !isGeneric(found[0]),
+        !found[0].isAsync, !found[0].type.contains("@error"), !found[0].type.contains("@inout")
+      else {
+        throw SilError(description: "\(name) must be one top-level function that returns Bool")
+      }
+      return found[0]
+    }
+    func findFunction(_ name: String) throws -> SilFunction {
+      let found = module.order.compactMap { module.functions[$0] }.filter { function in
+        !function.isLibrary && !function.name.contains(" #")
+          && (SilTranslator.identifier(function.name) == name
+            || function.name.prefix { $0 != "(" } == name)
+      }
+      guard found.count == 1 else {
+        throw SilError(description: "\(found.count) functions are named \(name)")
+      }
+      return found[0]
+    }
+    loopInvariants = try tags.loopInvariants.map {
+      (try findCondition($0.name), try findFunction($0.function))
+    }
+    assumptions = try tags.assumptions.map {
+      (try findCondition($0.name), try $0.function.map(findFunction))
+    }
+    let stated = Set((loopInvariants.map(\.invariant) + assumptions.map(\.condition)).map(\.symbol))
     rules =
       tagged.isEmpty
       ? candidates.filter {
         returnedType($0) == "Bool" && SilTranslator.parameterTypes($0.type).isEmpty
+          && !stated.contains($0.symbol)
       } : named.flatMap { $0 }
     guard !rules.isEmpty, named.allSatisfy({ $0.count == 1 }),
       rules.allSatisfy({ returnedType($0) == "Bool" })
@@ -204,12 +245,41 @@ final class SilProofMaker {
       try proveType(item.nominal, item.rules, number: index + 1)
     }
     for rule in plain { try provePlain(rule) }
+    guard usedAssumptions.count == assumptions.count else {
+      let unused = assumptions.indices.filter { !usedAssumptions.contains($0) }
+      throw SilError(
+        description:
+          "no call in the proof assumes \(unused.map { assumptions[$0].condition.name }.joined(separator: ", "))"
+      )
+    }
     try translator.translateReachable()
-    let operators = try ProofOperators(proofArithmetic + translator.definitions + definitions)
-    let named = goals.enumerated().map { "Goal\($0) == \($1)" }.joined(separator: "\n\n")
+    let turns = try defineLoops()
+    try translator.translateReachable()
+    // The unfolder refuses a name without a definition, if a path ever comes to it.
+    let translated = translator.definitions.map {
+      $0.replacingOccurrences(
+        of: "Assert(FALSE, \"tla-swift can't resume this accessor\")", with: "NoSuchYield")
+    }
+    let operators = try ProofOperators(
+      proofArithmetic + translated + definitions, loops: Set(loops.keys))
+    if !loops.isEmpty { notes.append("assumed: each loop that has a @loopInvariant ends") }
+    let formulas =
+      examples.enumerated().map { "Example\($0) == \($1.formula)" }
+      + goals.enumerated().map { "Goal\($0) == \($1)" }
     let parsed = try parseModule(
-      "---- MODULE \(name) ----\nEXTENDS Integers\n\n\(operators.text)\n\n\(named)\n====\n")
-    let unfolder = SilProofUnfolder(parsed.definitions)
+      "---- MODULE \(name) ----\nEXTENDS Integers\n\n\(operators.text)\n\n\(formulas.joined(separator: "\n\n"))\n====\n"
+    )
+    let unfolder = SilProofUnfolder(
+      parsed.definitions, loops: turns, objects: try findObjectNames())
+    let first = parsed.definitions.count - formulas.count
+    for (definition, example) in zip(parsed.definitions.dropFirst(first), examples) {
+      guard try unfolder.findExample(definition.body) else {
+        throw SilError(
+          description:
+            "none of the values that the proof tries meets what \(example.function) assumes, so a proof could say nothing"
+        )
+      }
+    }
     let theorems = try parsed.definitions.suffix(goals.count).map { goal in
       "THEOREM\n  \(try unfolder.unfold(goal.body))\n  BY Z3"
     }
@@ -238,7 +308,8 @@ final class SilProofMaker {
   private func provePlain(_ rule: SilFunction) throws {
     let parameters = try readParameters(rule)
     let constants = try readConstants(rule)
-    for body in try checkBodies(of: rule) where completedInstructions(body).isEmpty {
+    for body in try checkBodies(of: rule, allowsLoops: true)
+    where completedInstructions(body).isEmpty {
       throw SilError(description: "\(body.name) never returns, so a proof would say nothing")
     }
     let bounds = parameters.domains.joined(separator: ", ")
@@ -313,12 +384,14 @@ final class SilProofMaker {
       "LET \(bindings.joined(separator: " ")) IN \(completed.joined(separator: " /\\ "))")
     for function in functionsToCover(used, rules) {
       let parameters = try readParameters(function)
-      try checkBodies(of: function)
+      try checkBodies(of: function, allowsLoops: true)
       let bounds = ["state \\in \(stateDomain)"] + parameters.domains
+      let assumed = try assume(
+        function, parameters, state: "state", bounds: bounds, holding: "Inv(state)")
       let result = call(function, parameters.arguments, "state")
       let after = translator.usesGlobals(function.symbol) ? "done.g" : "state"
       goals.append(
-        "\\A \(bounds.joined(separator: ", ")) : LET done == \(result) IN (Inv(state) /\\ done.k \\in {\"ret\", \"throw\"}) => Inv(\(after))"
+        "\\A \(bounds.joined(separator: ", ")) : (\(assumed)) => (LET done == \(result) IN done.k \\in {\"ret\", \"throw\"} => Inv(\(after)))"
       )
     }
   }
@@ -339,7 +412,15 @@ final class SilProofMaker {
     var count = -1
     while count != used.count {
       count = used.count
-      for function in rules + functionsToCover(used, rules) {
+      let functions = rules + functionsToCover(used, rules)
+      let conditions =
+        loopInvariants.filter { stated in functions.contains { $0 === stated.function } }
+        .map(\.invariant)
+        + assumptions.filter { stated in
+          stated.function.map { function in functions.contains { $0 === function } }
+            ?? SilTranslator.parameterTypes(stated.condition.type).isEmpty
+        }.map(\.condition)
+      for function in functions + conditions {
         used.formUnion(try usedGlobals(function).map(\.symbol))
       }
     }
@@ -365,8 +446,10 @@ final class SilProofMaker {
       variables.filter { !isProtected($0) }.flatMap { global in
         [".setter", ".modify"].map { shortName(global) + $0 }
       })
-    return coverage.functionsToCover(uncovered: outside) { coverage.writesGlobal(symbols, $0) }
-      .filter { function in !rules.contains { $0 === function } }
+    return coverage.functionsToCover(uncovered: outside, assuming: assumingFunctions()) {
+      coverage.writesGlobal(symbols, $0)
+    }
+    .filter { function in !rules.contains { $0 === function } }
   }
 
   /// Swift runs the initial value when the variable is first used, which can be after other calls.
@@ -456,28 +539,34 @@ final class SilProofMaker {
         let function = module.functions[symbol]
       else { continue }
       found.append(function)
-      for instruction in completedInstructions(function) {
-        if instruction.name == "function_ref" {
-          pending.append(String(instruction.text.prefix { $0 != " " }))
-        } else {
-          pending += module.dispatch.targets(instruction).map(\.symbol)
-        }
-      }
+      pending += calledFunctions(function)
     }
     return found
   }
 
+  func calledFunctions(_ function: SilFunction) -> [String] {
+    completedInstructions(function).flatMap { instruction in
+      instruction.name == "function_ref"
+        ? [String(instruction.text.prefix { $0 != " " })]
+        : module.dispatch.targets(instruction).map(\.symbol)
+    }
+  }
+
   /// Refuses what the translation leaves out or only approximates.
   @discardableResult
-  func checkBodies(of root: SilFunction, allowsObject: Bool = false) throws -> [SilFunction] {
+  func checkBodies(
+    of root: SilFunction, allowsObject: Bool = false, allowsLoops: Bool = false
+  ) throws -> [SilFunction] {
     let bodies = try completedBodies(of: root)
+    try requireNoRecursion(bodies)
+    if allowsLoops { try addLoops(of: bodies.filter { !$0.isGlobalAccessor }) }
     try checkSilConcurrency(bodies)
     for function in bodies {
       func refuse(_ reason: String) -> SilError {
         SilError(description: "\(function.name): \(reason)")
       }
       if function.isGlobalAccessor { continue }
-      try function.requireAcyclicBlocks()
+      if !allowsLoops { try function.requireAcyclicBlocks() }
       // Only a debug build stops here.
       if function.blocks.flatMap(\.instructions).contains(where: {
         $0.name == "string_literal" && $0.text.hasSuffix("\"Assertion failed\"")
@@ -501,9 +590,6 @@ final class SilProofMaker {
           throw refuse("making an object is not translated for proofs yet")
         case "ref_element_addr" where !allowsObject:
           throw refuse("classes are not translated for proofs yet")
-        case "begin_apply":
-          throw refuse(
-            "changing a property in place through its accessor is not translated for proofs yet")
         default: break
         }
       }

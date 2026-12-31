@@ -94,6 +94,9 @@ struct SilTags {
   var isPublicOnly = false
   var areCrashesSkipped = false
   var initial: [String: String] = [:]
+  /// What a proof is told about the loops of a function, and what it may assume.
+  var loopInvariants: [(name: String, function: String)] = []
+  var assumptions: [(name: String, function: String?)] = []
 
   mutating func read(
     _ source: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
@@ -103,10 +106,13 @@ struct SilTags {
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
         source.contains("@\($0)")
       }
-      || ["contract", "refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength"]
-        .contains {
-          source.contains("/// @\($0)")
-        }
+      || [
+        "contract", "refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength",
+        "loopInvariant", "assume",
+      ]
+      .contains {
+        source.contains("/// @\($0)")
+      }
     var pending: [String] = []
     var ignored: (line: Int, tag: String)?
     let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -158,7 +164,9 @@ struct SilTags {
         let error = SilError(description: "invalid @\(rawTag) on \(name)")
         guard
           rest.isEmpty
-            || ["contract", "refines", "leadsTo", "range", "values", "maxLength"].contains(tag)
+            || [
+              "contract", "refines", "leadsTo", "range", "values", "maxLength", "loopInvariant", "assume",
+            ].contains(tag)
         else {
           throw error
         }
@@ -166,6 +174,13 @@ struct SilTags {
         switch tag {
         case "public":
           isPublicOnly = true
+          continue
+        case "loopInvariant":
+          guard !rest.isEmpty else { throw error }
+          loopInvariants.append((name, rest))
+          continue
+        case "assume":
+          assumptions.append((name, rest.isEmpty ? nil : rest))
           continue
         case "skipsCrashes":
           areCrashesSkipped = true

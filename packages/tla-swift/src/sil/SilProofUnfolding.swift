@@ -16,25 +16,31 @@ private struct UnfoldedPath {
   enum Step {
     case assume(String)
     case name(String, isInteger: Bool, text: String)
+    /// Any value of a set, or any value at all.
+    case any(String, set: String?)
   }
   var facts: [String: Bool] = [:]
   var steps: [Step] = []
 
   func formula(ending: String) -> String {
     var facts: [String] = []
-    var integers: [String] = []
+    var bounded: [String] = []
     var others: [String] = []
     for step in steps {
       switch step {
       case .assume(let fact): facts.append(fact)
       case .name(let name, let isInteger, let text):
         facts.append("(\(name) = \(text))")
-        if isInteger { integers.append("\(name) \\in Int") } else { others.append(name) }
+        if isInteger { bounded.append("\(name) \\in Int") } else { others.append(name) }
+      case .any(let name, let set):
+        if let set { bounded.append("\(name) \\in \(set)") } else { others.append(name) }
       }
     }
-    if facts.isEmpty { return ending }
-    let numbers = integers.isEmpty ? "" : "\\A \(integers.joined(separator: ", ")) : "
+    let numbers = bounded.isEmpty ? "" : "\\A \(bounded.joined(separator: ", ")) : "
     let values = others.isEmpty ? "" : "\\A \(others.joined(separator: ", ")) : "
+    if facts.isEmpty {
+      return bounded.isEmpty && others.isEmpty ? ending : "(\(numbers)\(values)\(ending))"
+    }
     return "(\(numbers)\(values)\(facts.joined(separator: " /\\ ")) => \(ending))"
   }
 }
@@ -48,14 +54,25 @@ final class SilProofUnfolder {
   private let operators: [String: Definition]
   private var usedNames: Set<String> = []
   private var splits = 0
+  /// What holds at the start of each turn, by the operator that starts it.
+  private let loops: [String: String]
+  private let objects: [String: Set<String>]
+  /// For each loop that the current path is in, the values that its turns end with.
+  private var turns: [String: [[String: UnfoldedValue]]] = [:]
+  private var required: [String] = []
 
-  init(_ definitions: [Definition]) {
+  init(
+    _ definitions: [Definition], loops: [String: String], objects: [String: Set<String>]
+  ) {
+    self.loops = loops
+    self.objects = objects
     operators = Dictionary(definitions.map { ($0.name, $0) }) { first, _ in first }
   }
 
   func unfold(_ goal: Expression) throws -> String {
     usedNames = []
     splits = 0
+    required = []
     var body = goal
     var bounds: [String] = []
     var values: Values = [:]
@@ -74,6 +91,7 @@ final class SilProofUnfolder {
       default: throw refuse(body)
       }
     }
+    formulas = required + formulas
     if formulas.isEmpty { return "TRUE" }
     let formula = formulas.joined(separator: "\n  /\\ ")
     return bounds.isEmpty ? formula : "\\A \(bounds.joined(separator: ", ")) :\n  \(formula)"
@@ -146,7 +164,11 @@ final class SilProofUnfolder {
         guard let definition = operators[name], definition.params.isEmpty else {
           throw refuse(expression)
         }
-        pending.append((definition.body, [:], path))
+        if loops[name] != nil {
+          found += try runLoop(definition, [:], path)
+        } else {
+          pending.append((definition.body, [:], path))
+        }
       case .ifThenElse:
         guard let condition = expression.condition, let consequent = expression.consequent,
           let alternative = expression.alternative
@@ -185,7 +207,13 @@ final class SilProofUnfolder {
             }
           }
         }
-        for (given, path) in known { pending.append((definition.body, given, path)) }
+        for (given, path) in known {
+          if loops[definition.name] != nil {
+            found += try runLoop(definition, given, path)
+          } else {
+            pending.append((definition.body, given, path))
+          }
+        }
       case .apply where expression.operatorName == "=>":
         guard expression.args.count == 2 else { throw refuse(expression) }
         for outcome in try evaluate(expression.args[0], values, path) {
@@ -424,6 +452,182 @@ final class SilProofUnfolder {
     return known
   }
 
+  // MARK: Loops
+
+  /// Proves what holds at the start of the first turn, and then follows one turn that starts with
+  /// any values for which it holds. A path that starts the next turn ends there.
+  private func runLoop(
+    _ definition: Definition, _ given: Values, _ path: UnfoldedPath
+  ) throws -> [Outcome] {
+    let name = definition.name
+    guard let turn = loops[name].flatMap({ operators[$0] }) else { return [] }
+    if turns[name] != nil {
+      turns[name]?.append(given)
+      try require(turn, given, path)
+      return []
+    }
+    var changed: Set<String> = []
+    var unbounded: Set<String> = []
+    var isStable = false
+    let known = required
+    while !isStable {
+      var trial = path
+      let start = try forget(given, definition, nil, unbounded, &trial)
+      turns[name] = []
+      _ = try evaluate(definition.body, start, trial)
+      let ends = turns.removeValue(forKey: name) ?? []
+      let count = unbounded.count
+      changed = []
+      for end in ends {
+        for parameter in definition.params.map(\.name) {
+          guard let before = start[parameter], let after = end[parameter] else { continue }
+          try compareTurn(parameter, before, after, &changed, &unbounded)
+        }
+      }
+      guard objects[name]?.isDisjoint(with: changed) != false else {
+        throw SilError(description: "a loop goes from one object to another")
+      }
+      isStable = count == unbounded.count
+    }
+    required = known
+    try require(turn, given, path)
+    var next = path
+    let start = try forget(given, definition, changed, unbounded, &next)
+    var found: [Outcome] = []
+    turns[name] = []
+    for outcome in try evaluate(turn.body, start, next) {
+      for (holds, path) in try split(outcome) where holds {
+        found += try evaluate(definition.body, start, path)
+      }
+    }
+    turns[name] = nil
+    return found
+  }
+
+  private func require(_ turn: Definition, _ given: Values, _ path: UnfoldedPath) throws {
+    for (value, path) in try evaluate(turn.body, given, path) {
+      if case .bool(true) = value { continue }
+      required.append(path.formula(ending: try text(value)))
+    }
+  }
+
+  /// Any values in place of those that a turn can change, or in place of all of them.
+  private func forget(
+    _ given: Values, _ definition: Definition, _ changed: Set<String>?, _ unbounded: Set<String>,
+    _ path: inout UnfoldedPath
+  ) throws -> Values {
+    func forget(_ value: UnfoldedValue, _ place: String) -> UnfoldedValue {
+      switch value {
+      case .record(let fields):
+        return .record(fields.map { ($0.name, forget($0.value, "\(place).\($0.name)")) })
+      case .tuple(let parts):
+        return .tuple(parts.enumerated().map { forget($1, "\(place).\($0)") })
+      case .missing: return .missing
+      case .bool, .truth, .atom:
+        guard changed?.contains(place) != false else { return value }
+        let name = fresh("any")
+        if case .atom(_, let isInteger) = value {
+          let isNumber = isInteger && !unbounded.contains(place)
+          path.steps.append(.any(name, set: isNumber ? "Int" : nil))
+          return .atom(name, isInteger: isNumber)
+        }
+        path.steps.append(.any(name, set: "BOOLEAN"))
+        return .truth(name, isNegated: false)
+      }
+    }
+    var made = given
+    for parameter in definition.params.map(\.name)
+    where objects[definition.name]?.contains(parameter) != true {
+      made[parameter] = given[parameter].map { forget($0, parameter) }
+    }
+    return made
+  }
+
+  /// Notes the parts that differ at the end of a turn, and the numbers that may not be integers.
+  private func compareTurn(
+    _ place: String, _ before: UnfoldedValue, _ after: UnfoldedValue,
+    _ changed: inout Set<String>, _ unbounded: inout Set<String>
+  ) throws {
+    let differs = SilError(
+      description: "a loop changes the form of a value, which proofs can't follow yet")
+    switch (before, after) {
+    case (.record(let fields), .record(let others)):
+      guard fields.map(\.name).sorted() == others.map(\.name).sorted() else { throw differs }
+      for field in fields {
+        guard let other = others.first(where: { $0.name == field.name }) else { throw differs }
+        try compareTurn(
+          "\(place).\(field.name)", field.value, other.value, &changed, &unbounded)
+      }
+    case (.tuple(let parts), .tuple(let others)) where parts.count == others.count:
+      for (index, pair) in zip(parts, others).enumerated() {
+        try compareTurn("\(place).\(index)", pair.0, pair.1, &changed, &unbounded)
+      }
+    case (.atom(let text, let isInteger), .atom(let other, let isOtherInteger)):
+      if text != other { changed.insert(place) }
+      if isInteger, !isOtherInteger { unbounded.insert(place) }
+    case (.truth(let text, let isNegated), .truth(let other, let isOtherNegated)):
+      if text != other || isNegated != isOtherNegated { changed.insert(place) }
+    case (.truth, .bool): changed.insert(place)
+    case (.missing, .missing): return
+    default: throw differs
+    }
+  }
+
+  // MARK: Examples
+
+  /// Whether some of a few small values make the formula true.
+  func findExample(_ formula: Expression) throws -> Bool {
+    guard formula.kind == .forall, let body = formula.body else {
+      return try isTrue(formula, [:])
+    }
+    usedNames = []
+    var bounds: [String] = []
+    var values: Values = [:]
+    for bound in formula.bounds {
+      guard let name = bound.pattern.name else { throw refuse(formula) }
+      values[name] = try makeValue(name, of: bound.set, &bounds)
+    }
+    let choices = bounds.map { bound -> (name: String, values: [UnfoldedValue]) in
+      let parts = bound.components(separatedBy: " \\in ")
+      if parts[1] == "BOOLEAN" { return (parts[0], [.bool(true), .bool(false)]) }
+      if parts[1] == "Int" {
+        return (
+          parts[0],
+          [0, 1, 2, -1, 3, 10, 100, 1000].map { .atom(silInteger($0), isInteger: true) }
+        )
+      }
+      let tags = parts[1].dropFirst().dropLast().components(separatedBy: ", ")
+      return (parts[0], tags.map { .atom($0, isInteger: false) })
+    }
+    func fill(_ value: UnfoldedValue, _ chosen: Values) -> UnfoldedValue {
+      switch value {
+      case .atom(let text, _): return chosen[text] ?? value
+      case .truth(let text, _): return chosen[text] ?? value
+      case .record(let fields):
+        return .record(fields.map { ($0.name, fill($0.value, chosen)) })
+      default: return value
+      }
+    }
+    for number in 0..<20_000 {
+      var rest = number
+      var chosen: Values = [:]
+      for choice in choices {
+        chosen[choice.name] = choice.values[rest % choice.values.count]
+        rest /= choice.values.count
+      }
+      if rest > 0 { return false }
+      if try isTrue(body, values.mapValues { fill($0, chosen) }) { return true }
+    }
+    return false
+  }
+
+  private func isTrue(_ formula: Expression, _ values: Values) throws -> Bool {
+    splits = 0
+    let outcomes = try evaluate(formula, values, UnfoldedPath())
+    guard outcomes.count == 1, case .bool(true) = outcomes[0].value else { return false }
+    return true
+  }
+
   // MARK: Values
 
   private func text(_ value: UnfoldedValue) throws -> String {
@@ -453,6 +657,15 @@ final class SilProofUnfolder {
       case .atom(let right, let isRightInteger) = items[1]
     else { return nil }
     let isInteger = isLeftInteger && isRightInteger
+    if let a = number(items[0]), let b = number(items[1]), ["+", "-", "*"].contains(name) {
+      let made =
+        name == "+"
+        ? a.addingReportingOverflow(b)
+        : name == "-" ? a.subtractingReportingOverflow(b) : a.multipliedReportingOverflow(by: b)
+      if !made.overflow, made.partialValue.magnitude < 1 << 53 {
+        return .atom(silInteger(made.partialValue), isInteger: true)
+      }
+    }
     switch name {
     case "+", "-", "*": return .atom("(\(left) \(name) \(right))", isInteger: isInteger)
     case "%", "\\div", "^": return .atom("(\(left) \(name) \(right))", isInteger: false)

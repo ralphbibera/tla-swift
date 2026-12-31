@@ -122,7 +122,10 @@ final class SilProofTests: XCTestCase {
       ("final class Bank { func wipe() { balance = -5 } }", "Bank.wipe()"),
       ("func wipe<T>(_ value: T) { balance = -5 }", "wipe<A>(_:)"),
       ("func wipe() async { balance = -5 }", "wipe()"),
-      ("func wipe(_ n: Int) { var i = 0; while i < n { balance -= 1; i += 1 } }", "loops in wipe"),
+      (
+        "func wipe(_ n: Int) { var i = 0; while i < n { balance -= 1; i += 1 } }",
+        "wipe(_:) has 1 loop"
+      ),
       ("func wipe(_ n: Int) { if n > 0 { balance -= 1; wipe(n - 1) } }", "recursive"),
       ("func wipe() { withUnsafeMutablePointer(to: &balance) { $0.pointee = -5 } }", "wipe"),
       ("final class Hold { deinit { balance = -5 } }\nfunc make() -> Hold { Hold() }", "deinit"),
@@ -189,7 +192,7 @@ final class SilProofTests: XCTestCase {
       "func bump() { balance &+= 1 }",
       "func half(_ n: Int) { balance = n / 2 }",
       "func rest(_ n: Int) { balance = n % 3 }",
-      "func cut(_ n: Int) { if n >= 0 { balance = Int(Int32(truncatingIfNeeded: n)) } }",
+      "func double(_ n: Int) { if n >= 0 { balance = n &* 2 } }",
     ] {
       try await assertNotProved(state + source + solvent)
     }
@@ -367,7 +370,7 @@ final class SilProofTests: XCTestCase {
         init() {}
         mutating func run() { try? change(&balance) }
       }
-      """ + solventAccount, "through its accessor")
+      """ + solventAccount, "skips its observers")
   }
 
   func testSettablePropertyIsNamed() throws {
@@ -516,5 +519,188 @@ final class SilProofTests: XCTestCase {
       /// @always
       func same(_ a: Pair, _ b: Pair) -> Bool { a.x == b.x }
       """, "found no call")
+  }
+
+  // MARK: Loops and assumptions
+
+  private func loop(_ body: String, _ invariant: String, _ rule: String = "total >= 0") -> String {
+    """
+    struct Late: Error {}
+    private(set) var total = 0
+    private(set) var last = 0
+    \(body)
+    /// @loopInvariant run
+    \(invariant)
+    /// @always
+    func right() -> Bool { \(rule) }
+    """
+  }
+
+  func testLoops() async throws {
+    try requireSolver()
+    let count = "func run(_ n: Int) { var i = 0; while i < n { total += 1; i += 1 } }"
+    let positive = "func turn() -> Bool { total >= 0 }"
+    for source in [
+      loop(count, positive),
+      loop(count + "\nfunc twice(_ n: Int) { run(n); total += 1; run(3) }", positive),
+      loop(
+        "func run(_ n: Int) { if n >= 0 { total = 0; for _ in 0..<n { total += 2 }; last = n } }",
+        "func turn() -> Bool { total >= 0 }"),
+      loop(
+        "func run(_ n: Int) { var acc = 0; for i in 0..<n { if i >= 0 { acc += 3 } }; total = acc; last = n }",
+        "func turn(acc: Int, i: Int) -> Bool { acc == 3 * i && i >= 0 }", "total == 3 * last"),
+      loop(
+        "func run(_ n: Int) { for i in 1...n { total += i } }",
+        "func turn(i: Int) -> Bool { total >= 0 && i >= 1 }"),
+      loop(
+        """
+        func run(_ n: Int) throws {
+          var i = 0
+          while i < n {
+            if i == 5 { throw Late() }
+            if i == 3 { break }
+            total += 1
+            i += 1
+          }
+          total += 1
+        }
+        """, positive),
+      loop(
+        "func run(_ n: Int) { for i in 0..<n { for j in 0..<i { total += j } } }",
+        "func outer(i: Int) -> Bool { total >= 0 && i >= 0 }\n/// @loopInvariant run\n"
+          + "func inner(j: Int) -> Bool { total >= 0 && j >= 0 }"),
+    ] {
+      try await assertProved(source)
+    }
+    for source in [
+      // Not kept by a turn.
+      loop(count.replacingOccurrences(of: "+= 1;", with: "-= 1;"), positive),
+      // Not true at the start.
+      loop(count + "\nfunc low(_ n: Int) { total = -1; run(n) }", positive),
+      // True, but too weak to give the rule.
+      loop(count, "func turn(i: Int) -> Bool { i >= 0 }"),
+      // Broken only when the turn throws.
+      loop(
+        """
+        func run(_ n: Int) throws {
+          for i in 0..<n { total -= 1; if i == 5 { throw Late() }; total += 1 }
+        }
+        """, positive),
+      loop(
+        "func run(_ n: Int) { for i in -1..<n { total += i } }",
+        "func turn(i: Int) -> Bool { total >= 0 && i >= 0 }"),
+      loop(
+        "func run(_ n: Int) { var acc = 0; for _ in 0...n { acc += 3 }; total = acc; last = n }",
+        "func turn(acc: Int) -> Bool { acc >= 0 }", "total == 3 * last"),
+      loop(
+        """
+        func run(_ n: Int) {
+          var isOdd = false
+          for _ in 0..<n { if isOdd { total = -1 }; isOdd = !isOdd }
+        }
+        """, positive),
+    ] {
+      try await assertNotProved(source)
+    }
+  }
+
+  func testLoopsOfStructsAndClasses() async throws {
+    try requireSolver()
+    for kind in ["struct", "final class"] {
+      let source = """
+        \(kind) Account {
+          private(set) var balance: Int
+          init() { balance = 0 }
+          \(kind == "struct" ? "mutating " : "")func fill(_ n: Int) {
+            var i = 0
+            while i < n { balance += 2; i += 1 }
+          }
+        }
+        /// @loopInvariant Account.fill
+        func turn(account: Account) -> Bool { account.balance >= 0 }
+        """ + solventAccount
+      try await assertProved(source)
+      try await assertNotProved(source.replacingOccurrences(of: "+= 2", with: "-= 2"))
+    }
+  }
+
+  func testLoopsWithoutAUsableInvariantAreRefused() throws {
+    let positive = "func turn() -> Bool { total >= 0 }"
+    for (body, invariant, reason) in [
+      (
+        "func run(_ n: Int) { for i in 0..<n { for j in 0..<i { total += j } } }", positive,
+        "run(_:) has 2 loops and 1 of them have a @loopInvariant"
+      ),
+      (
+        "func run(_ n: Int) { for _ in 0..<n { total += 1 } }",
+        "func turn(k: Int) -> Bool { k > 0 }", "names k"
+      ),
+      (
+        "func run(_ n: Int) { for _ in 0..<n { total -= 1; if n > 0 { run(n - 1) } } }", positive,
+        "recursive"
+      ),
+    ] {
+      assertRefused(loop(body, invariant), reason)
+    }
+    assertRefused(
+      """
+      private(set) var total = 0
+      func set(_ n: Int) { total = n }
+      /// @always
+      func right() -> Bool { var i = 0; while i < total { i += 1 }; return true }
+      """, "loops in right()")
+  }
+
+  func testAssumptions() async throws {
+    try requireSolver()
+    let source = """
+      private(set) var balance = 0
+      private(set) var isOpen = true
+      func add(_ amount: Int) { balance += amount }
+
+      """
+    let positive = "\n/// @assume add\nfunc positive(amount: Int) -> Bool { amount > 0 }"
+    XCTAssertEqual(
+      try makeProof(source + positive + solvent).notes,
+      ["assumed: positive(amount:) holds at each call of add(_:)"])
+    try await assertProved(source + positive + solvent)
+    try await assertNotProved(source + solvent)
+    // The file itself makes a call that the assumption excludes.
+    try await assertNotProved(source + "func other() { add(-5) }" + positive + solvent)
+    try await assertProved(source + "func other() { add(5) }" + positive + solvent)
+    let open = "\n/// @assume\nfunc open() -> Bool { isOpen }"
+    let drop = "func close() { isOpen = false }\nfunc drop() { if !isOpen { balance = -1 } }\n"
+    let quiet = source.replacingOccurrences(of: "+= amount", with: "= 1")
+    try await assertProved(quiet + drop + open + solvent)
+    try await assertNotProved(
+      quiet + drop + "func both() { close(); drop() }" + open + solvent)
+  }
+
+  func testAssumptionsThatNothingMeetsAreRefused() throws {
+    let source = "private(set) var balance = 0\nfunc add(_ amount: Int) { balance += amount }\n"
+    for (assumption, reason) in [
+      ("/// @assume add\nfunc none(amount: Int) -> Bool { amount > 0 && amount < 0 }", "nothing"),
+      ("/// @assume\nfunc none() -> Bool { balance < 0 }", "nothing"),
+      (
+        "/// @assume show\nfunc none(x: Int) -> Bool { x > 0 }\nfunc show(_ x: Int) -> Int { x }",
+        "no call in the proof assumes none(x:)"
+      ),
+    ] {
+      assertRefused(source + assumption + solvent, reason)
+    }
+  }
+
+  func testInPlaceChangeOfAnObservedProperty() async throws {
+    try requireSolver()
+    let source = """
+      struct Account {
+        private(set) var balance = 0 { didSet { if balance < 0 { balance = 0 } } }
+        init() {}
+        mutating func add(_ amount: Int) { balance += amount }
+      }
+      """
+    try await assertProved(source + solventAccount)
+    try await assertNotProved(
+      source.replacingOccurrences(of: "balance = 0 }", with: "balance = -1 }") + solventAccount)
   }
 }

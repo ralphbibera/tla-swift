@@ -33,10 +33,15 @@ extension SilProofMaker {
     }
     for field in open {
       let set = try fieldDomain(field, of: nominal)
+      let assumed = try assumeState(nominal, "before", holding: "\(holds)(before)")
+      if assumed != "\(holds)(before)" {
+        examples.append(
+          ("\(type).\(field)", "\\A before \\in \(domain) : \(assumed)"))
+      }
       let after = "[before EXCEPT !.\(field) = new]"
       let compared = hasStep ? " /\\ \(step)(before, \(after))" : ""
       made.append(
-        "\\A before \\in \(domain), new \\in \(set) : \(holds)(before) => (\(holds)(\(after))\(compared))"
+        "\\A before \\in \(domain), new \\in \(set) : (\(assumed)) => (\(holds)(\(after))\(compared))"
       )
       steps += 1
     }
@@ -114,7 +119,9 @@ extension SilProofMaker {
   {
     let type = nominal.name
     let needed = Set(
-      coverage.functionsToCover { coverage.writesType(nominal, except: open, $0) }.map(\.symbol))
+      coverage.functionsToCover(assuming: assumingFunctions()) {
+        coverage.writesType(nominal, except: hasStateAssumption ? [] : open, $0)
+      }.map(\.symbol))
     let plain = open.filter { !coverage.isObserved($0, of: nominal) }.map { "\(type).\($0).setter" }
     return try coverage.functions.filter { function in
       if needed.contains(function.symbol) { return true }
@@ -170,7 +177,7 @@ extension SilProofMaker {
     let type = nominal.name
     let parameters = try readParameters(function, state: nominal)
     let constants = try readConstants(function)
-    try checkBodies(of: function)
+    try checkBodies(of: function, allowsLoops: true)
     try checkErrors(function, type)
     var results: [String] = []
     var assumed: [String] = []
@@ -198,9 +205,19 @@ extension SilProofMaker {
       )
     }
     guard !results.isEmpty else { return nil }
-    let conditions = assumed + ["done.k \\in {\"ret\", \"throw\"}"]
+    var holding: [String] = assumed
+    for (argument, parameter) in zip(parameters.arguments, parameters.types)
+    where parameter.type == type && parameter.isInout {
+      holding = [
+        try assumeState(nominal, argument, holding: holding.joined(separator: " /\\ "))
+      ]
+    }
+    let condition = try assume(
+      function, parameters, state: "", bounds: parameters.domains,
+      holding: holding.joined(separator: " /\\ "))
     let result = call(function, parameters.arguments, constants)
-    let text = makeTheorem(parameters.domains, result, conditions, results)
+    let text = makeTheorem(
+      parameters.domains, result, condition, "done.k \\in {\"ret\", \"throw\"}", results)
     return (text, hasStep)
   }
 
@@ -212,7 +229,7 @@ extension SilProofMaker {
     let isInit = function.name.hasPrefix("\(type).init(")
     let parameters = try readParameters(function, state: nominal)
     let constants = try readConstants(function)
-    try checkBodies(of: function, allowsObject: true)
+    try checkBodies(of: function, allowsObject: true, allowsLoops: true)
     try checkErrors(function, type)
     let objects = parameters.types.indices.filter { parameters.types[$0].type == type }
     guard objects.count == 1, let index = objects.first, !parameters.types[index].isInout else {
@@ -235,19 +252,25 @@ extension SilProofMaker {
     let heap = isInit ? "<<[\(empty.joined(separator: ", "))]>>" : "<<\(object)>>"
     let result = call(function, arguments, constants, heap: heap)
     let domains = parameters.domains.filter { !isInit || !$0.hasPrefix("\(object) ") }
-    let conditions =
-      isInit ? ["done.k = \"ret\""] : ["\(holds)(\(object))", "done.k \\in {\"ret\", \"throw\"}"]
+    var known = parameters
+    known.arguments[index] = "1"
+    let holding =
+      isInit ? "" : try assumeState(nominal, object, holding: "\(holds)(\(object))")
+    let condition = try assume(
+      function, known, state: "", heap: heap, bounds: domains, holding: holding)
+    let ending = isInit ? "done.k = \"ret\"" : "done.k \\in {\"ret\", \"throw\"}"
     let results = (isInit ? ["done.r = 1"] : []) + ["\(holds)(done.h[1])"]
-    return (makeTheorem(domains, result, conditions, results), false)
+    return (makeTheorem(domains, result, condition, ending, results), false)
   }
 
   private func makeTheorem(
-    _ domains: [String], _ result: String, _ conditions: [String], _ results: [String]
+    _ domains: [String], _ result: String, _ condition: String, _ ending: String,
+    _ results: [String]
   ) -> String {
     let bounds = domains.isEmpty ? "" : "\\A \(domains.joined(separator: ", ")) : "
-    let assumed = conditions.joined(separator: " /\\ ")
     let concluded = results.joined(separator: " /\\ ")
-    return "\(bounds)LET done == \(result) IN (\(assumed)) => (\(concluded))"
+    let assumed = condition.isEmpty ? "" : "(\(condition)) => "
+    return "\(bounds)\(assumed)(LET done == \(result) IN \(ending) => (\(concluded)))"
   }
 
   /// A broken value inside a thrown error would reach the caller.

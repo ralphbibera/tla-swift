@@ -1153,7 +1153,10 @@ func makeSilModel(
       }
     }
   }
-  var own = callableFunctions(module)
+  let proofOnly = Set(tags.loopInvariants.map(\.name) + tags.assumptions.map(\.name))
+  var own = callableFunctions(module).filter { function in
+    function.name.contains(".") || !proofOnly.contains(shortName(function))
+  }
   var leftOut = driver?.leftOut ?? []
   if let driver, let stateName {
     // The driver calls the functions of a generic state.
@@ -2334,6 +2337,9 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: what \(deinits.joined(separator: ", ")) does, because the checker never runs a deinit"
     )
+  }
+  if !proofOnly.isEmpty {
+    notes.append("only tla tlapm uses \(proofOnly.sorted().joined(separator: ", "))")
   }
   if areCrashesSkipped {
     notes.append("calls that crash are skipped, as the rule file asks with @skipsCrashes")
