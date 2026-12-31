@@ -12,9 +12,58 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 - `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails. On a state type it can also take the states before and after a call, and then drops the calls where it returns false. The checker refuses a constraint that is false in every starting state.
 - `@skipsCrashes` excludes calls that crash. A pass under this option cannot establish crash safety.
 
-## String case conversion
+## Text
 
-`String.lowercased()` and `String.uppercased()` support printable ASCII, tabs and ordinary line breaks. The checker refuses other characters and CRLF pairs.
+The checker models text made of printable ASCII, tabs and ordinary line breaks. It stops at other characters, and at CRLF pairs when a call counts, compares or cuts characters.
+
+- `lowercased()`, `uppercased()`, `split(separator:)`, `joined(separator:)`, `prefix`, `suffix`, `String.Index` and `Character` properties such as `isLetter` work on that text.
+- `components(separatedBy:)`, `replacingOccurrences(of:with:)`, `range(of:)`, `trimmingCharacters(in:)` and `contains` from Foundation work too. Search options and ranges are refused.
+- `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
+- `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
+- The indices of a `Substring` are refused. Make a `String` from it first.
+- `String(format:)`, `capitalized`, and printing a `Double` or an array are refused.
+
+## Numbers in text
+
+`Int(_:)`, `Int(_:radix:)` and the other integer types read text as Swift does. `UInt` values above `Int.max` are refused. `Double(_:)` reads decimal numbers that are a whole number of 1/1024, such as `"1.25"`. It refuses `"0.1"`, exponents, hexadecimal numbers, `"inf"` and `"nan"`.
+
+## Sets and dictionaries
+
+Swift picks the order of a set or dictionary anew in every run, so a loop over one is refused. Sort it first. These calls work without an order:
+
+- `filter`, `mapValues`, `compactMapValues`, `merge`, `Dictionary(grouping:by:)`, `contains(where:)` and `allSatisfy`.
+- `reduce` over at most 6 elements, when every order gives the same result.
+- `sorted(by:)`, `min(by:)`, `max(by:)` and `first(where:)`, when only one answer is possible.
+
+The check stops when the answer depends on the order. Here two entries tie.
+
+Save this as `Poll.swift`.
+
+```swift
+struct Poll {
+  var votes = ["a": 0, "b": 0]
+  var winner: String?
+  mutating func vote(_ name: String) { votes[name, default: 0] += 1 }
+  mutating func close() { winner = votes.max { $0.value < $1.value }?.key }
+}
+/// @always
+func isKnown(_ poll: Poll) -> Bool { poll.winner == nil || poll.votes[poll.winner!] != nil }
+```
+
+```shell
+tla Poll.swift
+```
+
+```text
+Error: The first argument of Assert evaluated to FALSE; the second argument was:
+"tla-swift can't model which of several elements of a set or dictionary comes first"
+```
+
+This command exits with status 14.
+
+## Closures
+
+A closure that sorts, compares, merges or groups elements, or that runs over a set or dictionary, can't throw or change anything outside it. The check stops if it does. `sort(by:)` also stops when the closure is not a strict order, such as `$0 >= $1` with equal elements.
 
 ## Unsupported calls
 
