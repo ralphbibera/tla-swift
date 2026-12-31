@@ -149,6 +149,21 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(silValues("%12, \"%3\", %4 : $T"), [12, 4])
   }
 
+  func testReadsTheNameOfALibraryFunctionWhereItIsUsed() throws {
+    let module = try parseSil(
+      """
+      sil_stage canonical
+      // step()
+      sil @step : $@convention(thin) () -> () {
+      bb0:
+        // function_ref StringProtocol.capitalized.getter
+        %0 = function_ref @other : $@convention(thin) () -> ()
+        %1 = function_ref @unnamed : $@convention(thin) () -> ()
+      }
+      """)
+    XCTAssertEqual(module.externalNames, ["@other": "StringProtocol.capitalized.getter"])
+  }
+
   func testCasesOnOneLineAreSeparate() throws {
     let module = try parseSil("sil_stage canonical\nenum Phase {\n  case a, b(Int), c\n}\n")
     XCTAssertEqual(module.nominals["Phase"]?.cases.map(\.name), ["a", "b", "c"])

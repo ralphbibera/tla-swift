@@ -316,6 +316,7 @@ func parseSil(_ source: String) throws -> SilModule {
   var scope: [String] = []
   var extensionAccess = ""
   var comment = ""
+  var reference: String?
   var function: SilFunction?
   var global: SilGlobal?
   var isInHeader = true
@@ -328,7 +329,16 @@ func parseSil(_ source: String) throws -> SilModule {
         module.order.append(current.symbol)
         function = nil
       } else {
-        if raw.hasPrefix("  // function_ref ") { comment = String(raw.dropFirst(18)) }
+        // On Linux some functions have a readable name only where they are used.
+        if reference != nil, let start = raw.range(of: " = function_ref @") {
+          let symbol = "@" + raw[start.upperBound...].prefix { $0 != " " }
+          module.externalNames[symbol] = module.externalNames[symbol] ?? reference
+        }
+        reference = nil
+        if raw.hasPrefix("  // function_ref ") {
+          comment = String(raw.dropFirst(18))
+          reference = comment
+        }
         current.lines.append(raw)
       }
       continue
