@@ -232,13 +232,16 @@ extension SilModule {
   func parallelFunctions(_ functions: [SilFunction], actions: [SilFunction], stateType: String?)
     -> [String]
   {
-    Set(freeFunctions(functions) + sharingFunctions(actions, stateType: stateType)).sorted()
+    let names = freeFunctions(functions) + sharingFunctions(actions, stateType: stateType)
+    // The copy of a generic function for some types has the name of the function.
+    return Set(names.map { $0.replacingOccurrences(of: "specialized ", with: "") }).sorted()
   }
 
   /// The async functions that use variables from any thread, by themselves or through a call.
   private func freeFunctions(_ functions: [SilFunction]) -> [String] {
     functions.filter { root in
-      guard root.isAsync, root.isolation == .none, !root.isLibrary else { return false }
+      guard root.isAsync, root.isolation == .none, !root.isLibrary || isSilCopy(root.symbol)
+      else { return false }
       var seen: Set<String> = []
       var pending = [root]
       while let function = pending.popLast() {
@@ -265,7 +268,7 @@ extension SilModule {
   /// another actor can use too.
   private func sharingFunctions(_ actions: [SilFunction], stateType: String?) -> [String] {
     let reachable = findReachable(actions.map(\.symbol), in: self).filter {
-      !isSilCopy($0.symbol) && !$0.isLibrary
+      !$0.isLibrary || isSilCopy($0.symbol)
     }
     let entries = Set(actions.map(\.symbol))
     let made = Set(reachable.flatMap(\.blocks).flatMap(\.instructions).compactMap(madeClass))
@@ -339,7 +342,8 @@ extension SilModule {
           guard let id = instruction.results.first,
             let field = instruction.text.components(separatedBy: "#").last?
               .prefix(while: { $0 != " " && $0 != "," }),
-            field.split(separator: ".").dropLast().joined(separator: ".") != fresh
+            case let owner = field.split(separator: ".").dropLast().joined(separator: "."),
+            owner != fresh, nominals[owner]?.isForeign == false
           else { continue }
           fields[id] = String(field)
           all.insert(String(field))
@@ -356,7 +360,7 @@ extension SilModule {
         }
       }
       pending += references(function).compactMap { self.functions[$0] }.filter {
-        !$0.isLibrary && ($0.isolation == .none && !$0.isAsync || runsOnAnyActor($0))
+        $0.isolation == .none && !$0.isAsync || runsOnAnyActor($0)
       }
     }
     return (all, changed)
