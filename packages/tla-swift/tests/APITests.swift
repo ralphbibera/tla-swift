@@ -75,6 +75,23 @@ final class APITests: XCTestCase {
     XCTAssertNotNil(engineResult.coverage)
   }
 
+  func testConcurrentParenthesizedModules() {
+    DispatchQueue.concurrentPerform(iterations: 32) { index in
+      let source = """
+        ---- MODULE M\(index) ----
+        A == ((TRUE))
+        ====
+        """
+      do {
+        let module = try TLA.parseModule(source)
+        XCTAssertEqual(module.name, "M\(index)")
+        XCTAssertEqual(module.definitions, ["A"])
+      } catch {
+        XCTFail(String(describing: error))
+      }
+    }
+  }
+
   func testParseModuleAndConfig() throws {
     let module = try TLA.parseModule(counterSource)
     XCTAssertEqual(module.name, "CounterApi")

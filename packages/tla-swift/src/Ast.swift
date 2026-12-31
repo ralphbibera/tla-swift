@@ -253,6 +253,7 @@ enum ExpressionKind {
 }
 
 final class Expression {
+  var parenthesizedRange: SourceRange?
   var kind: ExpressionKind
   var location: SourceLocation
 

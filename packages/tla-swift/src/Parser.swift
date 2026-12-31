@@ -329,10 +329,8 @@ private final class ParserTable: PositionTable {
   }
 }
 
-nonisolated(unsafe) let parenthesizedRanges = WeakMap<Expression, SourceRange>()
-
 func getDefEntryBinder(_ expression: Expression) -> Expression? {
-  if parenthesizedRanges.has(expression) { return nil }
+  if expression.parenthesizedRange != nil { return nil }
   let name: String?
   let range: SourceRange?
   switch expression.kind {
@@ -373,7 +371,7 @@ func getAtSteps(_ steps: [ProofStep]) -> OrderedMap<ObjectIdentifier, AtStep> {
     // SANY keeps the right side of the step before a SUFFICES step for an @ after it.
     if body.isSuffices { continue }
     var infix: (operatorName: String, operands: [Expression])?
-    if !parenthesizedRanges.has(statement) {
+    if statement.parenthesizedRange == nil {
       if statement.kind == .apply && statement.args.count == 2 && statement.argumentsRange == nil {
         infix = (statement.operatorName!, statement.args)
       } else if (statement.kind == .and || statement.kind == .or) && statement.isBulleted != true {
@@ -381,7 +379,7 @@ func getAtSteps(_ steps: [ProofStep]) -> OrderedMap<ObjectIdentifier, AtStep> {
       }
     }
     if isPreviousInfix, let infix, infix.operands.count == 2, infix.operands[0].kind == .exceptAt,
-      !parenthesizedRanges.has(infix.operands[0])
+      infix.operands[0].parenthesizedRange == nil
     {
       atSteps.set(
         ObjectIdentifier(step),
@@ -1515,7 +1513,7 @@ final class Parser {
     case "(":
       let expression = try withBracketLayout { try parseExpression() }
       try expect(")")
-      parenthesizedRanges.set(expression, getRange(start).sourceRange)
+      expression.parenthesizedRange = getRange(start).sourceRange
       return expression
     case "[": return try parseBracket(token)
     case "{": return try parseBrace(token)
@@ -1833,7 +1831,7 @@ final class Parser {
         let expression: Expression
         if token.text == "\\X" {
           expression = self.getInfixApplication(
-            token, left, right, !parenthesizedRanges.has(left), end)
+            token, left, right, left.parenthesizedRange == nil, end)
         } else {
           expression = Expression(kind: .apply, location: self.getLocation(token))
           expression.operatorName = token.text
@@ -1929,7 +1927,7 @@ final class Parser {
             operands, end in
             self.getInfixApplication(
               opToken, operands[0], operands[1],
-              isChainExpression(operands[0]) && !parenthesizedRanges.has(operands[0]), end)
+              isChainExpression(operands[0]) && operands[0].parenthesizedRange == nil, end)
           })
       }
       if token.kind != .operatorToken || !definablePostfixOperators.contains(token.text) {
@@ -2442,7 +2440,7 @@ final class Parser {
       case .expression(let expression):
         isName =
           (expression.kind == .identifier || expression.kind == .subexpression
-            || expression.kind == .operatorReference) && !parenthesizedRanges.has(expression)
+            || expression.kind == .operatorReference) && expression.parenthesizedRange == nil
       case .moduleFact:
         isName = false
       }

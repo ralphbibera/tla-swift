@@ -132,7 +132,7 @@ private func getExpressionImage(_ expression: Expression) -> String {
 
 // SANY gives a parenthesized expression the syntax node inside the parentheses, so only an operand keeps them.
 private func getOperandImage(_ expression: Expression) -> String {
-  parenthesizedRanges.has(expression)
+  expression.parenthesizedRange != nil
     ? "(\(getExpressionImage(expression)))"
     : getExpressionImage(expression)
 }

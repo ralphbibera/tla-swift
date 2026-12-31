@@ -184,7 +184,7 @@ func isMixed(_ levels: [Int]) -> Bool {
 }
 
 func getWrittenRange(_ expression: Expression) -> SourceRange? {
-  parenthesizedRanges.get(expression) ?? expression.location.range
+  expression.parenthesizedRange ?? expression.location.range
 }
 
 func isOperatorApplication(_ expression: Expression) -> Bool {

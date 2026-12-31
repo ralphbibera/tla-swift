@@ -912,8 +912,8 @@ private func resolveSubexpressions(
     selectors, lookup, getStandardDefinition, records, mapped, isOperator)
   let generated = generatedArgumentCounts.get(mapped)
   if let generated { setGeneratedArguments(generated) }
-  let parenthesized = parenthesizedRanges.get(expression)
-  if let parenthesized, selected !== mapped { parenthesizedRanges.set(selected, parenthesized) }
+  let parenthesized = expression.parenthesizedRange
+  if let parenthesized, selected !== mapped { selected.parenthesizedRange = parenthesized }
   if selected !== mapped { selections.set(selected, mapped) }
   return selected
 }

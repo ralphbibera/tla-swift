@@ -578,7 +578,7 @@ func getNamedExpressions(_ kind: String, _ names: [String], _ environment: Envir
 
 // SANY locates a parenthesized body at the expression inside the parentheses.
 func getOperatorBodyRange(_ definition: Definition) -> SourceRange? {
-  parenthesizedRanges.has(definition.body)
+  definition.body.parenthesizedRange != nil
     ? definition.body.location.range ?? definition.bodyRange : definition.bodyRange
 }
 

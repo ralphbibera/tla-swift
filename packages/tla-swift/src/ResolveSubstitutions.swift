@@ -25,7 +25,7 @@ func checkSubstitutions(
       try resolveExpressionArgument(expression, scope, unit)
       return
     }
-    let parenthesized = parenthesizedRanges.get(expression)
+    let parenthesized = expression.parenthesizedRange
     let reference = parenthesized != nil ? nil : selections.get(expression)
     if parenthesized == nil && isSelectorArgumentReported(reference ?? expression, unit) {
       reportArity(declaration, builtinLocation)

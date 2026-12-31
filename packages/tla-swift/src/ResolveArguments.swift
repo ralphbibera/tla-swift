@@ -8,7 +8,7 @@ func matchArgument(
     try resolveExpressionArgument(innerArgument, scope, unit)
     return true
   }
-  let parenthesized = parenthesizedRanges.get(innerArgument)
+  let parenthesized = innerArgument.parenthesizedRange
   if let parenthesized = parenthesized {
     reportAt(
       unit,
