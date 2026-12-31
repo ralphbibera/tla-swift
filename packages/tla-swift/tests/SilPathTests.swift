@@ -204,4 +204,27 @@ final class SilPathTests: XCTestCase {
       """
     XCTAssertEqual(try check(source).result.violation?.trace.count, 1)
   }
+
+  func testMethodThatOnlyReachesTheSharedEmptyDictionaryIsAnAction() throws {
+    let source = """
+      final class Tags {
+        var all: [String: Int] = ["a": 1]
+        private(set) var count = 0
+        func update() { count = all.mapValues { $0 + 1 }.count }
+      }
+      struct Label {
+        private let tags = Tags()
+        init() {}
+        func update() { tags.update() }
+        func count() -> Int { tags.count }
+      }
+      /// @always
+      func ok(_ label: Label) -> Bool { label.count() < LIMIT }
+      """
+    let correct = try check(source.replacingOccurrences(of: "LIMIT", with: "2"))
+    XCTAssertEqual(correct.result.status, .success)
+    XCTAssertFalse(correct.notes.contains("NOT COVERED"), correct.notes)
+    let broken = try check(source.replacingOccurrences(of: "LIMIT", with: "1"))
+    XCTAssertEqual(broken.result.violation?.trace.count, 2)
+  }
 }

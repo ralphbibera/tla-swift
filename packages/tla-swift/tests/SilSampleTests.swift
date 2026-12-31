@@ -142,4 +142,29 @@ final class SilSampleTests: XCTestCase {
     XCTAssertEqual(broken.result.violation?.trace.count, 2)
     XCTAssertNil(broken.narrowed)
   }
+
+  func testTheLastRungTakesAFewSamplesOfEachArgument() throws {
+    let model = try compile(
+      """
+      var out = 0
+      func set(_ all: [Int], _ n: Int) { out = n }
+      /// @always
+      func ok() -> Bool { true }
+      """)
+    let last = model.narrowed.first?.narrowed.first
+    XCTAssertEqual(
+      last?.notes.filter { $0.hasPrefix("NOT COVERED") },
+      [
+        "NOT COVERED by this result: other values of set(_:_:), tried with only 5 samples of Array<Int>"
+      ])
+    XCTAssertEqual(last?.module.contains("p2 \\in -3..3"), true)
+    XCTAssertEqual(last?.narrowed.count, 0)
+  }
+
+  private func compile(_ text: String) throws -> SilModel {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    return try compileSil([file.path], calls: 2)
+  }
 }

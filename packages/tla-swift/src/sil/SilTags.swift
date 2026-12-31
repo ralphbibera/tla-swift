@@ -249,13 +249,15 @@ func checkSilSearch(
     try report?(progress)
   }
   var result = try checkReachesStates(options, check)
-  if let narrowed, result.failure?.message.contains(silSampleMessage) == true {
+  var next = narrowed
+  while let narrowed = next, result.failure?.message.contains(silSampleMessage) == true {
     try isNarrowing(narrowed)
     let loadModule = options.loadModule
     options.source = .text(narrowed.module)
     options.config = .text(narrowed.config)
     options.loadModule = { $0 == "Program" ? narrowed.module : try loadModule?($0) }
     result = try checkReachesStates(options, check)
+    next = narrowed.narrowed.first
   }
   if result.failure?.message.contains(silSearchLimit) == true,
     case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")

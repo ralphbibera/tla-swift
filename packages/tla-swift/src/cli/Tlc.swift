@@ -613,9 +613,9 @@ private func checkSwift(
     return try checkSilSearch(
       options, narrowed: model.narrowed.first, check: { try parallelCheckWithClock($0, clock) },
       isNarrowing: { narrowed in
-        current = narrowed
         writeStdout("search: \(silSampleMessage), so it starts again with fewer\n")
-        for note in narrowed.notes where !model.notes.contains(note) { writeStdout("\(note)\n") }
+        for note in narrowed.notes where !current.notes.contains(note) { writeStdout("\(note)\n") }
+        current = narrowed
         if let directory { try write(narrowed, to: directory) }
       }
     ) { config in

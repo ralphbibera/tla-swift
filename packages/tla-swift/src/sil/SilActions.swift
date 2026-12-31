@@ -177,7 +177,7 @@ private func addHeldObjects(
 ) {
   let functions = module.order.compactMap { module.functions[$0] }
   let readable = Set(
-    functions.filter { !$0.isPrivate && $0.name.hasSuffix(".getter") }.map(\.name))
+    functions.filter { !$0.isPrivate && $0.name.hasSuffix(".getter") && isOffered($0) }.map(\.name))
   var seen: Set<String> = [stateType]
   var pending = [(type: stateType, path: "", value: isObject ? "H[state]" : "state")]
   while !pending.isEmpty {

@@ -37,9 +37,20 @@ let silValueModule = #"""
 private let silTypeLimit = 500
 private let silCallLimit = 2500
 let silFairLimit = 100
-/// A search that makes more calls than this starts again with fewer values.
-let silSampleLimit = 10000
-let silSampleMessage = "the search needs more than \(silSampleLimit) calls with these values"
+/// As in tla-ts, a search that makes too many calls starts again on the next rung.
+enum SilRung: Int {
+  /// Every value that the docs list.
+  case all
+  /// Arrays of up to two elements, and few numbers inside other values.
+  case short
+  /// A few samples of each argument that is made of parts.
+  case few
+
+  var next: SilRung? { SilRung(rawValue: rawValue + 1) }
+}
+
+let silRungCallLimit = 10000
+let silSampleMessage = "the search needs too many calls with these values"
 /// How many calls to make when only one argument at a time takes all its values.
 private let silTurnLimit = 1000
 

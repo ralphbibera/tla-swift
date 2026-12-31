@@ -295,16 +295,16 @@ private final class SilValues {
   private let lowered: Set<String>
   /// How many strings there are to try.
   private let strings: Int
-  private let isNarrow: Bool
+  private let rung: SilRung
   private(set) var canNarrow = false
   /// How many types the values are being chosen inside of.
   private var depth = 0
 
   init(
     _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
-    imported: Set<String>, strings: Int, isNarrow: Bool
+    imported: Set<String>, strings: Int, rung: SilRung
   ) {
-    self.isNarrow = isNarrow
+    self.rung = rung
     self.strings = strings
     self.module = module
     self.translator = translator
@@ -329,11 +329,29 @@ private final class SilValues {
   }
 
   func parameter(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
-    do { return try domain(type, isBeforeCalls: isBeforeCalls) } catch let error as SilError {
+    do { return reduce(try domain(type, isBeforeCalls: isBeforeCalls), type) } catch let error
+      as SilError
+    {
       let reason = error.description == unknown(type).description ? "" : ": \(error.description)"
       throw SilError(
         description: "takes a \(type), and tla-swift doesn't know which values to try\(reason)")
     }
+  }
+
+  /// On the last rung, an argument made of parts takes only a few samples.
+  private func reduce(_ made: SilDomain, _ type: String) -> SilDomain {
+    let nominal = module.nominals[canonicalType(type)]
+    let isPlainEnum =
+      nominal?.kind == .enumeration && nominal?.cases.allSatisfy { $0.payload == nil } == true
+    guard rung == .few, made.fewSize < made.size, !isLeaf(canonicalType(type)), !isPlainEnum
+    else { return made }
+    return SilDomain(
+      all: made.few, few: made.few, size: made.fewSize, fewSize: made.fewSize,
+      fewText: made.fewText, limits: ["only \(made.fewText)"], needs: made.needs)
+  }
+
+  private func isLeaf(_ type: String) -> Bool {
+    SilTranslator.isScalar(type) || wholeNumberTypes.contains(type) || type == "String"
   }
 
   /// `nil` or an empty collection, for an init whose other values can't be made.
@@ -434,10 +452,9 @@ private final class SilValues {
     defer { depth -= 1 }
     let type = canonicalType(type)
     let made = try list(type, isBeforeCalls: isBeforeCalls)
-    let isLeaf = SilTranslator.isScalar(type) || wholeNumberTypes.contains(type) || type == "String"
-    guard depth > 1, isLeaf, made.fewSize < made.size else { return made }
+    guard depth > 1, isLeaf(type), made.fewSize < made.size else { return made }
     canNarrow = true
-    guard isNarrow else { return made }
+    guard rung != .all else { return made }
     var few = basic(made.few, size: made.fewSize, fewSize: made.fewSize, made.fewText)
     few.limits = ["\(type) inside another value only from \(made.fewText)"]
     return few
@@ -546,10 +563,10 @@ private final class SilValues {
       let isArray = kind.contains("Array")
       var made = silCollectionSamples(
         type, isArray ? "Array" : kind.hasPrefix("Set") ? "Set" : "Dictionary", parts,
-        length: isNarrow ? 2 : 3)
+        length: rung == .all ? 3 : 2)
       if isArray {
         canNarrow = true
-        if isNarrow { made.limits.append("\(type) of up to 2 elements") }
+        if rung != .all { made.limits.append("\(type) of up to 2 elements") }
       }
       if kind == "Set 1", module.nominals[arguments[0]]?.kind == .enumeration, parts[0].size <= 12 {
         made = SilDomain(
@@ -949,7 +966,7 @@ private func checkAbstract(
 
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int,
-  isDeadlockChecked: Bool = false, isNarrow: Bool = false,
+  isDeadlockChecked: Bool = false, rung: SilRung = .all,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
@@ -1370,7 +1387,7 @@ func makeSilModel(
   var translator = SilTranslator(module)
   var values = SilValues(
     module, translator, returned: [], opened: opened, imported: imported,
-    strings: stringCount, isNarrow: isNarrow)
+    strings: stringCount, rung: rung)
   var domains: [[SilDomain]] = []
   while true {
     translator = SilTranslator(module)
@@ -1381,7 +1398,7 @@ func makeSilModel(
         .subtracting(unmade) : []
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported,
-      strings: stringCount, isNarrow: isNarrow)
+      strings: stringCount, rung: rung)
     domains = []
     var kept: [SilAction] = []
     for action in actions {
@@ -1594,7 +1611,10 @@ func makeSilModel(
       ? nil
       : globalSymbols(findReachable(called.map(\.symbol), in: module)).union(values.constants),
     in: module, translator)
-  let hasGlobals = !isStateless && (stateType == nil || !globals.isEmpty)
+  let hasGlobals =
+    !isStateless
+    && (stateType == nil || !globals.isEmpty
+      || called.contains { translator.usesGlobals($0.symbol) })
   let hasHeap =
     !isStateless && (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
   let globalTypes = globals.map { start in
@@ -2230,10 +2250,10 @@ func makeSilModel(
     config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
   }
 
-  let canNarrow = values.canNarrow && !isNarrow
+  let canNarrow = values.canNarrow && rung.next != nil && !isStateless
   if canNarrow {
     body.append(
-      "SilWithinSamples == Assert(TLCGet(\"generated\") <= \(silSampleLimit), \"\(silSampleMessage)\")"
+      "SilWithinSamples == Assert(TLCGet(\"generated\") <= \(silRungCallLimit), \"\(silSampleMessage)\")"
     )
     config += "CONSTRAINT SilWithinSamples\n"
   }
@@ -2396,7 +2416,9 @@ func makeSilModel(
       "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly"
     )
   }
-  if stateType != nil, hasGlobals, usesVariables(findReachable(called.map(\.symbol), in: module)) {
+  if stateType != nil, !fields.isEmpty,
+    usesVariables(findReachable(called.map(\.symbol), in: module))
+  {
     notes.append(
       "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
   }
