@@ -2939,7 +2939,8 @@ func makeSilModel(
     )
   }
   let parallel = module.parallelFunctions(
-    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) })
+    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) },
+    actions: actions.map(\.function), stateType: stateType)
   if !parallel.isEmpty {
     notes.append(
       "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in \(parallel.joined(separator: ", "))"

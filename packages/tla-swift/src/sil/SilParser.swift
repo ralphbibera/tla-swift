@@ -141,6 +141,8 @@ struct SilModule {
   var functions: [String: SilFunction] = [:]
   var order: [String] = []
   var nominals = SilNominals()
+  /// The classes and protocols that each type names after its colon, also in extensions.
+  var parents: [String: Set<String>] = [:]
   var declarations: [SilDeclaration] = []
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
@@ -573,6 +575,7 @@ func parseSil(_ text: String) throws -> SilModule {
       continue
     }
     if line.hasSuffix("{") {
+      module.recordParents(line, in: scope)
       var name = ""
       for (word, kind) in [
         ("struct ", SilNominal.Kind.structure), ("class ", .object), ("actor ", .object),

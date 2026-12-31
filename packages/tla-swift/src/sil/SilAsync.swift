@@ -228,9 +228,16 @@ extension SilModule {
     }.map(\.name).sorted()
   }
 
+  /// The functions that share variables with code that can run at the same time.
+  func parallelFunctions(_ functions: [SilFunction], actions: [SilFunction], stateType: String?)
+    -> [String]
+  {
+    Set(freeFunctions(functions) + sharingFunctions(actions, stateType: stateType)).sorted()
+  }
+
   /// The async functions that use variables from any thread, by themselves or through a call.
-  func parallelFunctions(_ functions: [SilFunction]) -> [String] {
-    let names = functions.filter { root in
+  private func freeFunctions(_ functions: [SilFunction]) -> [String] {
+    functions.filter { root in
       guard root.isAsync, root.isolation == .none, !root.isLibrary else { return false }
       var seen: Set<String> = []
       var pending = [root]
@@ -252,7 +259,140 @@ extension SilModule {
       }
       return false
     }.map(\.name)
-    return Set(names).sorted()
+  }
+
+  /// The functions on an actor that use a variable of an object, or a global variable, that code on
+  /// another actor can use too.
+  private func sharingFunctions(_ actions: [SilFunction], stateType: String?) -> [String] {
+    let reachable = findReachable(actions.map(\.symbol), in: self).filter {
+      !isSilCopy($0.symbol) && !$0.isLibrary
+    }
+    let entries = Set(actions.map(\.symbol))
+    let made = Set(reachable.flatMap(\.blocks).flatMap(\.instructions).compactMap(madeClass))
+    var changed: Set<String> = []
+    var users: [String: [(domain: String, name: String)]] = [:]
+    for root in reachable {
+      let domain: String
+      if let owner = actorName(root) {
+        domain = owner
+      } else if root.isolation == .none, root.isAsync || entries.contains(root.symbol) {
+        domain = ""
+      } else {
+        continue
+      }
+      let used = variablesUsed(root)
+      changed.formUnion(used.changed)
+      for variable in used.all { users[variable, default: []].append((domain, root.name)) }
+    }
+    var names: [String] = []
+    for (variable, uses) in users where changed.contains(variable) {
+      let domains = Set(uses.map(\.domain))
+      if domains.count == 1 {
+        // One actor alone shares nothing, unless another one of its kind can get the same object.
+        guard let domain = domains.first, nominals[domain]?.isActor == true else { continue }
+        let owner = String(variable.prefix { $0 != "." })
+        let isAlone = stateType == domain && !made.contains(domain)
+        let type = variable.split(separator: ".").dropLast().joined(separator: ".")
+        if type == domain || isAlone && owner != "@global" && !isSendable(type) { continue }
+      }
+      names += uses.filter { !$0.domain.isEmpty }.map(\.name)
+    }
+    return names
+  }
+
+  /// The type of the actor that a function runs on, or the name of its global actor.
+  private func actorName(_ function: SilFunction) -> String? {
+    if case .global(let name) = function.isolation { return name }
+    guard function.isolation == .parameter, let parameter = function.isolatedParameter,
+      let type = function.blocks.first?.parameters[parameter.index].type,
+      !type.contains("any Actor")
+    else { return nil }
+    return classNamed(type)
+  }
+
+  private func classNamed(_ type: String) -> String {
+    String(type.drop { $0 == "$" }.prefix { $0 != "<" })
+  }
+
+  private func madeClass(_ instruction: SilInstruction) -> String? {
+    guard instruction.name == "alloc_ref" else { return nil }
+    return instruction.text.components(separatedBy: "$").last.map(classNamed)
+  }
+
+  /// The variables of objects and the global variables that a function uses before it leaves its
+  /// actor, by itself or through a call.
+  private func variablesUsed(_ root: SilFunction) -> (all: Set<String>, changed: Set<String>) {
+    let globals = Dictionary(
+      self.globals.map { ($0.symbol, $0.isConstant) }, uniquingKeysWith: { first, _ in first })
+    var all: Set<String> = []
+    var changed: Set<String> = []
+    var seen: Set<String> = []
+    var pending = [root]
+    while let function = pending.popLast() {
+      guard seen.insert(function.symbol).inserted else { continue }
+      // Nothing else can use an object before its init has returned.
+      let fresh = function.name.components(separatedBy: ".init(").first ?? ""
+      var fields: [Int: String] = [:]
+      for instruction in function.blocks.flatMap(\.instructions) {
+        switch instruction.name {
+        case "ref_element_addr" where !instruction.text.contains("[immutable]"):
+          guard let id = instruction.results.first,
+            let field = instruction.text.components(separatedBy: "#").last?
+              .prefix(while: { $0 != " " && $0 != "," }),
+            field.split(separator: ".").dropLast().joined(separator: ".") != fresh
+          else { continue }
+          fields[id] = String(field)
+          all.insert(String(field))
+        case "begin_access" where instruction.text.contains("[modify]"):
+          if let field = instruction.operands.first.flatMap({ fields[$0] }) {
+            changed.insert(field)
+          }
+        case "global_addr":
+          let symbol = String(instruction.text.prefix { $0 != " " })
+          guard globals[symbol] == false else { continue }
+          all.insert("@global." + symbol)
+          changed.insert("@global." + symbol)
+        default: break
+        }
+      }
+      pending += references(function).compactMap { self.functions[$0] }.filter {
+        !$0.isLibrary && ($0.isolation == .none && !$0.isAsync || runsOnAnyActor($0))
+      }
+    }
+    return (all, changed)
+  }
+
+  /// Whether a function runs on whatever actor its caller names.
+  private func runsOnAnyActor(_ function: SilFunction) -> Bool {
+    function.isolation == .parameter && actorName(function) == nil
+  }
+
+  private func isSendable(_ type: String) -> Bool {
+    var seen: Set<String> = []
+    var pending = [type]
+    while let next = pending.popLast() {
+      if next == "Sendable" { return true }
+      if seen.insert(next).inserted { pending += parents[next] ?? [] }
+    }
+    return false
+  }
+
+  mutating func recordParents(_ line: String, in scope: [String]) {
+    for word in ["class ", "protocol ", "extension "] {
+      guard let range = line.range(of: word),
+        range.lowerBound == line.startIndex
+          || line[line.index(before: range.lowerBound)] == " ",
+        let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex)
+      else { continue }
+      let name = line[range.upperBound...].prefix { !" <:".contains($0) }
+      let full = (scope.filter { !$0.isEmpty } + [String(name)]).joined(separator: ".")
+      let clause = line[colon.upperBound...].components(separatedBy: " where ")[0]
+      for parent in silSplit(clause.replacingOccurrences(of: " {", with: "")) {
+        let words = parent.split(separator: " ").last ?? ""
+        parents[full, default: []].insert(String(words.prefix { $0 != "<" }))
+      }
+      return
+    }
   }
 }
 
@@ -440,13 +580,38 @@ extension SilFunction {
           else {
             throw SilError(description: "\(name): this use of MainActor.run is not translated yet")
           }
-          // It hops to the main actor and calls the closure there.
+          // It is no part of the main actor itself, so it leaves the actor before the closure and
+          // after it, also when the caller is on the main actor.
+          end("pause", "", on: start)
           end("hop", SilExecutor.main.operand, on: .main)
+          var text = String(instruction.text[outcomes.lowerBound...])
+          for (kind, label) in [
+            ("normal", silBetween(text + ",", ", normal ", ",")),
+            ("error", silBetween(text + ",", ", error ", ",")),
+          ] {
+            guard let label else { continue }
+            resumptions += 2
+            let (first, second) = ("answer\(resumptions - 1)", "answer\(resumptions)")
+            text = text.replacingOccurrences(of: ", \(kind) \(label)", with: ", \(kind) \(first)")
+            let given = 9_000_000 + resumptions
+            let isTaken = blocks.first { $0.label == label }?.parameters.isEmpty == false
+            var before = SilBlock(label: first, parameters: [(given, "")])
+            before.instructions = [
+              SilInstruction(
+                results: [], name: "pause", text: ", resume \(second)", isTupleResult: false)
+            ]
+            var after = SilBlock(label: second, parameters: [])
+            after.instructions = [
+              SilInstruction(
+                results: [], name: "br", text: isTaken ? "\(label)(%\(given))" : label,
+                isTupleResult: false)
+            ]
+            answerBlocks += [before, after]
+          }
           part.instructions.append(
             SilInstruction(
               results: [], name: "main_run",
-              text: ids.dropFirst().reversed().map { "%\($0)" }.joined(separator: ", ")
-                + instruction.text[outcomes.lowerBound...],
+              text: ids.dropFirst().reversed().map { "%\($0)" }.joined(separator: ", ") + text,
               isTupleResult: false))
           continue
         }
@@ -623,8 +788,6 @@ let silTaskModule = #"""
     TLCEval([silOther \in DOMAIN silHeld |->
       IF silOther \in silIds /\ silHeld[silOther].stack # <<>> THEN [silHeld[silOther] EXCEPT !.cancel = "yes", !.avoid = 0] ELSE silHeld[silOther]])
   SilIsActor(silOn) == silOn > 0 \/ silOn = -1
-  SilFrom(silKids, silStream) ==
-    [silKids EXCEPT !.streams[silStream].from = IF @ \in {0, silKids.on} /\ SilIsActor(silKids.on) THEN silKids.on ELSE -9]
   SilStopReading(silKids, silIds) ==
     LET read == {silS \in 1..Len(silKids.streams) : \E silId \in silIds :
           LET stack == silKids.held[silId].stack IN
@@ -657,25 +820,23 @@ let silTaskModule = #"""
     [SilCancelAll(silKids, SilMembers(silKids, silGroup)) EXCEPT !.groups[silGroup] = TRUE]
   SilGroupFrames(silGroup) == <<[pc |-> "SilGroupEnd", live |-> <<silGroup>>, on |-> -2, err |-> [pc |-> "SilGroupFail", live |-> <<silGroup>>]]>>
   SilLeaveGroup(silKind, silGroup, silReply, silKids) ==
-    IF SilHasEnded(silKids, silGroup) THEN [k |-> silKind, r |-> silReply, kids |-> SilCloseGroup(silKids, silGroup)]
-    ELSE [k |-> "await", kids |-> silKids,
-          r |-> <<[pc |-> "SilGroupEnded", live |-> <<silKind, silGroup, silReply>>, on |-> -2, all |-> silGroup]>>]
+    [k |-> "await", kids |-> silKids,
+     r |-> <<[pc |-> "SilGroupEnded", live |-> <<silKind, silGroup, silReply>>, on |-> -2, all |-> silGroup]>>]
   SilResumeGroup(silFrame, silReply, silKids) ==
     IF silFrame.pc = "SilGroupEnd" THEN SilLeaveGroup("ret", silFrame.live[1], silReply, silKids)
     ELSE IF silFrame.pc = "SilGroupFail"
     THEN SilLeaveGroup("throw", silFrame.live[1], silReply, SilCancelGroup(silKids, silFrame.live[1]))
     ELSE [k |-> silFrame.live[1], r |-> silFrame.live[3], kids |-> SilCloseGroup(silKids, silFrame.live[2])]
-  SilOpenStream(silKids) == [silKids EXCEPT !.streams = Append(@, [items |-> <<>>, isOpen |-> TRUE, error |-> <<>>, from |-> 0])]
+  SilOpenStream(silKids) == [silKids EXCEPT !.streams = Append(@, [items |-> <<>>, isOpen |-> TRUE, error |-> <<>>])]
   SilYield(silKids, silStream, silValue) ==
     IF ~silKids.streams[silStream].isOpen THEN silKids
     ELSE IF Len(silKids.streams[silStream].items) >= 10
     THEN Assert(FALSE, "tla-swift can't model more than 10 values that wait in an AsyncStream")
-    ELSE SilFrom([silKids EXCEPT !.streams[silStream].items = Append(@, silValue)], silStream)
+    ELSE [silKids EXCEPT !.streams[silStream].items = Append(@, silValue)]
   SilFinish(silKids, silStream, silError) ==
     IF silKids.streams[silStream].isOpen
-    THEN SilFrom([silKids EXCEPT !.streams[silStream].isOpen = FALSE, !.streams[silStream].error = silError], silStream) ELSE silKids
+    THEN [silKids EXCEPT !.streams[silStream].isOpen = FALSE, !.streams[silStream].error = silError] ELSE silKids
   SilCanRead(silStream) == silStream.items # <<>> \/ ~silStream.isOpen
-  SilReadsAtOnce(silStream, silOn) == SilCanRead(silStream) /\ silStream.from \in {0, silOn}
   SilHasError(silStream) == silStream.items = <<>> /\ silStream.error # <<>>
   SilRead(silStream) == IF silStream.items = <<>> THEN [t |-> "none"] ELSE [t |-> "some", v |-> Head(silStream.items)]
   SilAdvance(silKids, silStream) ==
