@@ -39,7 +39,10 @@ final class SilSoundnessTests: XCTestCase {
 
   func testProofSeesAnInoutWriteOfAPrivateFunction() throws {
     let proof = try withFile(payment) { try makeSilProof([$0], name: "Payment").source }
-    XCTAssertTrue(proof.contains("(state_balance - state_fee) >= 0"), proof)
+    // Older compilers write >= as the negation of <.
+    XCTAssertTrue(
+      proof.contains("(state_balance - state_fee) >= 0")
+        || proof.contains("~((state_balance - state_fee) < 0)"), proof)
   }
 
   func testInoutWriteSurvivesACallThatUsesTheObject() throws {
