@@ -96,6 +96,11 @@ struct ProofOperators {
       bodies[head] = body
       words[head] = Set(found.dropFirst())
     }
+    try checkWords(names)
+    order = try sortOperators(names, loops)
+  }
+
+  private func checkWords(_ names: [String]) throws {
     for name in names {
       for word in (words[name] ?? []).sorted() where word.hasPrefix("Sil") || word == "Assert" {
         guard bodies[word] == nil, word != "SilStringLess",
@@ -109,6 +114,10 @@ struct ProofOperators {
           description: reason ?? "\(word) in \(place) is not translated for proofs yet")
       }
     }
+  }
+
+  private func sortOperators(_ names: [String], _ loops: Set<String>) throws -> [String] {
+    var order: [String] = []
     var pending = names
     var defined: Set<String> = []
     while !pending.isEmpty {
@@ -124,6 +133,7 @@ struct ProofOperators {
         throw SilError(description: "recursive calls are not translated for proofs yet")
       }
     }
+    return order
   }
 
   var text: String { order.compactMap { bodies[$0] }.joined(separator: "\n\n") }
