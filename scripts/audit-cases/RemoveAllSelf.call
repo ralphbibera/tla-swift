@@ -1,0 +1,3 @@
+var list = List()
+list.deleteSelected()
+print(ok(list))
