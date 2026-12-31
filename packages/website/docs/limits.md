@@ -117,7 +117,7 @@ NOT COVERED by this result: run(_:) takes a Array<() -> Int>, and tla-swift does
 tla-swift calls 1 of the 3 functions that can change the state: the lines above say why it calls none of the others
 ```
 
-The run passes, but it says nothing about `order` and `run`. To check one, call it from a function that takes values the checker can make.
+The command exits with status 0, but it says nothing about `order` and `run`. To check one, call it from a function that takes values the checker can make.
 
 ## Types and system versions
 
