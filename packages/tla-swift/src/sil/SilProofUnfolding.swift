@@ -435,7 +435,9 @@ final class SilProofUnfolder {
     case .truth(let text, _):
       return text.utf8.count > 160 ? try split(outcome).map { (.bool($0), $1) } : [outcome]
     case .atom(let text, let isInteger):
-      guard text.utf8.count > 60 else { return [outcome] }
+      // A remainder uses its operand several times, and Z3 divides better once.
+      let isDivided = text.contains(" \\div ") || text.contains(" % ")
+      guard isDivided || text.utf8.count > 60 else { return [outcome] }
       let name = fresh("x")
       path.steps.append(.name(name, isInteger: isInteger, text: text))
       return [(.atom(name, isInteger: isInteger), path)]
@@ -675,7 +677,10 @@ final class SilProofUnfolder {
     }
     switch name {
     case "+", "-", "*": return .atom("(\(left) \(name) \(right))", isInteger: isInteger)
-    case "%", "\\div", "^": return .atom("(\(left) \(name) \(right))", isInteger: false)
+    case "%", "\\div":
+      let isPositive = number(items[1]).map { $0 > 0 } ?? false
+      return .atom("(\(left) \(name) \(right))", isInteger: isInteger && isPositive)
+    case "^": return .atom("(\(left) \(name) \(right))", isInteger: false)
     case "<", "<=", ">", ">=":
       guard let a = number(items[0]), let b = number(items[1]) else {
         return .truth("\(left) \(name) \(right)", isNegated: false)

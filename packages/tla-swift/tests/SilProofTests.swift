@@ -483,6 +483,24 @@ final class SilProofTests: XCTestCase {
     try await assertNotProved(turn + "side.next.next == side }")
   }
 
+  func testNestedDivision() async throws {
+    try requireSolver()
+    let mod = "func mod(_ n: Int) -> Int { ((n % 7) + 7) % 7 }\n/// @always\n"
+    for rule in [
+      "func inRange(_ n: Int) -> Bool { mod(n) >= 0 && mod(n) < 7 }",
+      "func small(_ n: Int) -> Bool { n % 7 % 5 >= -9 && n % 7 % 5 <= 99 }",
+      "func whole(_ n: Int) -> Bool { n / 3 * 3 + n % 3 == n }",
+    ] {
+      try await assertProved(mod + rule)
+    }
+    for rule in [
+      "func inRange(_ n: Int) -> Bool { mod(n) >= 0 && mod(n) < 6 }",
+      "func small(_ n: Int) -> Bool { n % 7 % 5 >= 0 }",
+    ] {
+      try await assertNotProved(mod + rule)
+    }
+  }
+
   func testPlainRulesThatSayNothingOrReadVariables() throws {
     for (rule, reason) in [
       ("func never(_ x: Int) -> Bool { fatalError(\"no\") }", "never returns"),
