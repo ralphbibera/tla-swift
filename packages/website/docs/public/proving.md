@@ -1,12 +1,12 @@
 # Proving
 
-A Swift invariant proof covers calls that finish. It does not prove that calls never crash. A successful proof can coexist with an overflow or an invalid index.
+`tla tlapm` proves that an `@always` rule in Swift holds for every value, not only for the values that the model checker tries. It also checks the proofs in a TLA+ module.
 
-## Prove a Swift invariant
+A Swift proof covers calls that finish, whether they return or throw. It does not prove that calls never crash. A successful proof can coexist with an overflow or an invalid index.
 
-The Swift proof command needs global state and parameterless `@always` rules. It checks the initial state and whether completed actions preserve the invariant. This example uses an integer balance.
+## Prove a rule about global state
 
-Save the code as `Deposit.swift`.
+The proof shows that the rule holds for the initial values, and that every function that can change the state keeps it. Save the code as `Deposit.swift`.
 
 ```swift
 var balance = 0
@@ -22,7 +22,7 @@ Save the rule as `Rules.swift`.
 func solvent() -> Bool { balance >= 0 }
 ```
 
-Run the proof with the provers installed. These are the warning and result from a successful run.
+Run the proof with the provers installed.
 
 ```shell
 tla tlapm Deposit.swift Rules.swift
@@ -30,12 +30,190 @@ tla tlapm Deposit.swift Rules.swift
 
 ```text
 Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+NOT COVERED by this result: code outside that sets balance directly
 [INFO]: All 4 obligations proved.
 ```
 
 The guard prevents negative deposits. Adding a large positive amount can still overflow. The proof covers the balance after a completed deposit.
 
-The proof command accepts fewer programs than the model checker. It refuses [temporal rules](/temporal-properties). Save this as `Fair.swift`.
+The `NOT COVERED` line says that `balance` is a variable that other code can set to anything. Declare it `private(set) var` and the line goes away.
+
+## Prove a rule about a struct
+
+A rule that takes a struct holds for every value that its inits make and its members change. This account checks the balance too late. Save it as `Account.swift`.
+
+```swift
+struct Refusal: Error {}
+
+struct Account {
+  private(set) var balance: Int
+
+  init(opening amount: Int) { balance = amount < 0 ? 0 : amount }
+
+  mutating func deposit(_ amount: Int) {
+    if amount > 0 { balance += amount }
+  }
+
+  mutating func withdraw(_ amount: Int) throws {
+    balance -= amount
+    if balance < 0 { throw Refusal() }
+  }
+}
+
+/// @always
+func solvent(_ account: Account) -> Bool { account.balance >= 0 }
+```
+
+```shell
+tla tlapm Account.swift
+```
+
+A call that throws keeps what it wrote, so the proof fails. These are the main lines of the output:
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[ERROR]: Could not prove or check:
+           ASSUME Z3
+           PROVE  \A arg0 \in Int, arg1_balance \in Int :
+                     (~(arg1_balance - arg0 < -4294967296 * 2147483648
+                        \/ arg1_balance - arg0 >= 4294967296 * 2147483648)
+                      /\ arg1_balance - arg0 < 0 /\
+                      arg1_balance >= 0 =>
+                      arg1_balance - arg0 >= 0)
+                     /\ (~(arg1_balance - arg0 < -4294967296 * 2147483648
+                           \/ arg1_balance - arg0 >= 4294967296 * 2147483648)
+                         /\ ~arg1_balance - arg0 < 0 /\
+                         arg1_balance >= 0 =>
+                         arg1_balance - arg0 >= 0)
+[ERROR]: 1/6 obligations failed.
+```
+
+Each half of the formula is one path through `withdraw`, and the first is the path that throws. `arg0` is the amount and `arg1_balance` the balance before the call. The large numbers are the limits of `Int`. Test the amount first:
+
+```swift
+    guard amount > 0, amount <= balance else { throw Refusal() }
+    balance -= amount
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 6 obligations proved.
+```
+
+Swift gives a struct without an init of its own one that takes every stored property. Any balance can be passed to it, so write an init that keeps the rule. A property that other code can set must keep the rule for any value, and a note names it. An observer such as `didSet` is no protection: when a function that has the property as `inout` throws, Swift keeps the value and skips the observer.
+
+## Prove a rule about a class
+
+The class must be `final` and hold only values. Save this as `Counter.swift`.
+
+```swift
+final class Counter {
+  private(set) var count = 0
+  func add(_ amount: Int) { if amount > 0 { count += amount } }
+}
+
+/// @always
+func counts(_ counter: Counter) -> Bool { counter.count >= 0 }
+```
+
+```shell
+tla tlapm Counter.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 4 obligations proved.
+```
+
+A method that takes a second object of the class is refused, because the two could be the same object. So is a class with a `deinit` of its own. The proof assumes that calls on one object do not overlap in different threads.
+
+## Prove a rule about a function
+
+A rule with parameters that are not the state holds for every argument. Save this as `Clamp.swift`.
+
+```swift
+func clamp(_ x: Int, _ low: Int, _ high: Int) -> Int {
+  x < low ? low : x > high ? high : x
+}
+
+/// @always
+func inside(_ x: Int, _ low: Int, _ high: Int) -> Bool {
+  low > high || (clamp(x, low, high) >= low && clamp(x, low, high) <= high)
+}
+```
+
+```shell
+tla tlapm Clamp.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 2 obligations proved.
+```
+
+Arguments for which the rule crashes are not covered.
+
+## Prove a rule about each step
+
+A rule that takes a struct twice compares the value before and after each call of a member that can change it. A call that changes nothing always passes. Save this as `Meter.swift`.
+
+```swift
+struct Meter {
+  private(set) var reading: Int
+  init() { reading = 0 }
+  mutating func measure(_ amount: Int) { if amount > 0 { reading += amount } }
+}
+
+/// @always
+func onlyGrows(_ before: Meter, _ after: Meter) -> Bool { before.reading <= after.reading }
+```
+
+```shell
+tla tlapm Meter.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+Note: onlyGrows(_:_:) compares Meter before and after each call that changes it, and not any two values
+[INFO]: All 4 obligations proved.
+```
+
+Replacing the whole value from outside, as in `meter = Meter()`, is not a call of a member and is not checked.
+
+## What a Swift proof refuses
+
+State, parameters and stored properties can be `Int`, `Bool`, enums without payloads, and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
+
+- loops, recursion, arrays, other collections, optional state and strings as state
+- floating-point numbers, bitwise operators and unsigned comparisons
+- `async` functions, generic functions, and closures as parameters
+- unsafe pointers, classes with a superclass, and `_modify` accessors
+- `assert` and `assertionFailure`, which do nothing in a release build
+- an initial value that reads another variable, because Swift computes it when it is first used
+
+Code that can change the state in a way that the proof can't follow is refused too, wherever it is in the files. The proof sees only the files that you pass.
+
+This loop is refused by name. Save it as `Loop.swift`.
+
+```swift
+private(set) var total = 0
+func add(_ times: Int) {
+  var i = 0
+  while i < times { total += 1; i += 1 }
+}
+/// @always
+func counted() -> Bool { total >= 0 }
+```
+
+```shell
+tla tlapm Loop.swift
+```
+
+```text
+TlaUnsupportedError: Loop.swift: loops in add(_:) are not translated yet
+```
+
+Other rules than `@always` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
 
 ```swift
 var stage = 0
