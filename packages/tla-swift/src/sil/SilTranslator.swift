@@ -38,6 +38,7 @@ private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNeg
   "@$sSLsE2geoiySbx_xtFZ": ("<", false, true),
 ]
 
+private let silUnwindMark = "!unwind"
 private let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
 
 /// The accessors of a dictionary's entries, and whether they lend an Optional.
@@ -660,7 +661,8 @@ final class SilTranslator {
       while count != finishing.count {
         count = finishing.count
         for block in blocks {
-          if ["return", "throw", "throw_addr"].contains(block.instructions.last?.name ?? "")
+          if ["return", "throw", "throw_addr", "unwind"].contains(
+            block.instructions.last?.name ?? "")
             || targets(block).contains(where: finishing.contains)
           {
             finishing.insert(block.label)
@@ -1006,50 +1008,58 @@ final class SilTranslator {
     /// Returns the lent value together with all that the function needs to go on.
     func lend(_ instruction: SilInstruction, from label: String) throws {
       guard instruction.operands.count == 1, let id = instruction.operands.first,
-        let resume = silBetween(instruction.text + ",", "resume ", ",")
+        let resume = silBetween(instruction.text + ",", "resume ", ","),
+        let unwind = silBetween(instruction.text + ",", "unwind ", ",")
       else { throw fail("lending several values is not translated yet") }
-      let names = inputs(resume)
-      var kept = names.map { current[$0] ?? $0 }
-      var passed = names.indices.map { "silLive[\($0 + 1)]" }
-      for (index, name) in names.enumerated() where name == "g" || name == "h" {
-        passed[index] = name
+      let lent = try symbol(id)
+      var kept: [String] = []
+      // A caller that throws ends the accessor at its unwind block, without the code after `yield`.
+      for (at, next) in [(label, resume), (label + silUnwindMark, unwind)] {
+        let names = inputs(next)
+        let start = kept.count
+        kept += names.map { current[$0] ?? $0 }
+        var passed = names.indices.map { "silLive[\(start + $0 + 1)]" }
+        for (index, name) in names.enumerated() where name == "g" || name == "h" {
+          passed[index] = name
+        }
+        if case .address(let place) = lent, let index = names.firstIndex(of: place.root) {
+          let path = place.steps.map { step -> String in
+            switch step {
+            case .field(let name): return ".\(name)"
+            case .element(let index): return "[\(index + 1)]"
+            case .payload: return ".v"
+            case .index(let name):
+              kept.append(name)
+              return "[silLive[\(kept.count)]]"
+            case .pointer(let name):
+              kept.append(name)
+              return "[silLive[\(kept.count)].o][silLive[\(kept.count)].i + 1]"
+            case .indexBits: return ""
+            }
+          }.joined()
+          passed[index] = path.isEmpty ? "silNew" : "[\(passed[index]) EXCEPT !\(path) = silNew]"
+        }
+        let target = "\(prefix)_\(next)"
+        resumptions.append(
+          (at, passed.isEmpty ? target : "\(target)(\(passed.joined(separator: ", ")))"))
       }
-      if case .address(let place) = try symbol(id), let index = names.firstIndex(of: place.root) {
-        let path = place.steps.map { step -> String in
-          switch step {
-          case .field(let name): return ".\(name)"
-          case .element(let index): return "[\(index + 1)]"
-          case .payload: return ".v"
-          case .index(let name):
-            kept.append(name)
-            return "[silLive[\(kept.count)]]"
-          case .pointer(let name):
-            kept.append(name)
-            return "[silLive[\(kept.count)].o][silLive[\(kept.count)].i + 1]"
-          case .indexBits: return ""
-          }
-        }.joined()
-        passed[index] = path.isEmpty ? "silNew" : "[\(passed[index]) EXCEPT !\(path) = silNew]"
-      }
-      let target = "\(prefix)_\(resume)"
-      resumptions.append(
-        (label, passed.isEmpty ? target : "\(target)(\(passed.joined(separator: ", ")))"))
       let memory = returned.map { ", \($0) |-> \(current[$0] ?? $0)" }.joined()
       output +=
         "[k |-> \"yield\", r |-> \(try value(id)), at |-> \"\(label)\", live |-> <<\(kept.joined(separator: ", "))>>\(memory)]"
     }
 
     /// Lets an accessor go on after the caller has used the value it lent.
-    func finish(_ accessor: Accessor) {
+    func finish(_ accessor: Accessor, isAborted: Bool) {
       let lent = accessor.lent.map { current[$0] ?? $0 } ?? "\(accessor.answer).r"
       let memory = [
         accessor.usesGlobals ? current["g"] ?? "g" : "0",
         accessor.usesHeap ? current["h"] ?? "h" : "0",
       ]
+      let mark = isAborted ? " \\o \"\(silUnwindMark)\"" : ""
       versions += 1
       let done = "call\(versions)"
       output +=
-        "LET \(done) == \(accessor.name)_resume(\(accessor.answer).at, \(accessor.answer).live, \(lent), \(memory.joined(separator: ", "))) IN\n  "
+        "LET \(done) == \(accessor.name)_resume(\(accessor.answer).at\(mark), \(accessor.answer).live, \(lent), \(memory.joined(separator: ", "))) IN\n  "
       output += "IF \(done).k # \"ret\" THEN SilTrap(\"an accessor that did not finish\") ELSE\n  "
       if accessor.usesGlobals { write(Place(root: "g"), "\(done).g") }
       if accessor.usesHeap { write(Place(root: "h"), "\(done).h") }
@@ -1389,7 +1399,9 @@ final class SilTranslator {
           silBetween(String(text[(text.firstIndex(of: "(") ?? text.startIndex)...]), "(", ")") ?? ""
         symbols[id] = .closure(target, try silValues(list).map(symbol))
       case "end_apply", "abort_apply":
-        if case .accessor(let accessor) = try symbol(ids[0]) { finish(accessor) }
+        if case .accessor(let accessor) = try symbol(ids[0]) {
+          finish(accessor, isAborted: instruction.name == "abort_apply")
+        }
         if case .entry(let entry) = try symbol(ids[0]) { finish(entry) }
         symbols[id] = .constant("0")
       case "struct":
@@ -1538,6 +1550,7 @@ final class SilTranslator {
           output += result("ret", try value(ids[0]))
         }
       case "throw": output += result("throw", try value(ids[0]))
+      case "unwind": output += result("ret", "0")
       case "throw_addr":
         let types = SilTranslator.parameterTypes(function.type)
         guard let entry = function.blocks.first, entry.parameters.count > types.count else {
@@ -3326,7 +3339,10 @@ extension SilFunction {
       ]
       .contains(last.name)
     else { return [] }
-    if ["yield", "await", "hop", "join"].contains(last.name) {
+    if last.name == "yield" {
+      return ["resume ", "unwind "].compactMap { silBetween(last.text + ",", $0, ",") }
+    }
+    if ["await", "hop", "join"].contains(last.name) {
       return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
     }
     var found: [String] = []

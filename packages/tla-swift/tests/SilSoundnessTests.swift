@@ -111,6 +111,54 @@ final class SilSoundnessTests: XCTestCase {
     XCTAssertEqual(try check(guarded).result.status, .success)
   }
 
+  func testObserversAreSkippedWhenABorrowerThrows() throws {
+    let push = """
+      struct Bad: Error {}
+      private func push(_ x: inout Int, _ fail: Bool) throws { x = 9; if fail { throw Bad() } }
+
+      """
+    for source in [
+      """
+      final class Tank {
+        private(set) var level = 0 { didSet { if level > 5 { level = 5 } } }
+        init() {}
+        func go(_ fail: Bool) { try? push(&level, fail) }
+      }
+      /// @always
+      func capped(_ t: Tank) -> Bool { t.level <= 5 }
+      """,
+      """
+      struct Cup { var level = 0 { didSet { if level > 5 { level = 5 } } }; init() {} }
+      struct Tank {
+        private(set) var cup = Cup()
+        init() {}
+        mutating func go(_ fail: Bool) { try? push(&cup.level, fail) }
+      }
+      /// @always
+      func capped(_ t: Tank) -> Bool { t.cup.level <= 5 }
+      """,
+      """
+      struct Box {
+        private var raw = 0
+        init() {}
+        var level: Int { get { raw } _modify { yield &raw; if raw > 5 { raw = 5 } } }
+      }
+      struct Tank {
+        private(set) var box = Box()
+        init() {}
+        mutating func go(_ fail: Bool) { try? push(&box.level, fail) }
+      }
+      /// @always
+      func capped(_ t: Tank) -> Bool { t.box.level <= 5 }
+      """,
+    ] {
+      XCTAssertEqual(try check(push + source).result.violation?.name, "capped")
+      let safe = push.replacingOccurrences(
+        of: "x = 9; if fail { throw Bad() }", with: "if fail { throw Bad() }; x = 9")
+      XCTAssertEqual(try check(safe + source).result.status, .success)
+    }
+  }
+
   func testAbsoluteValueOfTheSmallestIntegerTraps() throws {
     let source = """
       var level: Int8 = -128
