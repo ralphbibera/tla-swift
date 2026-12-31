@@ -146,14 +146,6 @@ final class TypedStateStore {
   }
 }
 
-enum TypedViolationKind {
-  case none
-  case initialInvariant(index: Int, state: [Int64])
-  case successorInvariant(parentIndex: Int, invIndex: Int, state: [Int64], isNew: Bool)
-  /// The interpreter tells what is violated and how.
-  case reported
-}
-
 struct TypedInitSink: TypedSuccessorSink {
   let program: TypedProgram
   let store: TypedStateStore
@@ -162,7 +154,8 @@ struct TypedInitSink: TypedSuccessorSink {
   var generatedStates = 0
   var progressCounts: [Int] = []
   var hasExcludedState = false
-  var violation: TypedViolationKind = .none
+  /// The invariant that an initial state violates, with the state. Nil when a stop has another cause.
+  var violated: (invariant: Int, state: [Int64])?
 
   mutating func emit(
     state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
@@ -191,9 +184,9 @@ struct TypedInitSink: TypedSuccessorSink {
     for (idx, inv) in program.invariants.enumerated() {
       if !evalTypedCode(program, inv.codeStart, inv.codeEnd, state, next, vm) { return .deopt }
       if vm.regs[Int(inv.resultReg)] == 0 {
-        var copy = [Int64](repeating: 0, count: program.layout.totalWords)
-        for i in 0..<program.layout.totalWords { copy[i] = state[i] }
-        violation = .initialInvariant(index: idx, state: copy)
+        violated = (
+          idx, Array(UnsafeBufferPointer(start: state, count: program.layout.totalWords))
+        )
         return .stop
       }
     }
@@ -202,7 +195,6 @@ struct TypedInitSink: TypedSuccessorSink {
         return .deopt
       }
       if vm.regs[Int(predicate.resultReg)] == 0 {
-        violation = .reported
         return .stop
       }
     }
@@ -224,7 +216,6 @@ private struct TypedNextSink: TypedSuccessorSink {
   var successorCount = 0
   var maxDepth = 1
   var hasExcludedState = false
-  var violation: TypedViolationKind = .none
 
   mutating func emit(
     state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
@@ -264,16 +255,11 @@ private struct TypedNextSink: TypedSuccessorSink {
       hasExcludedState = true
     }
     if isNew || !isInModel {
-      for (idx, inv) in program.invariants.enumerated() {
-        if (modifiedVars & inv.readsVars) == 0 { continue }
-        if !evalTypedCode(program, inv.codeStart, inv.codeEnd, next, next, vm) { return .deopt }
-        if vm.regs[Int(inv.resultReg)] == 0 {
-          var copy = [Int64](repeating: 0, count: program.layout.totalWords)
-          for i in 0..<program.layout.totalWords { copy[i] = next[i] }
-          violation = .successorInvariant(
-            parentIndex: currentParentIndex, invIndex: idx, state: copy, isNew: isNew)
-          return .stop
+      for invariant in program.invariants where modifiedVars & invariant.readsVars != 0 {
+        if !evalTypedCode(program, invariant.codeStart, invariant.codeEnd, next, next, vm) {
+          return .deopt
         }
+        if vm.regs[Int(invariant.resultReg)] == 0 { return .stop }
       }
     }
     for property in program.actionProperties {
@@ -281,7 +267,6 @@ private struct TypedNextSink: TypedSuccessorSink {
         return .deopt
       }
       if vm.regs[Int(property.resultReg)] == 0 {
-        violation = .reported
         return .stop
       }
     }
@@ -349,6 +334,7 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
     // The interpreter reports an error with the state that leads to it.
   }
   reportTypedDiagnostic("HANDED_OVER")
+  if search.firstQueued != nil { return nil }
   // The interpreter counts from the start.
   (runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter) = counts
   return nil
@@ -386,9 +372,6 @@ func executeTypedProgram(
   let nextBuf = UnsafeMutablePointer<Int64>.allocate(capacity: stride)
   nextBuf.initialize(repeating: 0, count: stride)
   defer { nextBuf.deallocate() }
-  // The interpreter searches again when a violation needs what only it knows: the action of each step for _TLCTrace, a state's own form under a SYMMETRY, or the behavior that violates a property.
-  let isViolationReplayed =
-    search.options.traceSpec?.traceFile != nil || canonicalizer != nil || plan != nil
 
   if !search.didEmitInitialStatesStarted {
     try search.options.onProgress?(.initialStatesStarted)
@@ -398,14 +381,20 @@ func executeTypedProgram(
     program: program, store: store, vm: vm, canonicalizer: canonicalizer)
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, current.words, nextBuf, vm, &initSink)
-  if initStatus == .deopt || (initStatus == .stop && isViolationReplayed) { return nil }
-  if case .reported = initSink.violation { return nil }
+  // The interpreter needs the original form of an initial state for a trace file, a SYMMETRY and the behavior graph.
+  let isInitialReplayed =
+    search.options.traceSpec?.traceFile != nil || canonicalizer != nil || plan != nil
+  if initStatus == .deopt
+    || (initStatus == .stop && (isInitialReplayed || initSink.violated == nil))
+  {
+    return nil
+  }
   func reportInitialProgress() throws {
     for count in initSink.progressCounts {
       try search.options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
     }
   }
-  if case .initialInvariant(let invIdx, let rawState) = initSink.violation {
+  if let (invIdx, rawState) = initSink.violated {
     try reportInitialProgress()
     let decoded = rawState.withUnsafeBufferPointer { buffer in
       buffer.baseAddress.map { program.layout.decodeState($0, seqPool: seqPool) } ?? ValueArray()
@@ -440,12 +429,29 @@ func executeTypedProgram(
   nextSink.hasExcludedState = initSink.hasExcludedState
   nextSink.maxDepth = store.count == 0 ? 0 : 1
   var outDegrees = [Int](repeating: 0, count: outDegreeBuckets)
-  var progress = TypedProgress(search, liveness?.periodicGraph)
+  let progress = TypedProgress(search, liveness?.periodicGraph)
+
+  func getPosition(_ index: Int) -> TypedPosition {
+    TypedPosition(
+      index: index, stateCount: store.count, generatedStates: nextSink.generatedStates,
+      depth: max(nextSink.maxDepth, 1), hasExcludedState: nextSink.hasExcludedState,
+      outDegrees: outDegrees, initialStates: initialStates)
+  }
+  func reportLasso(_ lasso: Lasso, _ index: Int) throws -> CheckResult? {
+    guard let checker = search.liveness else { return nil }
+    return try search.reportTypedLasso(
+      store, program, getPosition(index), lasso.prefix + lasso.cycle
+    ) {
+      search.runtime.queueSize = store.count - index
+      return try search.reportLasso(checker, lasso)
+    }
+  }
 
   var queueIdx = 0
   while queueIdx < store.count {
     store.copyState(at: queueIdx, into: current.words)
     current.index = queueIdx
+    let position = getPosition(queueIdx)
     nextSink.currentParentIndex = queueIdx
     nextSink.currentDepth = store.depthsPtr[queueIdx]
     nextSink.newStateCount = 0
@@ -457,33 +463,31 @@ func executeTypedProgram(
       status = executeTypedStmts(
         program, range.start, range.end, current.words, nextBuf, vm, &nextSink)
     }
-    if status == .deopt { return nil }
-    if case .reported = nextSink.violation { return nil }
-    let isDeadlocked = nextSink.successorCount == 0 && program.isDeadlockChecked
-    if isViolationReplayed && (status == .stop || isDeadlocked) { return nil }
-    if case .successorInvariant(let parentIdx, let invIdx, let rawState, let isNew) = nextSink
-      .violation
+    let isStopped =
+      status == .stop || (nextSink.successorCount == 0 && program.isDeadlockChecked)
+    if status == .deopt || isStopped {
+      // The behavior graph of the interpreter is empty, so it can only report what the state itself shows.
+      if let liveness, try !isStopped || liveness.finishState(queueIdx, current) != nil {
+        return nil
+      }
+      var seen = TypedSeenSink(
+        store: store, canonicalizer: canonicalizer, limit: position.stateCount)
+      for range in program.nextRanges {
+        _ = executeTypedStmts(
+          program, range.start, range.end, current.words, nextBuf, vm, &seen)
+      }
+      return try search.takeOver(
+        store, program, seqPool, position, seen: seen.indexes, isLast: liveness != nil)
+    }
+    if let liveness, let checker = search.liveness,
+      let path = try liveness.finishState(queueIdx, current)
     {
-      return try buildTypedViolationResult(
-        program: program, store: store, seqPool: seqPool, search: search,
-        initialStates: initialStates, outDegrees: outDegrees,
-        generatedStates: nextSink.generatedStates, distinctStates: store.count,
-        queuedStates: store.count - queueIdx - (isNew ? 2 : 1), depth: nextSink.maxDepth,
-        hasExcludedState: nextSink.hasExcludedState, parentIndex: parentIdx,
-        violatedName: program.invariantNames[invIdx], successorWords: rawState, isDeadlock: false)
+      return try search.reportTypedLasso(store, program, getPosition(queueIdx), path) {
+        search.runtime.queueSize = store.count - queueIdx - 1
+        search.newStateCount = nextSink.newStateCount
+        return try search.reportAcceptedPath(path, checker)
+      }
     }
-    if isDeadlocked {
-      var partial = outDegrees
-      partial[0] += 1
-      return try buildTypedViolationResult(
-        program: program, store: store, seqPool: seqPool, search: search,
-        initialStates: initialStates, outDegrees: partial,
-        generatedStates: nextSink.generatedStates, distinctStates: store.count,
-        queuedStates: store.count - queueIdx - 1, depth: nextSink.maxDepth,
-        hasExcludedState: nextSink.hasExcludedState, parentIndex: queueIdx,
-        violatedName: "deadlock", successorWords: nil, isDeadlock: true)
-    }
-    if let liveness, try liveness.finishState(queueIdx, current) { return nil }
     outDegrees[min(nextSink.newStateCount, outDegreeBuckets - 1)] += 1
     queueIdx += 1
     if queueIdx & 1023 == 0 {
@@ -491,7 +495,7 @@ func executeTypedProgram(
       search.runtime.distinctStates = store.count
       search.runtime.queueSize = store.count - queueIdx
       search.runtime.diameter = max(nextSink.maxDepth, 1)
-      if try progress.report() { return nil }
+      if let lasso = try progress.report() { return try reportLasso(lasso, queueIdx) }
     }
   }
 
@@ -499,7 +503,6 @@ func executeTypedProgram(
   let generated = nextSink.generatedStates
   let depth = generated == 0 ? 0 : max(nextSink.maxDepth, 1)
   if let graph = liveness?.periodicGraph {
-    if search.options.livenessCheck != .off, try graph.findViolation() != nil { return nil }
     let statistics = SearchStatistics(
       generatedStates: generated, distinctStates: distinct, queuedStates: 0, depth: depth,
       coverage: nil)
@@ -510,6 +513,7 @@ func executeTypedProgram(
         .livenessStarted(
           branches: graph.branches, isComplete: true,
           states: graph.getStateCounts().reduce(0, +), statistics: statistics))
+      if let lasso = try graph.findViolation() { return try reportLasso(lasso, store.count) }
       try search.options.onProgress?(.livenessFinished)
     }
   }
@@ -531,6 +535,22 @@ func executeTypedProgram(
     coverage: nil)
 }
 
+/// Finds the successors that the search knew before it came to a state.
+private struct TypedSeenSink: TypedSuccessorSink {
+  let store: TypedStateStore
+  let canonicalizer: TypedCanonicalizer?
+  let limit: Int
+  var indexes: Set<Int> = []
+
+  mutating func emit(
+    state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
+  ) -> TypedEmitStatus {
+    let key = canonicalizer.map { UnsafePointer($0.findSmallest(next)) } ?? next
+    if let index = store.find(key), index < limit { indexes.insert(index) }
+    return .ok
+  }
+}
+
 /// TLC's periodic reports and liveness checks.
 private struct TypedProgress {
   let search: StateSearch
@@ -545,16 +565,16 @@ private struct TypedProgress {
     isPeriodic = graph != nil && (search.options.livenessCheck ?? .default) == .default
   }
 
-  /// True when a property is violated.
-  func report() throws -> Bool {
+  /// Returns the behavior that violates a property.
+  func report() throws -> Lasso? {
     guard isPeriodic || search.options.onProgress != nil, search.clock.now() >= periodic.at else {
-      return false
+      return nil
     }
-    if isPeriodic, let graph, try search.findPeriodicViolation(periodic, graph) != nil {
-      return true
+    if isPeriodic, let graph, let lasso = try search.findPeriodicViolation(periodic, graph) {
+      return lasso
     }
     try search.reportProgress(periodic)
-    return false
+    return nil
   }
 }
 
@@ -584,82 +604,4 @@ func computeTypedFingerprintDistance(
     }
     try visit(&fps)
   }
-}
-
-private func buildTypedViolationResult(
-  program: TypedProgram,
-  store: TypedStateStore,
-  seqPool: TypedSeqPool?,
-  search: StateSearch,
-  initialStates: InitialStates,
-  outDegrees: [Int],
-  generatedStates: Int,
-  distinctStates: Int,
-  queuedStates: Int,
-  depth: Int,
-  hasExcludedState: Bool,
-  parentIndex: Int,
-  violatedName: String,
-  successorWords: [Int64]?,
-  isDeadlock: Bool
-) throws -> CheckResult {
-  var chain: [Int] = []
-  var cur = parentIndex
-  while cur >= 0 {
-    chain.append(cur)
-    cur = Int(store.parentsPtr[cur])
-  }
-  chain.reverse()
-  let stride = program.layout.totalWords
-  search.states = []
-  search.parents = []
-  search.actions = []
-  search.stepActions = []
-  search.depths = []
-  let stateBuf = UnsafeMutablePointer<Int64>.allocate(capacity: max(stride, 1))
-  defer { stateBuf.deallocate() }
-  let nextActionName = search.config.next ?? search.search.spec.next?.name
-  for (pos, idx) in chain.enumerated() {
-    store.copyState(at: idx, into: stateBuf)
-    let decoded = program.layout.decodeState(stateBuf, seqPool: seqPool)
-    search.states.append(decoded)
-    search.parents.append(pos - 1)
-    search.actions.append(pos == 0 ? nil : nextActionName)
-    search.stepActions.append(nil)
-    search.depths.append(pos + 1)
-  }
-  search.fingerprintStates.items = search.states
-  search.computedInitialStates = initialStates
-  search.hasExcludedState = hasExcludedState
-  search.outDegrees = outDegrees
-  search.runtime.generatedStates = generatedStates
-  search.runtime.distinctStates = distinctStates
-  search.runtime.queueSize = queuedStates
-  search.runtime.diameter = max(depth, 1)
-  let lastPos = search.states.count - 1
-  if isDeadlock {
-    let trace = try search.traces.getStateTrace(lastPos)
-    return search.withOutDegrees(
-      try search.reportViolation(
-        .deadlock,
-        Violation(
-          name: "deadlock", trace: trace.trace, traceOutput: trace.traceOutput,
-          trailingOutput: trace.trailingOutput, traceFailure: trace.traceFailure)),
-      outDegrees)
-  }
-  guard let successorWords else {
-    throw TlaEvaluationError("Missing successor state for typed invariant violation")
-  }
-  let succDecoded = successorWords.withUnsafeBufferPointer { buffer in
-    buffer.baseAddress.map { program.layout.decodeState($0, seqPool: seqPool) } ?? ValueArray()
-  }
-  let behavior = try search.getViolationTrace(
-    lastPos, Successor(state: succDecoded, action: nextActionName), true, nil)
-  return search.withOutDegrees(
-    try search.reportViolation(
-      .invariantViolation,
-      Violation(
-        name: violatedName, trace: behavior.trace, traceOutput: behavior.traceOutput,
-        trailingOutput: behavior.trailingOutput, traceFailure: behavior.traceFailure)),
-    outDegrees)
 }

@@ -1,0 +1,112 @@
+import Foundation
+
+/// Where the typed search stops: before it expanded this state.
+struct TypedPosition {
+  let index: Int
+  let stateCount: Int
+  let generatedStates: Int
+  let depth: Int
+  let hasExcludedState: Bool
+  let outDegrees: [Int]
+  let initialStates: InitialStates
+}
+
+extension StateSearch {
+  /// Lets the interpreter expand the state where the typed search stopped, which reports a violation or an error as if it had searched from the start. Nil when it has to go on from there.
+  func takeOver(
+    _ store: TypedStateStore, _ program: TypedProgram, _ seqPool: TypedSeqPool?,
+    _ position: TypedPosition, seen: Set<Int>, isLast: Bool
+  ) throws -> CheckResult? {
+    guard let next = search.spec.next else { return nil }
+    var path: Set<Int> = []
+    var ancestor = position.index
+    while ancestor >= 0 {
+      path.insert(ancestor)
+      ancestor = Int(store.parentsPtr[ancestor])
+    }
+    try seedStates(store, program, seqPool, position) { path.contains($0) || seen.contains($0) }
+    try restoreActions(path.sorted(), next)
+    try prepareQueue()
+    outcome = try expandQueued(position.index, next)
+    if outcome != nil || isLast { return outcome }
+    try seedStates(store, program, seqPool, position) { _ in true }
+    firstQueued = position.index
+    return nil
+  }
+
+  /// Reports the behavior that the typed search found to violate a property.
+  func reportTypedLasso(
+    _ store: TypedStateStore, _ program: TypedProgram, _ position: TypedPosition,
+    _ path: [Int], _ report: () throws -> CheckResult
+  ) throws -> CheckResult? {
+    guard let next = search.spec.next else { return nil }
+    var needed = Set(path)
+    for index in path {
+      var ancestor = Int(store.parentsPtr[index])
+      while ancestor >= 0, needed.insert(ancestor).inserted {
+        ancestor = Int(store.parentsPtr[ancestor])
+      }
+    }
+    try seedStates(store, program, nil, position) { needed.contains($0) }
+    try restoreActions(needed.sorted(), next)
+    try prepareQueue()
+    return try report()
+  }
+
+  /// A state that `isNeeded` leaves out keeps its place without its values.
+  private func seedStates(
+    _ store: TypedStateStore, _ program: TypedProgram, _ seqPool: TypedSeqPool?,
+    _ position: TypedPosition, _ isNeeded: (Int) -> Bool
+  ) throws {
+    let missing = ValueArray()
+    let stride = store.stride
+    states = []
+    parents = []
+    depths = []
+    fingerprintStates.items = []
+    seenStates = createStateTable(fingerprintStates)
+    for index in 0..<position.stateCount {
+      parents.append(Int(store.parentsPtr[index]))
+      depths.append(Int(store.depthsPtr[index]))
+      guard isNeeded(index) else {
+        states.append(missing)
+        fingerprintStates.items.append(missing)
+        continue
+      }
+      let state = program.layout.decodeState(store.dataPtr + index * stride, seqPool: seqPool)
+      let key =
+        store.isKeyed
+        ? program.layout.decodeState(store.keys + index * stride, seqPool: seqPool) : state
+      states.append(state)
+      fingerprintStates.items.append(key)
+      markSeenState(seenStates, try getModelStateHash(key, fingerprintOrder), index)
+    }
+    actions = [String?](repeating: nil, count: position.stateCount)
+    stepActions = [SpecAction?](repeating: nil, count: position.stateCount)
+    computedInitialStates = position.initialStates
+    hasExcludedState = position.hasExcludedState
+    outDegrees = position.outDegrees
+    newStateCount = 0
+    outcome = nil
+    runtime.initialStates = position.initialStates.generated
+    runtime.generatedStates = position.generatedStates
+    runtime.distinctStates = position.stateCount
+    runtime.diameter = position.depth
+  }
+
+  /// Names the action that found each of these states, which come after their parents.
+  private func restoreActions(_ indexes: [Int], _ next: Expression) throws {
+    isNextSplit = try isNextSplitUp()
+    let generatedStates = runtime.generatedStates
+    defer { runtime.generatedStates = generatedStates }
+    for index in indexes where parents[index] >= 0 {
+      _ = try forEachActionSuccessor(next, states[parents[index]], nil) { successor, action in
+        let found = try self.search.getFingerprintState(successor.state)
+        guard try isSameState(found, self.fingerprintStates.items[index]) else { return false }
+        self.actions[index] = successor.action
+        self.stepActions[index] = action
+        return true
+      }
+    }
+  }
+}

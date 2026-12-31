@@ -1037,6 +1037,29 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(try describe(typed), try describe(general))
   }
 
+  func testInterpreterGoesOnWhereTypedSearchStops() throws {
+    // A sequence outgrows its word after more than 1,024 states, and the search is not over.
+    let source = """
+      ---- MODULE Outgrown ----
+      EXTENDS Integers, Sequences
+      VARIABLES queue, n
+      TypeOK == queue \\in Seq(1..3) /\\ n \\in 0..60
+      Init == queue = <<>> /\\ n = 0
+      Next == \\/ n < 60 /\\ n' = n + 1 /\\ UNCHANGED queue
+              \\/ Len(queue) < 20 /\\ queue' = Append(queue, (Len(queue) % 3) + 1) /\\ UNCHANGED n
+      Short == Len(queue) < 19 \\/ n < 40
+      ====
+      """
+    for invariant in ["TypeOK", "Short"] {
+      let config = steps + "\nINVARIANT \(invariant)"
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertGreaterThan(general.distinctStates, 1024)
+      XCTAssertEqual(typed.status, invariant == "TypeOK" ? .success : .invariantViolation)
+      XCTAssertEqual(try describe(typed), try describe(general))
+    }
+  }
+
   func testWideIntegers() throws {
     let source = """
       ---- MODULE Wide ----

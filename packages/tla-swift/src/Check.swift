@@ -135,7 +135,9 @@ final class StateSearch {
   var hasExcludedState = false
   var didEmitInitialStatesStarted = false
   var didEmitInitialStatesComputed = false
-  let seenStates: StateTable
+  var seenStates: StateTable
+  /// The state where the interpreter goes on from a typed search.
+  var firstQueued: Int?
   var exploredStates: [ValueArray] = []
   let exploredFingerprintStates = StateList()
   var exploredTable: StateTable?
@@ -233,17 +235,17 @@ final class StateSearch {
       return try createResult(.assumptionViolation, assumptionViolation)
     }
     if let typed = try runTypedTierIfEligible(search: self) { return typed }
-    if !didEmitInitialStatesStarted {
-      try options.onProgress?(.initialStatesStarted)
-    }
+    if firstQueued == nil {
+      if !didEmitInitialStatesStarted {
+        try options.onProgress?(.initialStatesStarted)
+      }
+      if let initialOutcome = try runInitialStates() { return initialOutcome }
 
-    isPeriodic = liveness != nil && (options.livenessCheck ?? .default) == .default
-    if let initialOutcome = try runInitialStates() { return initialOutcome }
-
-    computedInitialStates = InitialStates(
-      generated: runtime.initialStates, distinct: runtime.distinctStates)
-    if !didEmitInitialStatesComputed {
-      try options.onProgress?(.initialStatesComputed(initialStates: computedInitialStates!))
+      computedInitialStates = InitialStates(
+        generated: runtime.initialStates, distinct: runtime.distinctStates)
+      if !didEmitInitialStatesComputed {
+        try options.onProgress?(.initialStatesComputed(initialStates: computedInitialStates!))
+      }
     }
 
     guard let next = search.spec.next else {
@@ -252,13 +254,30 @@ final class StateSearch {
       }
       return try createSuccess()
     }
+    try prepareQueue()
+
+    if let searched = try searchQueue(next) { return searched }
+
+    current.index = -1
+    current.candidate = nil
+    runtime.setEveryWorkerRegister = setEveryWorkerRegister
+    if let livenessResult = try runFinalLiveness() { return livenessResult }
+    return try checkFinalPostconditions(outDegrees)
+      ?? (continuedStatus.map { try withOutDegrees(createResult($0)) } ?? createSuccess())
+  }
+
+  func isNextSplitUp() throws -> Bool {
+    try isNamingEdges || search.isNextReplayed || liveness?.isTakingSteps == true
+      || getDescription().isNextOverlapping
+  }
+
+  func prepareQueue() throws {
     isNamingEdges =
       options.stateGraph != nil
       || (options.dump?.dot == true
         && (options.dump?.actionLabels == true || options.dump?.colorize == true))
-    isNextSplit =
-      try isNamingEdges || search.isNextReplayed || liveness?.isTakingSteps == true
-      || getDescription().isNextOverlapping
+    isNextSplit = try isNextSplitUp()
+    isPeriodic = liveness != nil && (options.livenessCheck ?? .default) == .default
     hasPeriodicWork = isPeriodic || config.periodic != nil || options.onProgress != nil
     periodic = createPeriodicWork()
 
@@ -269,15 +288,6 @@ final class StateSearch {
       possibleCounts: runtime.possibleCounts.copy())
     idleWorker = idle
     runtime.idleWorker = idle
-
-    if let searched = try searchQueue(next) { return searched }
-
-    current.index = -1
-    current.candidate = nil
-    runtime.setEveryWorkerRegister = setEveryWorkerRegister
-    if let livenessResult = try runFinalLiveness() { return livenessResult }
-    return try checkFinalPostconditions(outDegrees)
-      ?? (continuedStatus.map { try withOutDegrees(createResult($0)) } ?? createSuccess())
   }
 
   // TLC's periodic work, liveness checks and postconditions run on threads that aren't workers, where TLCGetSet#TLCSet sets every worker's register.
@@ -379,7 +389,7 @@ final class StateSearch {
   }
 
   func searchQueue(_ next: Expression) throws -> CheckResult? {
-    var index = 0
+    var index = firstQueued ?? 0
     while index < states.count && !runtime.isStopped {
       outcome = try expandQueued(index, next)
       if let outcome { return outcome }

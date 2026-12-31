@@ -282,6 +282,10 @@ extension StateSearch {
     guard let liveness,
       let accepted = try liveness.addState(index, states[index], liveSuccessors, nil, isExpanded)
     else { return nil }
+    return try reportAcceptedPath(accepted, liveness)
+  }
+
+  func reportAcceptedPath(_ accepted: [Int], _ liveness: LivenessChecker) throws -> CheckResult {
     // Deviation from TLC: LiveCheck#printErrorTrace sets printedLivenessErrorStack before it rebuilds the behavior, so Worker#doNextCheckLiveness drops a failure to rebuild it and TLC reports no error.
     let steps = try traces.getPathSteps(accepted)
     let traced = try traceLasso(liveness, steps, accepted, steps.count - 1)

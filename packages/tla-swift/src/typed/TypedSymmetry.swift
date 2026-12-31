@@ -243,8 +243,13 @@ final class TypedCanonicalizer {
   /// False for a state that came before.
   func canonicalize(_ state: UnsafePointer<Int64>) -> Bool {
     if !known.insert(state, parent: 0, depth: 0).inserted { return false }
+    _ = findSmallest(state)
+    return true
+  }
+
+  func findSmallest(_ state: UnsafePointer<Int64>) -> UnsafeMutablePointer<Int64> {
     smallest.update(from: state, count: words)
     for permutation in permutations { permutation.apply(state, smallest, permuted, words) }
-    return true
+    return smallest
   }
 }

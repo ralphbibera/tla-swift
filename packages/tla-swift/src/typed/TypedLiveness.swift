@@ -181,13 +181,13 @@ final class TypedLiveness {
     used += 1
   }
 
-  /// True when the state completes a behavior that violates a property.
-  func finishState(_ index: Int, _ source: TypedLiveState) throws -> Bool {
+  /// Returns the path to the state when it completes a behavior that violates a property.
+  func finishState(_ index: Int, _ source: TypedLiveState) throws -> [Int]? {
     addStoredStates()
     for (position, atom) in program.liveAtoms.enumerated() {
       if case .taken = atom { truths[index * atomCount + position] = taken[position] }
     }
-    return try graph.addState(index, source, Array(pool[..<used]), false) != nil
+    return try graph.addState(index, source, Array(pool[..<used]), false)
   }
 
   private func forEachSuccessors(
