@@ -572,10 +572,10 @@ private func drainObligationAst(
   }
 }
 
-final class LevelInfo {
-  var level: Int
-  var weights: [Bool]
-  var params: Set<String>
+final class LevelInfo: Sendable {
+  let level: Int
+  let weights: [Bool]
+  let params: Set<String>
 
   init(level: Int, weights: [Bool], params: Set<String>) {
     self.level = level

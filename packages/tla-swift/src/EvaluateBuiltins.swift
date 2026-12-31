@@ -303,7 +303,7 @@ func compileApply(
     if case .some(.builtin(let builtin)) = `operator` {
       let value = try compileBuiltinApply(builtin, expression, environment)(context)
       let callStack = environment.callStack
-      if let callStack, sourcedOperators.has(builtin.name) {
+      if let callStack, sourcedOperators.contains(builtin.name) {
         setSource(callStack, value, expression)
       }
       return value

@@ -157,7 +157,7 @@ func getSanyModuleName(_ text: String) throws -> String? {
 final class ParsedSanyReport {
   private(set) var isAcceptable = false
   private let rootName: String
-  private let standardModules: OrderedMap<String, String>
+  private let standardModules: FrozenMap<String, String>
   private let name: String
   private let source: String?
   private let options: SanyReportOptions

@@ -577,10 +577,10 @@ let sanyNodeNames: [String] = [
 ]
 
 /// The signature of the Java method of each operator, by module.
-nonisolated(unsafe) let tlcJavaMethods = OrderedMap<String, OrderedMap<String, String>>([
+let tlcJavaMethods = FrozenMap<String, FrozenMap<String, String>>([
   (
     key: "Bags",
-    value: OrderedMap<String, String>([
+    value: FrozenMap<String, String>([
       (key: "EmptyBag", value: "public static tlc2.value.impl.Value tlc2.module.Bags.EmptyBag()"),
       (
         key: "IsABag",
@@ -640,7 +640,7 @@ nonisolated(unsafe) let tlcJavaMethods = OrderedMap<String, OrderedMap<String, S
   ),
   (
     key: "FiniteSets",
-    value: OrderedMap<String, String>([
+    value: FrozenMap<String, String>([
       (
         key: "IsFiniteSet",
         value:
@@ -655,7 +655,7 @@ nonisolated(unsafe) let tlcJavaMethods = OrderedMap<String, OrderedMap<String, S
   ),
   (
     key: "Sequences",
-    value: OrderedMap<String, String>([
+    value: FrozenMap<String, String>([
       (
         key: "Seq",
         value:
@@ -700,7 +700,7 @@ nonisolated(unsafe) let tlcJavaMethods = OrderedMap<String, OrderedMap<String, S
   ),
   (
     key: "TLC",
-    value: OrderedMap<String, String>([
+    value: FrozenMap<String, String>([
       (
         key: "Print",
         value:
@@ -755,7 +755,7 @@ nonisolated(unsafe) let tlcJavaMethods = OrderedMap<String, OrderedMap<String, S
   ),
   (
     key: "TLCExt",
-    value: OrderedMap<String, String>([
+    value: FrozenMap<String, String>([
       (
         key: "AssertError",
         value:

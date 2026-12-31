@@ -1,8 +1,8 @@
 /// tla-ts src/evaluate.ts, lines 542-608, 632-805, 836-965
 
 func isSourced(_ expression: Expression) -> Bool {
-  sourcedKinds.has(expression.kind)
-    || (expression.kind == .apply && sourcedOperators.has(expression.operatorName!))
+  sourcedKinds.contains(expression.kind)
+    || (expression.kind == .apply && sourcedOperators.contains(expression.operatorName!))
 }
 
 func setSource(_ callStack: CallStack, _ value: Value, _ expression: Expression) {

@@ -80,7 +80,7 @@ extension ModuleSet {
     if let name = name {
       if let value = try loadModule?(name) { loaded = value }
     }
-    if loaded == nil, let name = name, sanyStandardModuleNames.has(name) {
+    if loaded == nil, let name = name, sanyStandardModuleNames.contains(name) {
       let text = getSanyStandardModuleText(name)
       let moduleText = try readSharedText(text)
       let range = getModuleRange(moduleText.tokens, moduleText.ranges)

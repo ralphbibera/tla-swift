@@ -1,6 +1,6 @@
 /// tla-ts src/sany/modules.ts
 
-nonisolated(unsafe) let sanyStandardModules = OrderedMap<String, String>([
+let sanyStandardModules = FrozenMap<String, String>([
   (
     key: "Bags",
     value: #"""
@@ -1435,7 +1435,7 @@ nonisolated(unsafe) let sanyStandardModules = OrderedMap<String, String>([
   ),
 ])
 
-nonisolated(unsafe) let sany174StandardModules = OrderedMap<String, String>([
+let sany174StandardModules = FrozenMap<String, String>([
   (
     key: "FiniteSets",
     value: #"""
@@ -2083,6 +2083,6 @@ nonisolated(unsafe) let sany174StandardModules = OrderedMap<String, String>([
   ),
 ])
 
-func getSanyStandardModules(_ version: TlcVersion = .master) -> OrderedMap<String, String> {
+func getSanyStandardModules(_ version: TlcVersion = .master) -> FrozenMap<String, String> {
   version == .v174 ? sany174StandardModules : sanyStandardModules
 }

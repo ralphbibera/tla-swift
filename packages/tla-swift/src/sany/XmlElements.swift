@@ -24,7 +24,7 @@ func createText(_ tag: String, _ number: Int) -> XmlElement {
   return XmlElement(tag: tag, text: String(number), children: [])
 }
 
-private nonisolated(unsafe) let xmlEntities: OrderedMap<String, String> = OrderedMap([
+private let xmlEntities: FrozenMap<String, String> = FrozenMap([
   (key: "&", value: "&amp;"),
   (key: "<", value: "&lt;"),
   (key: ">", value: "&gt;"),

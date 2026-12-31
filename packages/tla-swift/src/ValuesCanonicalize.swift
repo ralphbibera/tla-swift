@@ -1,7 +1,7 @@
 /// tla-ts src/values.ts, lines 2779 to 3039, without the pages of JavaScript programs.
 
-func createSameValueCheck(_ isClassSensitive: Bool) -> (Value, Value) throws -> Bool {
-  func areSameValues(_ left: ValueArray, _ right: ValueArray) throws -> Bool {
+func createSameValueCheck(_ isClassSensitive: Bool) -> @Sendable (Value, Value) throws -> Bool {
+  @Sendable func areSameValues(_ left: ValueArray, _ right: ValueArray) throws -> Bool {
     if left === right { return true }
     let length = left.length
     if length != right.length { return false }
@@ -14,7 +14,7 @@ func createSameValueCheck(_ isClassSensitive: Bool) -> (Value, Value) throws -> 
     }
     return true
   }
-  func isSame(_ left: Value, _ right: Value) throws -> Bool {
+  @Sendable func isSame(_ left: Value, _ right: Value) throws -> Bool {
     if left === right { return true }
     guard case .object(let leftObject) = left, case .object(let rightObject) = right else {
       return false
@@ -84,9 +84,9 @@ func createSameValueCheck(_ isClassSensitive: Bool) -> (Value, Value) throws -> 
   return isSame
 }
 
-nonisolated(unsafe) let isSameValue = createSameValueCheck(false)
+let isSameValue = createSameValueCheck(false)
 
-nonisolated(unsafe) let isInterchangeableValue = createSameValueCheck(true)
+let isInterchangeableValue = createSameValueCheck(true)
 
 func canonicalizeElements(_ elements: ValueArray, _ canonicalize: (Value) throws -> Value) throws {
   // Shared interval domain arrays contain only integers and are reused across worker threads.

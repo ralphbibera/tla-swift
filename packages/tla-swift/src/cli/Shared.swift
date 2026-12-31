@@ -386,7 +386,7 @@ func reportMissingModules174(
 ) -> (String) throws -> String? {
   { name in
     let text = try loadModule(name)
-    if text == nil && !sany174StandardModuleNames.has(name) {
+    if text == nil && !sany174StandardModuleNames.contains(name) {
       onMissing("\(name).tla")
     }
     return text

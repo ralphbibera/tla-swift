@@ -124,10 +124,10 @@ final class SpecCheckSession {
     let reportMissingFile =
       version == .v174 ? createMissingFilePrinter174(specPath, java) : nil
     if let reportMissingFile {
-      if !isSpecFound && !sany174StandardModuleNames.has(fileName) {
+      if !isSpecFound && !sany174StandardModuleNames.contains(fileName) {
         reportMissingFile("\(fileName).tla")
       }
-    } else if !isSpecFound && !sanyStandardModuleNames.has(fileName) {
+    } else if !isSpecFound && !sanyStandardModuleNames.contains(fileName) {
       printMissingFile(
         userDirectory,
         isAbsoluteSpec ? "\(fileName).tla" : "./\(specName).tla",

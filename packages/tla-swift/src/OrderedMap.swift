@@ -1,7 +1,7 @@
 /// A JavaScript Map: shared by reference, and its entries keep the order in which their keys came.
 final class OrderedMap<Key: Hashable, Item> {
   private(set) var entries: [(key: Key, value: Item)] = []
-  private var positions: [Key: Int] = [:]
+  fileprivate var positions: [Key: Int] = [:]
 
   init() {}
 
@@ -32,4 +32,19 @@ final class OrderedMap<Key: Hashable, Item> {
 
   /// `new Map(map)`
   func copy() -> OrderedMap { OrderedMap(entries) }
+}
+
+struct FrozenMap<Key: Hashable & Sendable, Item: Sendable>: Sendable {
+  let entries: [(key: Key, value: Item)]
+  private let positions: [Key: Int]
+
+  init(_ entries: [(key: Key, value: Item)]) {
+    let map = OrderedMap(entries)
+    self.entries = map.entries
+    positions = map.positions
+  }
+
+  func has(_ key: Key) -> Bool { positions[key] != nil }
+
+  func get(_ key: Key) -> Item? { positions[key].map { entries[$0].value } }
 }

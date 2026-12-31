@@ -1,6 +1,6 @@
 /// tla-ts src/obligations/printer.ts
 
-final class Ident {
+final class Ident: Sendable {
   let rep: String
   let salt: Int
   let name: String
@@ -30,7 +30,7 @@ final class ObligationContext {
   var hasUnderscoreDigit = false
 }
 
-nonisolated(unsafe) private let emptyIdent = Ident(rep: "", salt: -1, name: "", prev: nil)
+private let emptyIdent = Ident(rep: "", salt: -1, name: "", prev: nil)
 
 private func isUnderscoreDigits(_ text: String) -> Bool {
   let units = Array(text.utf16)

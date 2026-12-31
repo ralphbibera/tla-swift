@@ -244,7 +244,7 @@ private let sanyErrorCodes = [
   [4350, 4357],
 ]
 
-nonisolated(unsafe) private let sanyWarningCodes = OrderedMap<Int, String>([
+private let sanyWarningCodes = FrozenMap<Int, String>([
   (key: 4800, value: "EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY"),
   (key: 4801, value: "INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY"),
   (key: 4802, value: "RECORD_CONSTRUCTOR_FIELD_NAME_CLASH"),
@@ -276,7 +276,7 @@ private func getDumpedTrace(
   )
 }
 
-nonisolated(unsafe) private let dumpedTraces = OrderedMap<String, TraceFormat>([
+private let dumpedTraces = FrozenMap<String, TraceFormat>([
   (key: "json", value: getDumpedTrace("_JsonTrace", "_JsonTrace", "_JsonTraceFile", nil)),
   (
     key: "tla",
@@ -313,7 +313,7 @@ private func getLoadedTrace(_ module: String, _ prefix: String) -> TraceFormat {
   )
 }
 
-nonisolated(unsafe) private let loadedTraces = OrderedMap<String, TraceFormat>([
+private let loadedTraces = FrozenMap<String, TraceFormat>([
   (key: "tlc", value: getLoadedTrace("_TLCTrace", "_TLCTrace")),
   (key: "json", value: getLoadedTrace("_JsonTrace", "_JsonTrace")),
 ])
@@ -389,7 +389,7 @@ private func createDefaults() -> TlcArguments {
   )
 }
 
-nonisolated(unsafe) private let switches = OrderedMap<String, (TlcArguments) -> Void>([
+private let switches = FrozenMap<String, @Sendable (TlcArguments) -> Void>([
   (key: "-modelcheck", value: { _ in }),
   (
     key: "-difftrace",
@@ -463,14 +463,14 @@ private struct ArgumentEffects {
 
 private struct ValueFlag {
   let missing: String
-  let apply: (TlcArguments, String, ArgumentEffects) throws -> String?
+  let apply: @Sendable (TlcArguments, String, ArgumentEffects) throws -> String?
 }
 
 private func applyInteger<Integer>(
-  _ parse: @escaping (String) -> Integer?,
+  _ parse: @escaping @Sendable (String) -> Integer?,
   _ malformed: String,
-  _ apply: @escaping (TlcArguments, Integer, String) -> String?
-) -> (TlcArguments, String) -> String? {
+  _ apply: @escaping @Sendable (TlcArguments, Integer, String) -> String?
+) -> @Sendable (TlcArguments, String) -> String? {
   { parsed, text in
     let value = parse(text)
     return if let value { apply(parsed, value, text) } else {
@@ -481,7 +481,7 @@ private func applyInteger<Integer>(
 
 private func getIntervalFlag(
   _ name: String, _ missing: String, _ malformed: String,
-  _ assign: @escaping (TlcArguments, Double) -> Void
+  _ assign: @escaping @Sendable (TlcArguments, Double) -> Void
 ) -> ValueFlag {
   let apply = applyInteger(
     { parseJavaInt(Array($0.utf16)) }, malformed,
@@ -497,7 +497,7 @@ private func getIntervalFlag(
   return ValueFlag(missing: missing, apply: { parsed, text, _ in apply(parsed, text) })
 }
 
-nonisolated(unsafe) private let valueFlags = OrderedMap<String, ValueFlag>([
+private let valueFlags = FrozenMap<String, ValueFlag>([
   (
     key: "-teSpecOutDir",
     value: ValueFlag(
@@ -781,10 +781,10 @@ nonisolated(unsafe) private let valueFlags = OrderedMap<String, ValueFlag>([
 private struct TraceFlag {
   let name: String
   let missing: String
-  let formats: OrderedMap<String, TraceFormat>
+  let formats: FrozenMap<String, TraceFormat>
 }
 
-nonisolated(unsafe) private let traceFlags = OrderedMap<String, TraceFlag>([
+private let traceFlags = FrozenMap<String, TraceFlag>([
   (
     key: "-loadtrace",
     value: TraceFlag(

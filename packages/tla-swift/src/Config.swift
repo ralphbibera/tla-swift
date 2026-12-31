@@ -103,7 +103,7 @@ private let sharedKeywords: [(key: String, value: Keyword)] = [
   ("CHECK_DEADLOCK", .deadlock),
 ]
 
-private nonisolated(unsafe) let configKeywords = OrderedMap(
+private let configKeywords = FrozenMap(
   sharedKeywords + [
     ("ALIAS", .name(field: .alias)),
     ("POSTCONDITION", .list(field: .postconditions)),
@@ -113,7 +113,7 @@ private nonisolated(unsafe) let configKeywords = OrderedMap(
     ("_RL_REWARD", .name(field: .rlReward)),
   ])
 
-private nonisolated(unsafe) let keywords174 = OrderedMap(
+private let keywords174 = FrozenMap(
   sharedKeywords + [
     ("TYPE", .type),
     ("TYPE_CONSTRAINT", .type),

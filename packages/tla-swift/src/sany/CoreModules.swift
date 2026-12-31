@@ -2,7 +2,7 @@
 
 let tlcGetAllLineCount = 6
 
-nonisolated(unsafe) let sanyStandardModuleNames = OrderedSet<String>([
+let sanyStandardModuleNames = Set<String>([
   "Bags",
   "FiniteSets",
   "Integers",
@@ -26,7 +26,7 @@ nonisolated(unsafe) let sanyStandardModuleNames = OrderedSet<String>([
   "_TLCTracePlain",
 ])
 
-nonisolated(unsafe) let sany174StandardModuleNames = OrderedSet<String>([
+let sany174StandardModuleNames = Set<String>([
   "FiniteSets",
   "Integers",
   "Naturals",
@@ -39,7 +39,7 @@ nonisolated(unsafe) let sany174StandardModuleNames = OrderedSet<String>([
   "Toolbox",
 ])
 
-nonisolated(unsafe) let coreStandardModules = OrderedMap<String, String>([
+let coreStandardModules = FrozenMap<String, String>([
   (
     key: "FiniteSets",
     value: #"""

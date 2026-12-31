@@ -1,9 +1,9 @@
 /// tla-ts src/evaluate.ts, the types and constants beside its functions.
 
-nonisolated(unsafe) let sourcedOperators = OrderedSet([
+let sourcedOperators = Set([
   "SUBSET", "UNION", "DOMAIN", "\\cup", "\\cap", "\\",
 ])
-nonisolated(unsafe) let sourcedKinds = OrderedSet<ExpressionKind>([
+let sourcedKinds = Set<ExpressionKind>([
   .setEnumeration, .setFilter, .setMap, .tuple, .functionSet, .record, .recordSet, .product,
 ])
 

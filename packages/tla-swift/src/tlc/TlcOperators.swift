@@ -66,7 +66,7 @@ private func getWorkers(_ runtime: CheckerRuntime) -> [any WorkerRegisters] {
   }
 }
 
-nonisolated(unsafe) private let checkerKeys = OrderedSet([
+private let checkerKeys = Set([
   "diameter",
   "generated",
   "distinct",
@@ -76,10 +76,10 @@ nonisolated(unsafe) private let checkerKeys = OrderedSet([
   "all",
   "all:named",
 ])
-nonisolated(unsafe) private let tlc174Keys = OrderedSet([
+private let tlc174Keys = Set([
   "diameter", "distinct", "queue", "duration", "level",
 ])
-nonisolated(unsafe) private let checkerKeys174 = OrderedSet([
+private let checkerKeys174 = Set([
   "diameter", "distinct", "queue", "level",
 ])
 
@@ -96,8 +96,8 @@ private func getRuntimeValue(_ runtime: CheckerRuntime, _ key: String, _ state: 
 {
   let isUndefined =
     runtime.version == .v174
-    ? !tlc174Keys.has(key) || (!runtime.isStarted && checkerKeys174.has(key))
-    : (!runtime.isStarted || isBeforeChecker(state)) && checkerKeys.has(key)
+    ? !tlc174Keys.contains(key) || (!runtime.isStarted && checkerKeys174.contains(key))
+    : (!runtime.isStarted || isBeforeChecker(state)) && checkerKeys.contains(key)
   if isUndefined { throw TlaModuleError("TLCGet(\(key)) was undefined.") }
   let simulated = try runtime.getSimulationValue?(key, state)
   if let simulated { return simulated }

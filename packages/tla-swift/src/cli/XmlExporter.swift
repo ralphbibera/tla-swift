@@ -196,7 +196,7 @@ func exportXml(_ args: [String], _ java: JavaProperties) throws -> Int {
     files.fileExists(atPath: $0)
   }
   let baseName = String(fileName.dropLast(4))
-  if path == nil && !sanyStandardModuleNames.has(baseName) {
+  if path == nil && !sanyStandardModuleNames.contains(baseName) {
     printMissingFile(files.currentDirectoryPath, "./\(fileName)", parsed.includes)
   }
   let sany = try getSanyReport(
@@ -247,7 +247,7 @@ func exportXml174(_ args: [String], _ java: JavaProperties) throws -> Int {
   let path = directories.lazy.map { resolveXmlPath($0, fileName) }.first {
     files.fileExists(atPath: $0)
   }
-  if path == nil && !sany174StandardModuleNames.has(getXmlBasename(fileName, ".tla")) {
+  if path == nil && !sany174StandardModuleNames.contains(getXmlBasename(fileName, ".tla")) {
     innerPrintMissingFile(fileName)
     return ExitStatus.success
   }

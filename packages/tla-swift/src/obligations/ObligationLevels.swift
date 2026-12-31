@@ -10,7 +10,7 @@ private func makeStaticInfo(_ level: Int, _ arity: Int) -> LevelInfo {
     params: obligationEmptyParams)
 }
 
-nonisolated(unsafe) let staticInfos: [[LevelInfo]] = [
+let staticInfos: [[LevelInfo]] = [
   [makeStaticInfo(0, 0), makeStaticInfo(0, 1), makeStaticInfo(0, 2), makeStaticInfo(0, 3)],
   [makeStaticInfo(1, 0), makeStaticInfo(1, 1), makeStaticInfo(1, 2), makeStaticInfo(1, 3)],
   [makeStaticInfo(2, 0), makeStaticInfo(2, 1), makeStaticInfo(2, 2), makeStaticInfo(2, 3)],

@@ -733,7 +733,7 @@ func getJavaOverrides(
   return operators
 }
 
-nonisolated(unsafe) let standardDependencies = OrderedMap<String, [String]>([
+let standardDependencies = FrozenMap<String, [String]>([
   (key: "Integers", value: ["Naturals"]),
   (key: "Sequences", value: ["Naturals"]),
   (key: "FiniteSets", value: ["Naturals", "Sequences"]),
@@ -743,7 +743,7 @@ nonisolated(unsafe) let standardDependencies = OrderedMap<String, [String]>([
   (key: "TLCExt", value: ["TLC", "Integers", "Naturals", "Sequences", "FiniteSets"]),
 ])
 
-nonisolated(unsafe) let standardExtends = OrderedMap<String, [String]>([
+let standardExtends = FrozenMap<String, [String]>([
   (key: "Integers", value: ["Naturals"])
 ])
 

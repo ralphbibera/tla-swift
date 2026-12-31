@@ -142,7 +142,7 @@ func getLetDefinition(_ name: String?, _ scope: Scope?) -> Definition? {
   return nil
 }
 
-nonisolated(unsafe) private let standardModules = OrderedSet([
+private let standardModules = Set([
   "FiniteSets",
   "Sequences",
   "Bags",
@@ -434,7 +434,7 @@ func buildCoverage(_ coverage: Coverage, _ environment: Environment, _ primedRan
       ?? environment.configuredDefinitions.get(name)
       ?? environment.replacedDefinitions.get(name)
     let module = definition?.location.range?.module ?? definition?.body.location.range?.module
-    guard let definition, !standardModules.has(module ?? "") else { return nil }
+    guard let definition, !standardModules.contains(module ?? "") else { return nil }
     return CoverageResolved(definition: definition, scope: nil)
   }
 

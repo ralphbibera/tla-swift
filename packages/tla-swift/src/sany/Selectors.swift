@@ -35,7 +35,7 @@ struct SelectorGenerator {
   var isOutOfClauseScope: (AssumeProveNode, Int) -> Bool
 }
 
-private nonisolated(unsafe) let proofStepOperators = OrderedMap<String, String>([
+private let proofStepOperators = FrozenMap<String, String>([
   (key: "$Qed", value: "QED step"),
   (key: "$Pfcase", value: "CASE"),
   (key: "$Have", value: "HAVE"),
