@@ -173,12 +173,10 @@ func runSwiftAudit(
     throw ScriptError("No audit cases found in \(casesDirectory.path)")
   }
   let workerCount = max(1, min(jobs, names.count))
-  let results = try runAuditCases(
-    names: names,
-    casesDirectory: casesDirectory,
-    checkerCommand: checkerCommand,
-    timeout: timeout,
-    jobs: workerCount)
+  let results = try runInParallel(names, jobs: workerCount) { name in
+    try runSingleAuditCase(
+      name: name, casesDirectory: casesDirectory, checkerCommand: checkerCommand, timeout: timeout)
+  }
 
   var okCount = 0
   var falsePassCount = 0
@@ -224,85 +222,6 @@ func runSwiftAudit(
     "SUMMARY total=\(results.count) ok=\(okCount) false_pass=\(falsePassCount) missed_trap=\(missedTrapCount) false_trap=\(falseTrapCount) check=\(checkCount) timeout=\(timeoutCount) nocompile=\(noCompileCount) unexpected=\(unexpectedCount) tla_pass=\(tlaPassCount) tla_violate=\(tlaViolateCount) tla_trap=\(tlaTrapCount) tla_refuse=\(tlaRefuseCount)"
   )
   return !results.contains { $0.verdict.isFailure }
-}
-
-private final class AuditWorkQueue: @unchecked Sendable {
-  // Synchronizes next-case index, results array, and first thrown error across worker threads.
-  private let lock = NSLock()
-  private let names: [String]
-  private var nextIndex = 0
-  private var results: [AuditCaseResult?]
-  private var failure: (any Error)?
-
-  init(names: [String]) {
-    self.names = names
-    self.results = Array(repeating: nil, count: names.count)
-  }
-
-  func next() -> (Int, String)? {
-    lock.lock()
-    defer { lock.unlock() }
-    if failure != nil || nextIndex >= names.count { return nil }
-    let index = nextIndex
-    nextIndex += 1
-    return (index, names[index])
-  }
-
-  func store(_ result: AuditCaseResult, at index: Int) {
-    lock.lock()
-    results[index] = result
-    lock.unlock()
-  }
-
-  func fail(_ error: any Error) {
-    lock.lock()
-    if failure == nil { failure = error }
-    lock.unlock()
-  }
-
-  func finish() throws -> [AuditCaseResult] {
-    lock.lock()
-    defer { lock.unlock() }
-    if let failure { throw failure }
-    return results.compactMap { $0 }
-  }
-}
-
-private func runAuditCases(
-  names: [String],
-  casesDirectory: URL,
-  checkerCommand: [String],
-  timeout: Double,
-  jobs: Int
-) throws -> [AuditCaseResult] {
-  if jobs == 1 {
-    return try names.map { name in
-      try runSingleAuditCase(
-        name: name, casesDirectory: casesDirectory, checkerCommand: checkerCommand, timeout: timeout
-      )
-    }
-  }
-  let queue = AuditWorkQueue(names: names)
-  let group = DispatchGroup()
-  for _ in 0..<jobs {
-    group.enter()
-    DispatchQueue.global(qos: .userInitiated).async {
-      defer { group.leave() }
-      while let (index, name) = queue.next() {
-        do {
-          let result = try runSingleAuditCase(
-            name: name, casesDirectory: casesDirectory, checkerCommand: checkerCommand,
-            timeout: timeout)
-          queue.store(result, at: index)
-        } catch {
-          queue.fail(error)
-          return
-        }
-      }
-    }
-  }
-  group.wait()
-  return try queue.finish()
 }
 
 private func runSingleAuditCase(
