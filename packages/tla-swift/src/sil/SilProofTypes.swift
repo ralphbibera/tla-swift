@@ -18,8 +18,21 @@ extension SilProofMaker {
     }
 
     let open = coverage.openFields(of: nominal)
-    let functions = try findFunctions(nominal, open: open, hasStep: hasStep)
-      .filter { function in !rules.contains { $0 === function } }
+    // A step rule covers the calls that the checker compares, wherever they are written.
+    let paths =
+      hasStep
+      ? findOtherPaths(
+        callableFunctions(module), in: module, stateType: type, stateName: type, excluding: [],
+        isPublicOnly: false) : SilOtherPaths()
+    notes += paths.leftOut.map { "NOT COVERED by this result: \($0)" }
+    let compared = Set(paths.actions.map(\.function.symbol))
+    let returning = Set(paths.actions.filter(\.isReturningState).map(\.function.symbol))
+    let needed = Set(
+      try findFunctions(nominal, open: open, hasStep: hasStep).map(\.symbol)
+    ).union(compared)
+    let functions = coverage.functions.filter { function in
+      needed.contains(function.symbol) && !rules.contains { $0 === function }
+    }
     try checkInits(nominal, functions)
     var made: [String] = []
     var steps = 0
@@ -27,7 +40,9 @@ extension SilProofMaker {
       let goal =
         isObject
         ? try makeObjectGoal(function, nominal, domain, holds)
-        : try makeValueGoal(function, nominal, domain, holds, step: hasStep ? step : nil)
+        : try makeValueGoal(
+          function, nominal, domain, holds, step: hasStep ? step : nil,
+          comparesResult: returning.contains(function.symbol))
       if let goal { made.append(goal.text) }
       if goal?.hasStep == true { steps += 1 }
     }
@@ -172,7 +187,9 @@ extension SilProofMaker {
   }
 
   private func makeValueGoal(
-    _ function: SilFunction, _ nominal: SilNominal, _ domain: String, _ holds: String, step: String?
+    _ function: SilFunction, _ nominal: SilNominal, _ domain: String, _ holds: String,
+    step: String?,
+    comparesResult: Bool
   ) throws -> (text: String, hasStep: Bool)? {
     let type = nominal.name
     let parameters = try readParameters(function, state: nominal)
@@ -195,10 +212,18 @@ extension SilProofMaker {
       }
     }
     let returned = returnedType(function)
-    if returned == type {
-      results.append("(done.k = \"ret\" => \(holds)(done.r))")
-    } else if returned == "Optional<\(type)>" {
-      results.append("((done.k = \"ret\" /\\ done.r.t = \"some\") => \(holds)(done.r.v))")
+    if returned == type || returned == "Optional<\(type)>" {
+      let isOptional = returned != type
+      let value = isOptional ? "done.r.v" : "done.r"
+      var checks = ["\(holds)(\(value))"]
+      if let step, comparesResult {
+        for (index, parameter) in parameters.types.enumerated() where parameter.type == type {
+          checks.append("\(step)(\(parameters.arguments[index]), \(value))")
+          hasStep = true
+        }
+      }
+      let some = isOptional ? " /\\ done.r.t = \"some\"" : ""
+      results.append("((done.k = \"ret\"\(some)) => (\(checks.joined(separator: " /\\ "))))")
     } else if canHold(returned, type) {
       throw SilError(
         description: "\(function.name) returns a \(returned), where proofs don't look for a \(type)"

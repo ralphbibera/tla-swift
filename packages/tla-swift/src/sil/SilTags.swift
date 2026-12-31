@@ -165,7 +165,8 @@ struct SilTags {
         guard
           rest.isEmpty
             || [
-              "contract", "refines", "leadsTo", "range", "values", "maxLength", "loopInvariant", "assume",
+              "contract", "refines", "leadsTo", "range", "values", "maxLength", "loopInvariant",
+              "assume",
             ].contains(tag)
         else {
           throw error

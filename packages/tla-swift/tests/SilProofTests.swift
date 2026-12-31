@@ -513,6 +513,16 @@ final class SilProofTests: XCTestCase {
       account(
         "mutating func one() { balance += 1 }\nmutating func two() { one(); one() }",
         "after.balance <= before.balance + 1"))
+    // The checker compares these calls too, although they are not members.
+    for other in [
+      "func reset(_ account: inout Account) { account = Account() }",
+      "func fresh(_ account: Account) -> Account { Account() }",
+      "extension Account { static func fresh(_ old: Account) -> Account? { Account() } }",
+    ] {
+      try await assertNotProved(account(add, grows) + "\n" + other)
+      try await assertProved(
+        account(add, "before.balance >= 0 || after.balance >= 0 || true") + "\n" + other)
+    }
     assertRefused(
       """
       struct Pair { let x: Int }
