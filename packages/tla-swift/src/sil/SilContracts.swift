@@ -220,14 +220,10 @@ func silentInvariant(_ rule: String, _ text: String) -> (definition: String, con
   ("\(silentPrefix)\(rule) == \(text)", "\\* must be false in some state: \(silentPrefix)\(rule)\n")
 }
 
-/// Looks again for one state in which each rule says something.
-func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> CheckResult) throws
-{
-  guard case .text(let config) = options.config else { return }
-  for line in config.split(separator: "\n") where line.hasPrefix("\\* ") {
-    guard let start = line.range(of: silentPrefix) else { continue }
-    var again = options
-    again.config = .text(config + "INVARIANT \(line[start.lowerBound...])\n")
+extension CheckOptions {
+  /// The same check without anything that a user sees.
+  var silenced: CheckOptions {
+    var again = self
     again.onPrint = { _ in }
     again.onProgress = nil
     again.dump = nil
@@ -235,6 +231,18 @@ func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> 
     again.traceSpec = nil
     again.coverage = nil
     again.isContinued = nil
+    return again
+  }
+}
+
+/// Looks again for one state in which each rule says something.
+func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> CheckResult) throws
+{
+  guard case .text(let config) = options.config else { return }
+  for line in config.split(separator: "\n") where line.hasPrefix("\\* ") {
+    guard let start = line.range(of: silentPrefix) else { continue }
+    var again = options.silenced
+    again.config = .text(config + "INVARIANT \(line[start.lowerBound...])\n")
     let result = try check(again)
     if result.violation?.name != String(line[start.lowerBound...]) {
       throw TlaError(

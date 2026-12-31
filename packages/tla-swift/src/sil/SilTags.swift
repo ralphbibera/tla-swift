@@ -288,7 +288,26 @@ func checkSilSearch(
     if case .violation(let violation) = progress { reported = reported ?? violation }
     try report?(progress)
   }
-  var result = try checkReachesStates(options, check)
+  func search() throws -> CheckResult {
+    if options.isContinued == true, case .text(let config) = options.config {
+      var silent = options.silenced
+      let lines = config.components(separatedBy: "\n")
+      silent.config = .text(
+        lines.filter { !$0.hasPrefix("INVARIANT ") && !$0.hasPrefix("PROPERTY ") }.joined(
+          separator: "\n"))
+      let result = try check(silent)
+      if let message = result.failure?.message,
+        [silSampleMessage, silSearchLimit].contains(where: message.contains)
+      {
+        return result
+      }
+    }
+    return try checkReachesStates(options, check)
+  }
+  var result = try search()
+///
+/// With `-continue`, a search that never ends would report ever longer traces, so it runs without
+/// its rules first to find that out.
   var (narrowed, strict) = (narrowed, strict)
   while let message = result.failure?.message {
     let next: SilModel
@@ -316,7 +335,7 @@ func checkSilSearch(
       of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
     options.config = .text(replacement)
     try bounded(replacement)
-    result = try checkReachesStates(options, check)
+    result = try search()
   }
   // A continued search reports a violation and goes on, so a later one must not hide it.
   if let reported, result.status == .success {
