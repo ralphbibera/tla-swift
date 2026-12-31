@@ -203,6 +203,8 @@ final class SilSoundnessTests: XCTestCase {
       /// @always
       func small() -> Bool { counter < 3 }
       """
-    XCTAssertThrowsError(try check(source)) { XCTAssertTrue($0 is SilError, "\($0)") }
+    let failure = try XCTUnwrap(check(source).result.failure)
+    XCTAssertTrue(failure.message.contains(silReachedMessage), failure.message)
+    XCTAssertTrue(failure.message.contains("register()"), failure.message)
   }
 }

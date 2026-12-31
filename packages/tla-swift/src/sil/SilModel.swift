@@ -5,6 +5,7 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
+  silGeometryModule,
   silSortingModule, silUnorderedModule, silFoundationModule, silValueModule, "\n====\n",
 ].joined(separator: "\n")
 
@@ -20,6 +21,10 @@ struct SilModel {
   var isScheduled = false
   /// The same program with fewer values for each argument, for a search that is too long.
   var narrowed: [SilModel] = []
+  /// Whether the search stops when a call reaches code that can't be translated.
+  var didDefer = false
+  /// The same program without the functions that hold such code.
+  var strict: [SilModel] = []
 }
 
 /// The compiler leaves out an init that it makes itself and that nothing calls.
@@ -974,7 +979,7 @@ private func checkAbstract(
 
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
-  isDeadlockChecked: Bool = false, rung: SilRung = .all,
+  isDeadlockChecked: Bool = false, rung: SilRung = .all, isDeferring: Bool = false,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
@@ -989,11 +994,18 @@ func makeSilModel(
   module.findTaskStarts()
   module.collectClosures()
   var imported: Set<String> = []
-  for (name, fields) in [("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"])]
+  for (name, fields) in [
+    ("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"]), ("CGVector", ["dx", "dy"]),
+  ]
   where module.nominals[name] == nil {
     imported.insert(name)
     module.nominals[name] = SilNominal(
       kind: .structure, name: name, fields: fields.map { ($0, "CGFloat") })
+  }
+  if module.nominals["CGRect"] == nil {
+    imported.insert("CGRect")
+    module.nominals["CGRect"] = SilNominal(
+      kind: .structure, name: "CGRect", fields: [("origin", "CGPoint"), ("size", "CGSize")])
   }
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
   let candidates = callableFunctions(module)
@@ -1055,6 +1067,12 @@ func makeSilModel(
     module.functions[copy.symbol] = copy
   }
   let apart = Set((laws + contracts.map(\.rule)).map(\.symbol))
+  // The orders are a choice of the search, which a rule about the future or about a call that is
+  // stuck would take for a step of the program.
+  let allowsOrder =
+    apart.isEmpty && abstract == nil && !isDeadlockChecked
+    && !tags.properties.values.contains(where: \.isTemporal)
+    && !module.functions.values.contains { !$0.isLibrary && ($0.isAsync || $0.startsChildren) }
   let rules = tagged.filter { !apart.contains($0.symbol) }
   /// Whether the file has no state that a rule looks at.
   let isStateless =
@@ -1160,7 +1178,7 @@ func makeSilModel(
         var resolved = block
         resolved.instructions = block.instructions.map { instruction in
           guard instruction.name == "class_method",
-            let method = silBetween(instruction.text, "#", " :"),
+            let method = silLookedUpMethod(instruction),
             let target = nominal.methods[method]
           else { return instruction }
           return SilInstruction(
@@ -1210,7 +1228,7 @@ func makeSilModel(
   }
 
   let predicates = tagged + ruleNames.compactMap { targets[$0] }
-  let memory = SilTranslator(module)
+  let memory = SilTranslator(module, allowsOrder: allowsOrder)
   func methodAction(_ function: SilFunction, _ types: [(type: String, isInout: Bool)]) -> SilAction
   {
     SilAction(
@@ -1337,7 +1355,8 @@ func makeSilModel(
     }
   }
   func untranslated(_ function: SilFunction) -> String? {
-    let probe = SilTranslator(module)
+    let probe = SilTranslator(
+      module, allowsOrder: allowsOrder, isDeferring: isDeferring, probed: function.symbol)
     _ = probe.operatorName(function.symbol)
     do {
       try probe.translateReachable()
@@ -1351,7 +1370,8 @@ func makeSilModel(
     let body = findReachable([function.symbol], in: module)
     do {
       try checkSilConcurrency(body)
-      let probe = SilTranslator(module)
+      let probe = SilTranslator(
+        module, allowsOrder: allowsOrder, isDeferring: isDeferring, probed: function.symbol)
       _ = probe.operatorName(function.symbol)
       for start in try findGlobalStarts(globalSymbols(body), in: module, probe) {
         _ = probe.operatorName(start.function.symbol)
@@ -1425,13 +1445,13 @@ func makeSilModel(
   let overlaps = candidateActions.contains { module.canOverlap($0.function) }
   var actions = candidateActions
   var unmade: Set<String> = []
-  var translator = SilTranslator(module)
+  var translator = SilTranslator(module, allowsOrder: allowsOrder, isDeferring: isDeferring)
   var values = SilValues(
     module, translator, returned: [], opened: opened, imported: imported,
     strings: stringCount, rung: rung, reducesPlainValues: overlaps)
   var domains: [[SilDomain]] = []
   while true {
-    translator = SilTranslator(module)
+    translator = SilTranslator(module, allowsOrder: allowsOrder, isDeferring: isDeferring)
     translator.symmetricCases = symmetricCases
     let returned =
       abstract == nil
@@ -1702,6 +1722,7 @@ func makeSilModel(
     + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
     + (hasChildren ? ["SilChildren"] : [])
   if !apart.isEmpty { variables.append(silTried) }
+  if translator.usesOrder { variables.append(silOrderVariable) }
   let isOrderChecked = isScheduled && tags.linearizable != nil
   if isOrderChecked {
     guard apart.isEmpty else {
@@ -1909,6 +1930,7 @@ func makeSilModel(
           keepsObjects && translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H")
       }
     }
+    if translator.usesOrder { updates.append("\(silOrderVariable)' \\in \(silOrders)") }
     return updates
   }
   for (action, sets) in zip(actions, domains) {
@@ -1996,6 +2018,7 @@ func makeSilModel(
         + (apart.isEmpty ? [] : [silTried]))
   }
   var starting = ["(\(initial.joined(separator: " \\/ ")))"] + pools.map { "\($0.value) = {}" }
+  if translator.usesOrder { starting.insert("\(silOrderVariable) \\in \(silOrders)", at: 0) }
   if !apart.isEmpty { starting.append("\(silTried) = <<>>") }
   if isScheduled { starting += ["SilStarted = 0", "SilTasks = \(schedule.initialTasks)"] }
   if hasChildren { starting.append("SilChildren = SilNoChildren") }
@@ -2511,6 +2534,15 @@ func makeSilModel(
       "NOT COVERED by this result: weak references that become nil, because the heap retains objects"
     )
   }
+  if translator.usesOrder {
+    notes.append(
+      "NOT COVERED by this result: some orders of a set or dictionary with more than 3 elements, and of several with different elements"
+    )
+  }
+  if translator.choosesSystem {
+    notes.append(
+      "NOT COVERED by this result: code for other versions of the system, behind #available")
+  }
   if translator.usesUnmanaged {
     notes.append(
       "NOT COVERED by this result: dangling unowned(unsafe) references, because the heap retains objects"
@@ -2669,5 +2701,5 @@ func makeSilModel(
   }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
-    canNarrow: canNarrow, isScheduled: isScheduled)
+    canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer)
 }

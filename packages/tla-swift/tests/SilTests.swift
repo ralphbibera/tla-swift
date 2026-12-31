@@ -626,4 +626,102 @@ final class SilTests: XCTestCase {
       "(extension in Program):Swift.StringProtocol.contains<A where A1: Swift.StringProtocol>(A1) -> Swift.Bool"
     XCTAssertNil(silStringEffect(portableSignature(own), type: "String", source: "String"))
   }
+
+  func testTriesEveryOrderOfASet() throws {
+    let source = """
+      struct Picker {
+        var last = 0
+        mutating func pick() { for number in Set([4, 7, 9]) { last = number } }
+      }
+      /// @always
+      func valid(_ p: Picker) -> Bool { p.last != LAST }
+      """
+    for last in ["4", "7", "9"] {
+      let model = source.replacingOccurrences(of: "LAST", with: last)
+      XCTAssertEqual(try check(model, calls: 1).violation?.name, "valid")
+    }
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LAST", with: "5"), calls: 1).status, .success)
+    try checkRefusal(
+      """
+      struct Budget {
+        var left = 3
+        mutating func spend() {
+          left = 3
+          for cost in Set([1, 2]) { precondition(left > 0); left -= cost + 1 }
+        }
+      }
+      /// @always
+      func valid(_ b: Budget) -> Bool { true }
+      """, "Swift traps")
+    XCTAssertThrowsError(
+      try check(
+        source.replacingOccurrences(of: "LAST", with: "5").replacingOccurrences(
+          of: "@always", with: "@eventually")))
+  }
+
+  func testStopsAtUnsupportedCodeOnlyWhenACallReachesIt() throws {
+    let source = """
+      import Foundation
+      struct Label {
+        var text = "a"
+        mutating func change(_ isFancy: Bool) { if isFancy && text == "z" { text = text.capitalized } else { text = "b" } }
+        mutating func keep() { text = "NEXT" }
+      }
+      /// @always
+      func valid(_ l: Label) -> Bool { l.text != "RULE" }
+      """
+    let safe = source.replacingOccurrences(of: "NEXT", with: "c")
+    XCTAssertEqual(try check(safe).status, .success)
+    XCTAssertEqual(
+      try check(safe.replacingOccurrences(of: "RULE", with: "b")).violation?.name, "valid")
+
+    let reaching = source.replacingOccurrences(of: "NEXT", with: "z")
+    try checkRefusal(reaching, "what a call reached: Label.change")
+    let file = directory.appendingPathComponent("Source.swift")
+    let model = try compileSil([file.path], calls: 2)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { model.modules[$0] }
+    var notes: [String] = []
+    let result = try checkSilSearch(
+      options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
+      isRestarting: { next, _ in notes = next.notes }, bounded: { _ in })
+    XCTAssertEqual(result.status, .success)
+    XCTAssertTrue(
+      notes.contains { $0.hasPrefix("NOT COVERED") && $0.contains("Label.change") }, "\(notes)")
+  }
+
+  func testCallsTheMethodOfTheObjectsOwnClass() throws {
+    try checkBug(
+      """
+      class Fee { func cost(_ n: Int) -> Int { n }; func cost(_ s: String) -> Int { 100 } }
+      class Double: Fee { override func cost(_ n: Int) -> Int { super.cost(n) * 2 } }
+      struct Bill {
+        var total = 0
+        mutating func pay(_ isDouble: Bool) { let fee: Fee = isDouble ? Double() : Fee(); total = fee.cost(3) }
+      }
+      /// @always
+      func valid(_ b: Bill) -> Bool { b.total <= 6 }
+      """, "super.cost(n) * 2", "super.cost(n) * 3")
+  }
+
+  func testComparesTypes() throws {
+    try checkBug(
+      """
+      protocol Shape {}
+      struct Square: Shape {}
+      struct Circle: Shape {}
+      struct Canvas {
+        var squares = 0
+        mutating func draw(_ isSquare: Bool) {
+          let shape: any Shape = isSquare ? Square() : Circle()
+          if type(of: shape) == Square.self { squares = 1 } else if squares == 1 { squares = 0 }
+        }
+        var name: String { squares == 1 ? String(describing: Square.self) : "\\(Circle.self)" }
+      }
+      /// @always
+      func valid(_ c: Canvas) -> Bool { (c.name == "Square") == (c.squares == 1) }
+      """, "String(describing: Square.self)", "String(describing: Circle.self)")
+  }
 }

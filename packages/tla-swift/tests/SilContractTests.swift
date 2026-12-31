@@ -138,7 +138,7 @@ final class SilContractTests: XCTestCase {
     let wrong = try check(source)
     XCTAssertEqual(wrong.violation?.name, "even")
     XCTAssertEqual(
-      try lastState(wrong), "/\\ state = [n |-> 0] /\\ tried = [even |-> [x |-> 7]]")
+      try lastState(wrong), "/\\ tried = [even |-> [x |-> 7]] /\\ state = [n |-> 0]")
     let right = source.replacingOccurrences(of: "4...7", with: "4...6")
     XCTAssertEqual(try check(right).distinctStates, 3)
     XCTAssertEqual(

@@ -21,7 +21,10 @@ private func silLockCall(_ text: String) -> String? {
   return nil
 }
 
-private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
+private let silNewArrays: Set<String> = [
+  "@$ss27_allocateUninitializedArrayySayxG_BptBwlF",
+  "@$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
+]
 
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
@@ -65,13 +68,13 @@ private let silDictionaryAccessors = [
 
 /// Whether calls to a library function never use its body.
 func isSilDescribed(_ symbol: String) -> Bool {
-  return isSilConcurrency(symbol) || symbol == silNewLock || symbol == silNewArray
+  return isSilConcurrency(symbol) || symbol == silNewLock || silNewArrays.contains(symbol)
     || silArrayAccessors.contains(symbol)
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
     || silFoundationLibrary[symbol] != nil
     || silDictionaryAccessors[symbol] != nil || silPureCalls[symbol] != nil
-    || silOrderRefusal(symbol) != nil
+    || silOrderRefusal(symbol) != nil || silOrderedIterators[symbol] != nil
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
@@ -233,6 +236,15 @@ final class SilTranslator {
   private(set) var sleeps = false
   private(set) var readsCancellation = false
   private(set) var usesUnmanaged = false
+  private(set) var choosesSystem = false
+  /// Whether the search tries the orders of a set or dictionary.
+  let allowsOrder: Bool
+  private(set) var usesOrder = false
+  /// Whether code that can't be translated stops the search only when a call reaches it.
+  let isDeferring: Bool
+  /// A function that is left out when it can't even start.
+  private let probed: String?
+  fileprivate(set) var didDefer = false
   private(set) var skipsMemoryPressure = false
   private(set) var definitions: [String] = []
   private(set) var declarations: [String] = []
@@ -248,9 +260,20 @@ final class SilTranslator {
 
   private let prefix: String
 
-  init(_ module: SilModule, prefix: String = "") {
+  init(
+    _ module: SilModule, prefix: String = "", allowsOrder: Bool = false, isDeferring: Bool = false,
+    probed: String? = nil
+  ) {
     self.prefix = prefix
+    self.isDeferring = isDeferring
+    self.probed = probed
+    self.allowsOrder = allowsOrder
     self.module = module
+  }
+
+  /// `entry` is the function whose first block this is about, if it is one.
+  fileprivate func canDefer(_ entry: String?) -> Bool {
+    isDeferring && (entry == nil || entry != probed)
   }
 
   // MARK: Memory
@@ -789,7 +812,11 @@ final class SilTranslator {
     }
 
     func run() throws {
-      blocks = try function.splitSuspensions(isRule: owner.rules.contains(function.symbol))
+      blocks = try function.splitSuspensions(isRule: owner.rules.contains(function.symbol)).map {
+        guard let chosen = $0.branchForThisSystem else { return $0 }
+        owner.choosesSystem = true
+        return chosen
+      }
       guard let entry = blocks.first else { throw fail("has no body") }
       var count = -1
       while count != finishing.count {
@@ -900,10 +927,16 @@ final class SilTranslator {
         output = ""
         do {
           try translate(block)
-        } catch let error as SilError where function.isForeign || owner.isConditional {
+        } catch let error as SilError
+          where function.isForeign || owner.isConditional
+          || owner.canDefer(isEntry ? function.symbol : nil)
+        {
           let message = error.description.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-          output = "Assert(FALSE, \"tla-swift can't model \(message)\")"
+          let isExpected = function.isForeign || owner.isConditional
+          if !isExpected { owner.didDefer = true }
+          output =
+            "Assert(FALSE, \"\(isExpected ? "tla-swift can't model " : silReachedMessage)\(message)\")"
         }
         let parameters = isEntry ? head : block.parameters.map { "v\($0.id)" } + inputs(block.label)
         let name = isEntry ? prefix : "\(prefix)_\(block.label)"
@@ -1743,6 +1776,15 @@ final class SilTranslator {
         Entry(dictionary: dictionary, key: key, slot: slot, isOptional: isOptional))
     }
 
+    /// The elements of a set or dictionary in the order that this step of the search tries.
+    private func ordered(_ type: String, _ value: String) throws -> String {
+      guard owner.allowsOrder, let sequence = silOrderedSequence(type) else {
+        throw fail(silChangingOrder)
+      }
+      owner.usesOrder = true
+      return sequence.replacingOccurrences(of: "$0", with: value)
+    }
+
     func requireLibraryEquality(_ types: [String]) throws {
       if let type = owner.typeWithOwnEquality(in: types) {
         throw fail(
@@ -1784,6 +1826,11 @@ final class SilTranslator {
       {
         throw fail("the indices of a Substring are not translated yet")
       }
+      if instruction.name.hasPrefix("struct"),
+        text.contains("#_StringGuts.") || text.contains("#_StringObject.")
+      {
+        throw fail("the storage of a String is not translated yet")
+      }
       switch instruction.name {
       case "integer_literal":
         let number = silSplit(text).last ?? ""
@@ -1815,7 +1862,41 @@ final class SilTranslator {
           return
         }
         symbols[id] = .constant(literal)
-      case "metatype": symbols[id] = .nothing
+      case "metatype":
+        guard let type = silBetween(text + "\u{0}", "$@thick ", ".Type\u{0}") else {
+          symbols[id] = .nothing
+          return
+        }
+        symbols[id] = typeName(concrete(type))
+      case "value_metatype":
+        let parts = silSplit(text)
+        guard let type = silBetween(parts[0] + "\u{0}", "$@thick ", ".Type\u{0}").map(concrete)
+        else { throw fail(text) }
+        guard owner.module.nominals[type]?.kind == .object else {
+          guard
+            owner.module.nominals[type] != nil || SilTranslator.isScalar(type)
+              || type.hasPrefix("(")
+          else {
+            throw fail("the type of a value of \(type) is not translated yet")
+          }
+          symbols[id] = typeName(type)
+          return
+        }
+        guard
+          owner.classes(under: type).allSatisfy({
+            owner.module.nominals[$0]?.generics.isEmpty == true
+          })
+        else { throw fail("the type of an object of a generic class is not translated yet") }
+        bind(instruction, objectClass(try value(ids[0])))
+      case "existential_metatype":
+        guard !text.contains(" : $AnyObject"), !text.contains(" : $*AnyObject") else {
+          throw fail("the type of an AnyObject is not translated yet")
+        }
+        bind(instruction, "\(try value(ids[0])).t")
+      case "open_existential_metatype":
+        let type = try value(ids[0])
+        bind(instruction, type)
+        opened[id] = "v\(id)"
       case "objc_method" where silLockCall(text) != nil,
         "class_method" where silLockCall(text) != nil:
         symbols[id] = .function(silLockCall(text) ?? "")
@@ -1895,6 +1976,7 @@ final class SilTranslator {
           }
           symbols[id] = .address(
             ["_value", "native", "_rawValue"].contains(field) && !isDeclaredField(text)
+              || text.contains("#DefaultStringInterpolation._storage")
               ? base : base.adding(.field(field)))
         }
       case "struct_extract":
@@ -1945,10 +2027,12 @@ final class SilTranslator {
         symbols[id] = .address(target)
       case "begin_apply": try translateYield(instruction)
       case "init_existential_metatype":
-        // A type is known by its name.
-        let type = silBetween(text, "$@thick ", ".Type") ?? silBetween(text, "$@thin ", ".Type")
-        guard let type else { throw fail(text) }
-        symbols[id] = .constant("\"\(concrete(type))\"")
+        if case .nothing = try symbol(ids[0]) {
+          guard let type = silBetween(text, "$@thin ", ".Type") else { throw fail(text) }
+          symbols[id] = typeName(concrete(type))
+        } else {
+          symbols[id] = try symbol(ids[0])
+        }
       case "init_existential_ref" where text.hasSuffix(", $any Actor"):
         // Only `hop_to_executor` uses it, and it needs no more than the object.
         symbols[id] = try symbol(ids[0])
@@ -2037,6 +2121,24 @@ final class SilTranslator {
           throw fail("a protocol requirement called on \(type) is not translated yet")
         }
         symbols[id] = try comparison(operation, String(requirement.prefix { $0 != "." }), type)
+      case "class_method", "super_method":
+        guard let method = silLookedUpMethod(instruction) else { throw fail(text) }
+        let own = method.prefix { $0 != "." }
+        let targets = owner.module.implementations(method)
+        guard let first = targets.first else {
+          throw fail("the method \(method.prefix { $0 != ":" }) of a class is not translated yet")
+        }
+        if targets.allSatisfy({ $0.symbol == first.symbol }) {
+          symbols[id] = .function(first.symbol)
+          return
+        }
+        guard instruction.name == "class_method", !function.type.contains("@dynamic_self"),
+          targets.allSatisfy({ owner.module.nominals[$0.tag]?.generics.isEmpty == true })
+        else { throw fail("a call to a method of a superclass of \(own) is not translated yet") }
+        let receiver = try value(ids[0])
+        let isType = method.contains("!allocator") || method.contains("(\(own).Type)")
+        output += "LET v\(id) == \(isType ? receiver : objectClass(receiver)) IN\n  "
+        symbols[id] = .witness("v\(id)", targets)
       case "partial_apply":
         guard case .function(let target) = try symbol(ids[0]) else { throw fail(text) }
         let list =
@@ -2271,6 +2373,14 @@ final class SilTranslator {
       }
     }
 
+    /// A type is known by its name.
+    private func typeName(_ type: String) -> Symbol {
+      guard !type.contains("@"), !type.contains("\""),
+        !SilTranslator.genericNames(function.type).contains(type)
+      else { return .unsupported("the type \(type) as a value is not translated yet") }
+      return .constant("\"\(type)\"")
+    }
+
     func existentialTag(_ type: String) throws -> String {
       guard !type.contains("@opened"), !type.contains("\""), !type.hasPrefix("Optional<"),
         owner.module.nominals[type]?.kind != .object
@@ -2491,7 +2601,7 @@ final class SilTranslator {
         symbols[instruction.results[0]] = .constant("0")
         return
       }
-      if base == silNewArray {
+      if silNewArrays.contains(base) {
         guard let count = Int(try value(arguments[0])) else { throw fail(text) }
         let root = "c\(instruction.results[0])"
         current[root] =
@@ -2509,7 +2619,10 @@ final class SilTranslator {
           }
         }
         guard let sorts else {
-          throw fail("the order of the elements of a set is not translated yet")
+          bind(
+            instruction,
+            try ordered(typeArguments(text).dropFirst().first ?? "", try value(arguments[0])))
+          return
         }
         strictSorts.formUnion(sorts)
         bind(
@@ -2529,6 +2642,21 @@ final class SilTranslator {
           return
         }
       }
+      if let kind = silOrderedIterators[base], let last = arguments.last {
+        let generics = typeArguments(text)
+        try requireLibraryEquality(Array(generics.prefix(1)))
+        let type = kind.replacingOccurrences(of: "$", with: generics.joined(separator: ", "))
+        try finish(instruction, arguments, try ordered(type, try value(last)))
+        return
+      }
+      if base == "@$sSlsE5first7ElementQzSgvg", let last = arguments.last,
+        case let type = typeArguments(text).first ?? "", silAnySequence(type) != nil
+      {
+        let all = try ordered(type, try value(last))
+        let first = "[t |-> \"some\", v |-> Head(\(all))]"
+        try finish(instruction, arguments, "(IF Len(\(all)) = 0 THEN SilNone ELSE \(first))")
+        return
+      }
       if let reason = silOrderRefusal(base) { throw fail(reason) }
       if let kind = silPureCalls[base] {
         if kind.usesKeys {
@@ -2545,8 +2673,11 @@ final class SilTranslator {
         for argument in arguments { symbols[argument] = try withoutThunk(self.symbol(argument)) }
       }
       if let loop = silClosureLoop(base) {
-        if loop.unordered == nil, silAnySequence(typeArguments(text).first ?? "") != nil {
-          throw fail(silChangingOrder)
+        let type = typeArguments(text).first ?? ""
+        if loop.unordered == nil, silAnySequence(type) != nil {
+          guard loop.canFollowAnyOrder else { throw fail(silChangingOrder) }
+          try call(loop, arguments, instruction)
+          return
         }
         if try canLoop(arguments, loop) {
           try call(loop, arguments, instruction)
@@ -2575,6 +2706,16 @@ final class SilTranslator {
       if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ") {
         try requireLibraryEquality(
           base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types)
+      }
+      if base == "@$sSS10describingSSx_tclufC" {
+        try finish(
+          instruction, arguments, try describe(types.first ?? "", try value(arguments[0])))
+        return
+      }
+      if base == "@$ss26DefaultStringInterpolationV06appendC0yyxlF", let last = arguments.last {
+        let text = try describe(types.first ?? "", try value(arguments[0]))
+        try finish(instruction, arguments, "(\(try value(last)) \\o \(text))", changing: last)
+        return
       }
       if let effect = silEffect(
         base, type: types.first ?? "", source: types.dropFirst().first ?? "")
@@ -3093,10 +3234,44 @@ final class SilTranslator {
     /// Whether an object belongs to a class. Its own class is not known when a function made it for
     /// a type that it was given.
     func isObject(_ object: String, of type: String) -> String {
-      let own = "\(current["h"] ?? "h")[\(object)].cls"
       let names = owner.classes(under: type).map { "\"\($0)\"" }.joined(separator: ", ")
+      return "(\(objectClass(object)) \\in {\(names)})"
+    }
+
+    private func objectClass(_ object: String) -> String {
+      let own = "\(current["h"] ?? "h")[\(object)].cls"
       return
-        "(IF \(own) = \"?\" THEN Assert(FALSE, \"tla-swift doesn't know the class of an object\") ELSE \(own) \\in {\(names)})"
+        "(IF \(own) = \"?\" THEN Assert(FALSE, \"tla-swift doesn't know the class of an object\") ELSE \(own))"
+    }
+
+    /// The text that `String(describing:)` and an interpolation make of a value without a
+    /// description of its own.
+    private func describe(_ type: String, _ value: String) throws -> String {
+      if type.hasSuffix("?") { return try describe("Optional<\(type.dropLast())>", value) }
+      if let text = silInterpolated(type) {
+        return text.replacingOccurrences(of: "$0", with: value)
+      }
+      if type.hasSuffix(".Type") { return "SilTypeName(\(value), FALSE)" }
+      if type.hasPrefix("Optional<"), let inner = silArguments(type).first,
+        inner == "Bool" || integerBitWidth(inner) != nil
+      {
+        let text = try describe(inner, "\(value).v")
+        return "(IF \(value).t = \"none\" THEN \"nil\" ELSE \"Optional(\" \\o \(text) \\o \")\")"
+      }
+      let ownText = [
+        "CustomStringConvertible.description!getter", "TextOutputStreamable.write",
+        "CustomDebugStringConvertible.debugDescription!getter",
+      ]
+      guard let nominal = owner.module.nominals[type], nominal.kind == .enumeration,
+        !nominal.isObjC, !type.contains("<"),
+        !ownText.contains(where: {
+          owner.module.dispatch.methods[$0]?.contains { $0.tag == type } == true
+        }),
+        !owner.symmetricCases.keys.contains(where: { $0.hasPrefix("\(type).") })
+      else { throw fail("the text of a value of \(type) is not translated yet") }
+      let filled = nominal.cases.filter { $0.payload != nil }.map { "\"\($0.name)\"" }
+      return
+        "(IF \(value).t \\in {\(filled.joined(separator: ", "))} THEN Assert(FALSE, \"tla-swift can't model the text of an enum case with values\") ELSE \(value).t)"
     }
 
     private func closureReturnsByAddress(_ closure: SilFunction) -> Bool {
@@ -3194,7 +3369,7 @@ final class SilTranslator {
       else { throw fail("a closure that is not written here is not translated yet") }
       let generics = typeArguments(text)
       let type = generics.first ?? ""
-      guard loop.accepts(type) else {
+      guard loop.accepts(type) || silAnySequence(type) != nil else {
         throw fail("calling a closure for each element of \(type) is not translated yet")
       }
       let source = try value(last)
@@ -3205,7 +3380,9 @@ final class SilTranslator {
         try finish(instruction, arguments, result)
         return
       }
-      guard let elements = silElements(type), let element = silElementType(type),
+      let isUnordered = silAnySequence(type) != nil
+      guard let elements = isUnordered ? try ordered(type, "$0") : silElements(type),
+        let element = silElementType(type),
         let (target, captured) = closureParts(try symbol(arguments[closureIndex]))
       else { throw fail("calling a closure for each element of \(type) is not translated yet") }
       let sourcePlace = loop.shouldWriteSource ? try place(last) : nil
@@ -3800,6 +3977,10 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .nothing
         return
       }
+      if name == "is_same_metatype" {
+        bind(instruction, "(\(try value(ids[0])) = \(try value(ids[1])))")
+        return
+      }
       if name == "canBeClass", let element = silBetween(instruction.text, "<", ">").map(concrete),
         ["Any", "String"].contains(element) || SilTranslator.isScalar(element)
       {
@@ -4071,5 +4252,31 @@ extension SilFunction {
         throw SilError(description: "loops in \(name) are not translated yet")
       }
     }
+  }
+}
+
+extension SilBlock {
+  /// The block without the branch that `#available` does not take on this system.
+  fileprivate var branchForThisSystem: SilBlock? {
+    guard let last = instructions.last, last.name == "cond_br", let answer = last.operands.first,
+      let call = instructions.first(where: { $0.results == [answer] && $0.name == "apply" }),
+      let callee = instructions.first(where: { $0.results == call.operands.prefix(1).map { $0 } }),
+      callee.text.hasPrefix("@$ss26_stdlib_isOSVersionAtLeast")
+        || callee.text.hasPrefix("@$ss042_stdlib_isOSVersionAtLeastOrVariantVersion")
+    else { return nil }
+    let version = call.operands.dropFirst().prefix(3).compactMap { id in
+      instructions.first { $0.results == [id] && $0.name == "integer_literal" }
+        .flatMap { silSplit($0.text).last }.flatMap { Int($0) }
+    }
+    let branches = silSplit(last.text)
+    guard version.count == 3, branches.count == 3 else { return nil }
+    let isAvailable = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+      OperatingSystemVersion(
+        majorVersion: version[0], minorVersion: version[1], patchVersion: version[2]))
+    var chosen = self
+    chosen.instructions[instructions.count - 1] = SilInstruction(
+      results: [], name: "br", text: branches[isAvailable ? 1 : 2], isTupleResult: false)
+    chosen.instructions.removeAll { $0.results == [answer] }
+    return chosen
   }
 }

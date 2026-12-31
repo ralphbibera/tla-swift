@@ -42,7 +42,8 @@ The checker models text made of printable ASCII, tabs and ordinary line breaks. 
 - `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
 - `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
 - The indices of a `Substring` are refused. Make a `String` from it first.
-- `String(format:)`, `capitalized`, and printing a `Double` or an array are refused.
+- `String(format:)`, `capitalized`, and printing a `Double`, an array or an enum case with values are refused.
+- Bytes in `utf8` and `String(decoding:as:)` work for ASCII.
 
 ## Numbers in text
 
@@ -50,13 +51,15 @@ The checker models text made of printable ASCII, tabs and ordinary line breaks. 
 
 ## Sets and dictionaries
 
-Swift picks the order of a set or dictionary anew in every run, so a loop over one is refused. Sort it first. These calls work without an order:
+Swift picks the order of a set or dictionary anew in every run. A loop, `map`, `forEach`, `first` or `Array(_:)` over one is checked in every order of up to 3 elements, and in 6 of the orders of more. The trace shows the order as `SilOrder`, and a `NOT COVERED` line names the orders that were not tried. Such a loop is refused in async code, in rules about the future, in contracts and with `-checkDeadlock`.
 
-- `filter`, `mapValues`, `compactMapValues`, `merge`, `Dictionary(grouping:by:)`, `contains(where:)` and `allSatisfy`.
-- `reduce` over at most 6 elements, when every order gives the same result.
-- `sorted(by:)`, `min(by:)`, `max(by:)` and `first(where:)`, when only one answer is possible.
+These calls do not try orders:
 
-The check stops when the answer depends on the order. Here two entries tie.
+- `filter`, `mapValues`, `compactMapValues`, `merge`, `Dictionary(grouping:by:)`, `contains(where:)` and `allSatisfy` never depend on one.
+- `reduce` takes at most 6 elements, when every order gives the same result.
+- `sorted(by:)`, `min(by:)`, `max(by:)` and `first(where:)` work when only one answer is possible.
+
+For those, the check stops when the answer depends on the order. Here two entries tie.
 
 Save this as `Poll.swift`.
 
@@ -86,7 +89,15 @@ This command exits with status 14.
 
 A closure that sorts, compares, merges or groups elements, or that runs over a set or dictionary, can't throw or change anything outside it. The check stops if it does. `sort(by:)` also stops when the closure is not a strict order, such as `$0 >= $1` with equal elements.
 
+## Types and system versions
+
+- `type(of:)`, `T.self == U.self`, `ObjectIdentifier` and `String(describing: T.self)` compare and name types. The type of an `AnyObject` and of an object of a generic class are refused, and so is the name of a generic type.
+- `#available` takes the branch that runs on the system where you check. A `NOT COVERED` line says that the other branch was not checked.
+- `CGRect` supports its edges, size, `contains(_:)`, `insetBy(dx:dy:)` and `offsetBy(dx:dy:)`. `union`, `intersection`, `integral` and `null` are refused.
+
 ## Unsupported calls
+
+A function that starts with an unsupported call is left out, as below. When the call is behind a condition, the search goes on until a call reaches it. Then it starts again without that function, and prints the reason in a line that starts with `tla-swift starts again`.
 
 If an action cannot be translated, the checker may leave it out. Here the only action uses an unsupported library function, so the command exits with status 255.
 

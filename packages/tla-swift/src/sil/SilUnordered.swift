@@ -42,6 +42,14 @@ let silUnorderedModule = #"""
   SilOnly(found) ==
     IF found = {} THEN SilNone ELSE IF Cardinality(found) = 1 THEN [t |-> "some", v |-> (CHOOSE silItem \in found : TRUE)]
     ELSE Assert(FALSE, "tla-swift can't model which of several elements of a set or dictionary comes first")
+  RECURSIVE SilPermuted(_, _)
+  SilPermuted(s, order) ==
+    IF Len(s) < 2 THEN s
+    ELSE LET at == (order % Len(s)) + 1
+         IN <<s[at]>> \o SilPermuted(SubSeq(s, 1, at - 1) \o SubSeq(s, at + 1, Len(s)), order \div Len(s))
+  SilKeysIn(set, order) == SilPermuted(SilAnyOrder(set), order)
+  SilPairsIn(d, order) == LET keys == SilKeysIn(DOMAIN d, order) IN [silI \in 1..Len(keys) |-> <<keys[silI], d[keys[silI]]>>]
+  SilValuesIn(d, order) == LET keys == SilKeysIn(DOMAIN d, order) IN [silI \in 1..Len(keys) |-> d[keys[silI]]]
   SilSame(results) ==
     IF Cardinality(results) = 1 THEN CHOOSE silItem \in results : TRUE
     ELSE Assert(FALSE, "tla-swift can't model a result that depends on the order of a set or dictionary")
@@ -69,6 +77,7 @@ func silElementType(_ type: String) -> String? {
   if ["Range<Int>", "ClosedRange<Int>", "StrideTo<Int>", "StrideThrough<Int>"].contains(type) {
     return "Int"
   }
+  if type == "IndexSet" { return "Int" }
   if isSilText(type) { return "Character" }
   if type == "String.UTF8View" { return "UInt8" }
   guard let open = type.firstIndex(of: "<"), type.hasSuffix(">") else { return nil }
@@ -77,7 +86,8 @@ func silElementType(_ type: String) -> String? {
   case "Array", "ContiguousArray", "ArraySlice", "Set", "Repeated", "EmptyCollection":
     return arguments[0]
   case "Dictionary": return "(\(arguments.joined(separator: ", ")))"
-  case "ReversedCollection": return silElementType(arguments[0])
+  case "ReversedCollection", "PrefixSequence", "DropFirstSequence":
+    return silElementType(arguments[0])
   case "FlattenSequence": return silElementType(arguments[0]).flatMap(silElementType)
   case "EnumeratedSequence": return silElementType(arguments[0]).map { "(Int, \($0))" }
   case "Zip2Sequence":
@@ -112,6 +122,16 @@ func silPairs(_ type: String) -> String? {
 }
 
 func silUnorderedEffect(_ symbol: String, type: String, source: String) -> SilEffect? {
+  if type == "IndexSet", symbol.hasPrefix("@$ss10SetAlgebraPs") {
+    let isMade =
+      symbol == "@$ss10SetAlgebraPsEyxqd__ncSTRd__7ElementQyd__ACRtzlufC"
+      || symbol == "@$ss10SetAlgebraPs7ElementQz012ArrayLiteralC0RtzrlE05arrayE0xAFd_tcfC"
+    guard isMade, let elements = source.isEmpty ? "$0" : silElements(source) else { return nil }
+    let set = "SilToSet(\(elements))"
+    return SilEffect(
+      refuse: "\\E silI \\in \(set) : silI < 0", refusal: silNegativeIndex, result: set)
+  }
+  if symbol.contains("Foundation.IndexSet") { return silIndexSetEffect(symbol) }
   switch symbol {
   case "@$sSD4KeysV5countSivg": return SilEffect(result: "Cardinality($0)")
   case "@$sSD4KeysV7isEmptySbvg": return SilEffect(result: "($0 = {})")
@@ -127,15 +147,39 @@ func silUnorderedEffect(_ symbol: String, type: String, source: String) -> SilEf
   }
 }
 
+/// The iterators that go over a set or dictionary, and the type that they go over.
+let silOrderedIterators = [
+  "@$sSD12makeIteratorSD0B0Vyxq__GyF": "Dictionary<$>",
+  "@$sSD4KeysV12makeIteratorAB0C0Vyxq___GyF": "Dictionary<$>.Keys",
+  "@$sSD6ValuesV12makeIteratorAB0C0Vyxq___GyF": "Dictionary<$>.Values",
+  "@$sSh12makeIteratorSh0B0Vyx_GyF": "Set<$>",
+  "@$sSD4KeysVyxq__GSTsST12makeIterator0C0QzyFTW": "Dictionary<$>.Keys",
+  "@$sSD6ValuesVyxq__GSTsST12makeIterator0C0QzyFTW": "Dictionary<$>.Values",
+]
+
+/// The variable that says in which order the next call sees the elements of its sets.
+let silOrderVariable = "SilOrder"
+
+/// Enough for every order of three elements.
+let silOrders = "0..5"
+
+/// The elements of an unordered collection in the order that `silOrderVariable` picks. The keys,
+/// values and pairs of one dictionary have the same order.
+func silOrderedSequence(_ type: String) -> String? {
+  if let set = silUnordered(type) { return "SilKeysIn(\(set), \(silOrderVariable))" }
+  guard silAnySequence(type) != nil else { return nil }
+  return type.hasSuffix(">.Values")
+    ? "SilValuesIn(($0).silDictionary, \(silOrderVariable))"
+    : "SilPairsIn($0, \(silOrderVariable))"
+}
+
 let silChangingOrder =
   "the order of a set or dictionary changes in every run, so going over it is not translated yet; sort it first"
 
 /// Why a library function that has another result in every run can't be checked.
 func silOrderRefusal(_ symbol: String) -> String? {
   switch symbol {
-  case "@$sSD12makeIteratorSD0B0Vyxq__GyF", "@$sSD4KeysV12makeIteratorAB0C0Vyxq___GyF",
-    "@$sSD6ValuesV12makeIteratorAB0C0Vyxq___GyF", "@$sSh12makeIteratorSh0B0Vyx_GyF",
-    "@$sSh8popFirstxSgyF":
+  case "@$sSh8popFirstxSgyF":
     return silChangingOrder
   case "@$sSMsSkRzrlE7shuffleyyF", "@$sSTsE8shuffledSay7ElementQzGyF",
     "@$sSlsE13randomElement0B0QzSgyF", "@$sSb6randomSbyFZ",
@@ -145,3 +189,39 @@ func silOrderRefusal(_ symbol: String) -> String? {
   default: return nil
   }
 }
+
+/// An IndexSet is a set of numbers that keeps them in order.
+private func silIndexSetEffect(_ symbol: String) -> SilEffect? {
+  let numbers = silElements("IndexSet") ?? ""
+  let none = "[t |-> \"none\"]"
+  func one(_ value: String) -> String { "[t |-> \"some\", v |-> \(value)]" }
+  switch symbol.replacingOccurrences(of: "Foundation.", with: "") {
+  case "IndexSet.init() -> IndexSet": return SilEffect(result: "{}")
+  case "IndexSet.init(integer: Int) -> IndexSet":
+    return SilEffect(refuse: "$0 < 0", refusal: silNegativeIndex, result: "{$0}")
+  case "IndexSet.init(integersIn: Range<Int>) -> IndexSet":
+    return SilEffect(
+      refuse: "$0.lowerBound < 0", refusal: silNegativeIndex,
+      result: "($0.lowerBound..($0.upperBound - 1))")
+  case "IndexSet.insert(Int) -> (inserted: Bool, memberAfterInsert: Int)":
+    return SilEffect(
+      refuse: "$0 < 0", refusal: silNegativeIndex, result: "<<TRUE, $0>>",
+      writes: [1: "($1 \\cup {$0})"])
+  case "IndexSet.remove(Int) -> Int?":
+    return SilEffect(
+      result: "(IF $0 \\in $1 THEN \(one("$0")) ELSE \(none))", writes: [1: "($1 \\ {$0})"])
+  case "IndexSet.contains(Int) -> Bool": return SilEffect(result: "($0 \\in $1)")
+  case "IndexSet.count.getter : Int": return SilEffect(result: "Cardinality($0)")
+  case "IndexSet.isEmpty.getter : Bool": return SilEffect(result: "($0 = {})")
+  case "IndexSet.first.getter : Int?":
+    return SilEffect(result: "(IF $0 = {} THEN \(none) ELSE \(one("Head(\(numbers))")))")
+  case "IndexSet.last.getter : Int?":
+    return SilEffect(
+      result: "(IF $0 = {} THEN \(none) ELSE \(one("\(numbers)[Cardinality($0)]")))")
+  case "static IndexSet.== infix(IndexSet, IndexSet) -> Bool": return SilEffect(result: "($0 = $1)")
+  case "IndexSet.makeIterator() -> IndexingIterator<IndexSet>": return SilEffect(result: numbers)
+  default: return nil
+  }
+}
+
+private let silNegativeIndex = "tla-swift can't model a negative number in an IndexSet"

@@ -1089,7 +1089,8 @@ final class SilAsyncTests: XCTestCase {
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
     let result = try checkSilSearch(
-      options, narrowed: model.narrowed.first, check: parallelCheck, isNarrowing: { model = $0 },
+      options, narrowed: model.narrowed.first, check: parallelCheck,
+      isRestarting: { next, _ in model = next },
       bounded: { _ in })
     return (result, model.notes)
   }

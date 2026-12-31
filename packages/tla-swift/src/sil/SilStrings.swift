@@ -53,6 +53,11 @@ let silStringModule = #"""
       LET one == SubSeq(s, silI, silI)
       IN IF one \in SilCountCharacters THEN SilAsciiCode(one)
          ELSE Assert(FALSE, "tla-swift can't model the bytes of this String")]
+  SilFromBytes(bytes) ==
+    SilJoin([silI \in 1..Len(bytes) |->
+      LET found == {silC \in SilCountCharacters : SilAsciiCode(silC) = bytes[silI]}
+      IN IF found = {} THEN Assert(FALSE, "tla-swift can't model text made of these bytes")
+         ELSE CHOOSE silC \in found : TRUE], "")
   SilRadixDigits == "0123456789abcdefghijklmnopqrstuvwxyz"
   SilRadixDigit(c, radix) ==
     LET found == {silI \in 1..radix : SubSeq(SilRadixDigits, silI, silI) = SilChangeCase(c, FALSE)}
@@ -95,9 +100,13 @@ let silStringModule = #"""
        ELSE IF Len(digits) > 0 /\ SilScalars(digits) \subseteq SilCharacterSet("decimalDigits") THEN
          (IF Len(digits) > 10 \/ value % scale # 0 \/ (value = 0 /\ sign < 0) THEN SilInexact ELSE [t |-> "some", v |-> sign * (value \div scale)])
        ELSE IF SilScalars(body) \subseteq (SilCharacterSet("decimalDigits") \cup {".", "+", "-"}) THEN SilNone
-       ELSE IF SubSeq(body, 1, 1) \in ((SilCharacterSet("letters") \cup {" ", "_"}) \ {"i", "I", "n", "N"}) THEN SilNone
+       ELSE IF SubSeq(body, 1, 1) \notin (SilCharacterSet("decimalDigits") \cup {".", "i", "I", "n", "N"}) THEN SilNone
        ELSE Assert(FALSE, "tla-swift can't model reading this Double")
-  SilIndexTrap(s, index) == index < 0 \/ index > Len(s)
+  SilTypeName(name, isQualified) ==
+    LET parts == SilComponents(name, ".")
+    IN IF isQualified \/ ~(SilScalars(name) \subseteq (SilCharacterSet("alphanumerics") \cup {"_", "."}))
+       THEN Assert(FALSE, "tla-swift can't model the name of this type")
+       ELSE parts[Len(parts)]
   """#
 
 private let refusal =
@@ -127,6 +136,7 @@ private func countable(
 
 private func some(_ value: String) -> String { "[t |-> \"some\", v |-> \(value)]" }
 
+private let outsideBytes = "tla-swift can't model an index outside the bytes of a String"
 private let outOfBounds = "String index is out of bounds"
 
 /// `type` and `source` are the first two generic arguments of the call.
@@ -301,6 +311,7 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
       result: "SilParseInteger($0, $1, \(bits), \(type.hasPrefix("U") ? "FALSE" : "TRUE"))")
   case "@$sSdySdSgxcSyRzlufC" where isSilText(type):
     return SilEffect(result: "SilParseDouble($0)")
+  case "@$sSdySdSgSscfC", "@$sSdySdSgSScfC": return SilEffect(result: "SilParseDouble($0)")
   case "@$sSbySbSgSScfC":
     return SilEffect(
       result: "(IF $0 \\in {\"true\", \"false\"} THEN \(some("($0 = \"true\")")) ELSE SilNone)")
@@ -342,6 +353,20 @@ private func silStringIndexEffect(_ symbol: String, type: String, source: String
   case "@$sSS8endIndexSS0B0Vvg": return countable([0], "Len($0)")
   case "@$sSS5IndexV1loiySbAB_ABtFZ": return SilEffect(result: "($0 < $1)")
   case "@$sSS5IndexV2eeoiySbAB_ABtFZ": return SilEffect(result: "($0 = $1)")
+  case "@$sSS8UTF8ViewV10startIndexSS0D0Vvg": return SilEffect(result: "0")
+  case "@$sSS8UTF8ViewV8endIndexSS0D0Vvg": return SilEffect(result: "Len($0)")
+  case "@$sSS8UTF8ViewV5index5afterSS5IndexVAF_tF":
+    return SilEffect(refuse: "$0 >= Len($1)", refusal: outsideBytes, result: "($0 + 1)")
+  case "@$sSS8UTF8ViewV5index6beforeSS5IndexVAF_tF":
+    return SilEffect(
+      refuse: "$0 <= 0 \\/ $0 > Len($1)", refusal: outsideBytes, result: "($0 - 1)")
+  case "@$sSS8UTF8ViewV5index_8offsetBySS5IndexVAF_SitF":
+    return SilEffect(
+      refuse: "$0 + $1 < 0 \\/ $0 + $1 > Len($2)", refusal: outsideBytes, result: "($0 + $1)")
+  case "@$sSS8UTF8ViewVys5UInt8VSS5IndexVcig":
+    return SilEffect(
+      trap: "$0 < 0 \\/ $0 >= Len($1)", message: outOfBounds,
+      result: "SilNarrow(SilUtf8(SubSeq($1, $0 + 1, $0 + 1))[1], 8)")
   case "@$sSS5index5afterSS5IndexVAD_tF":
     return countable([1], "($0 + 1)", trap: "$0 >= Len($1)", outOfBounds)
   case "@$sSS5index6beforeSS5IndexVAD_tF":
@@ -357,6 +382,15 @@ private func silStringIndexEffect(_ symbol: String, type: String, source: String
       trap: "$0 > Len($3) \\/ $2 > Len($3) \\/ (~\(isLimited) /\\ \(isOutside))", outOfBounds)
   case "@$sSS8distance4from2toSiSS5IndexV_AEtF":
     return countable([2], "($1 - $0)", trap: "$0 > Len($2) \\/ $1 > Len($2)", outOfBounds)
+  case "@$sSS8decoding2asSSx_q_mtcSlRzs16_UnicodeEncodingR_8CodeUnitQy_7ElementRtzr0_lufC"
+  where silElementType(type) == "UInt8" && source.hasSuffix("UTF8"):
+    return silElements(type).map { SilEffect(result: "SilFromBytes(\($0))") }
+  case "@$sSS8UTF8ViewVySsAAVSnySS5IndexVGcig":
+    return SilEffect(
+      trap: "$0.upperBound > Len($1)", message: outOfBounds,
+      result: "SubSeq($1, $0.lowerBound + 1, $0.upperBound)")
+  case "@$sSSySSSgSs8UTF8ViewVcfC": return SilEffect(result: some("$0"))
+  case "@$sSSyS2S8UTF8ViewVcfC": return SilEffect(result: "$0")
   case "@$sSSySJSS5IndexVcig":
     return countable([1], "SubSeq($1, $0 + 1, $0 + 1)", trap: "$0 >= Len($1)", outOfBounds)
   case "@$sSSySsSnySS5IndexVGcig":

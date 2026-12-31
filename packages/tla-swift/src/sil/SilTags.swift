@@ -264,14 +264,17 @@ struct SilTags {
     }
   }
 }
+/// How the reason starts when a call reaches code that can't be translated.
+let silReachedMessage = "tla-swift can't model what a call reached: "
+
 let silSearchLimit = "global search exceeded 10000 distinct states"
 
 /// Checks with every value first, and starts again with fewer values, and then with a limit on the
 /// calls, when the search is too long.
 func checkSilSearch(
-  _ options: CheckOptions, narrowed: SilModel? = nil,
+  _ options: CheckOptions, narrowed: SilModel? = nil, strict: SilModel? = nil,
   check: (CheckOptions) throws -> CheckResult,
-  isNarrowing: (SilModel) throws -> Void = { _ in }, bounded: (String) throws -> Void
+  isRestarting: (SilModel, String) throws -> Void = { _, _ in }, bounded: (String) throws -> Void
 ) throws -> CheckResult {
   var reported: ViolationProgress?
   var options = options
@@ -281,15 +284,25 @@ func checkSilSearch(
     try report?(progress)
   }
   var result = try checkReachesStates(options, check)
-  var next = narrowed
-  while let narrowed = next, result.failure?.message.contains(silSampleMessage) == true {
-    try isNarrowing(narrowed)
+  var (narrowed, strict) = (narrowed, strict)
+  while let message = result.failure?.message {
+    let next: SilModel
+    if message.contains(silSampleMessage), let narrowed {
+      next = narrowed
+      try isRestarting(next, "with fewer values: \(silSampleMessage)")
+    } else if let reached = message.range(of: silReachedMessage), let strict {
+      next = strict
+      let reason = message[reached.upperBound...].prefix { $0 != "\"" && $0 != "\n" }
+      try isRestarting(next, "with fewer functions: a call reached \(reason)")
+    } else {
+      break
+    }
     let loadModule = options.loadModule
-    options.source = .text(narrowed.module)
-    options.config = .text(narrowed.config)
-    options.loadModule = { $0 == "Program" ? narrowed.module : try loadModule?($0) }
+    options.source = .text(next.module)
+    options.config = .text(next.config)
+    options.loadModule = { $0 == "Program" ? next.module : try loadModule?($0) }
     result = try checkReachesStates(options, check)
-    next = narrowed.narrowed.first
+    (narrowed, strict) = (next.narrowed.first, next.strict.first)
   }
   if result.failure?.message.contains(silSearchLimit) == true,
     case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")

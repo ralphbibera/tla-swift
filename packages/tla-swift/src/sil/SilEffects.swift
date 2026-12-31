@@ -76,6 +76,10 @@ func silElements(_ type: String) -> String? {
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
   if isSilText(type) { return "SilCharacters($0)" }
   if type == "String.UTF8View" { return "SilUtf8($0)" }
+  for part in ["PrefixSequence<", "DropFirstSequence<"] where type.hasPrefix(part) {
+    return silArguments(type).first.flatMap(silElements).map { _ in "($0)" }
+  }
+  if type == "IndexSet" { return "SilSort(SilAnyOrder($0), SilLt, FALSE)" }
   // These are sequences too, but not arrays.
   if ["StrideTo<Int>", "StrideThrough<Int>"].contains(type) { return "($0)" }
   let arguments = silArguments(type)
@@ -131,6 +135,7 @@ private let sequenceNextEffect = SilEffect(
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   if let effect = silPointerEffect(symbol) { return effect }
+  if let effect = silGeometryEffect(symbol) { return effect }
   if let effect = silStringEffect(symbol, type: type, source: source) { return effect }
   if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
   if let effect = silUnorderedEffect(symbol, type: type, source: source) { return effect }
@@ -140,6 +145,11 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSa21_makeMutableAndUniqueyyF", "@$ss22_ContiguousArrayBufferV14endCOWMutationyyF",
     "@$ss12_ArrayBufferV14endCOWMutationyyF", "@$sSa12_endMutationyyF":
     return SilEffect()
+  case "@$sSS4hash4intoys6HasherVz_tF": return SilEffect()
+  case _ where symbol.hasPrefix("@$ss6HasherV8_combine"): return SilEffect()
+  case "@$ss6HasherV9_finalizeSiyF", "@$ss6HasherV8finalizeSiyF":
+    return SilEffect(
+      refuse: "TRUE", refusal: "tla-swift can't model a hash value, which changes in every run")
   case "@$ss12_ArrayBufferV7_buffer19shiftedToStartIndexAByxGs011_ContiguousaB0VyxG_SitcfC":
     return SilEffect(result: "$0")
   // A hash only has to be the same for equal values, and Swift picks others in every run.
@@ -176,6 +186,32 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(
       trap: "$0 < 0", message: "Can't drop a negative number of elements from a sequence",
       result: "SubSeq($1, 1, IF $0 < Len($1) THEN Len($1) - $0 ELSE 0)")
+  case "@$sSTsE6prefixys14PrefixSequenceVyxGSiF":
+    guard let all = silElements(type)?.replacingOccurrences(of: "$0", with: "$1") else {
+      return nil
+    }
+    return SilEffect(
+      trap: "$0 < 0", message: "Can't take a prefix of negative length from a sequence",
+      result: "SubSeq(\(all), 1, IF $0 < Len(\(all)) THEN $0 ELSE Len(\(all)))")
+  case "@$sSTsE9dropFirstys04DropB8SequenceVyxGSiF":
+    guard let all = silElements(type)?.replacingOccurrences(of: "$0", with: "$1") else {
+      return nil
+    }
+    return SilEffect(
+      trap: "$0 < 0", message: "Can't drop a negative number of elements from a sequence",
+      result: "SubSeq(\(all), (IF $0 < Len(\(all)) THEN $0 ELSE Len(\(all))) + 1, Len(\(all)))")
+  case "@$ss14PrefixSequenceV12makeIteratorAB0D0Vyx_GyF":
+    return silElements(type).map { _ in SilEffect(result: "$0") }
+  case "@$ss14PrefixSequenceV8IteratorV4next7ElementQzSgyF":
+    return silElements(type).map { _ in sequenceNextEffect }
+  case "@$sSlsE5first7ElementQzSgvg" where type == "String.UTF8View":
+    return SilEffect(
+      result: "(IF Len($0) = 0 THEN SilNone ELSE [t |-> \"some\", v |-> SilUtf8($0)[1]])")
+  case "@$sSlsE7isEmptySbvg" where type == "String.UTF8View":
+    return SilEffect(result: "(Len($0) = 0)")
+  case "@$sSFsE19truncatingRemainder10dividingByxx_tF"
+  where ["Double", "CGFloat"].contains(type):
+    return SilEffect(result: "SilFloatRem($1, $0)")
   case "@$sSTsE8dropLastySay7ElementQzGSiFfA_": return SilEffect(result: "1")
   case "@$sSd14_roundSlowPathyys25FloatingPointRoundingRuleOF",
     "@$sSf14_roundSlowPathyys25FloatingPointRoundingRuleOF":
@@ -413,7 +449,13 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return sequenceNextEffect
   case "@$sSTsE10enumerateds18EnumeratedSequenceVyxGyF":
     return silElements(type).map { SilEffect(result: "SilEnumerate(\($0))") }
-  case "@$sSS8IteratorV4nextSJSgyF": return sequenceNextEffect
+  case "@$sSS8IteratorV4nextSJSgyF", "@$sSD8IteratorV4nextx3key_q_5valuetSgyF",
+    "@$sSD4KeysV8IteratorV4nextxSgyF", "@$sSD6ValuesV8IteratorV4nextq_SgyF",
+    "@$sSh8IteratorV4nextxSgyF", "@$sSD8IteratorVyxq__GStsSt4next7ElementQzSgyFTW",
+    "@$sSD4KeysV8IteratorVyxq___GStsSt4next7ElementQzSgyFTW",
+    "@$sSD6ValuesV8IteratorVyxq___GStsSt4next7ElementQzSgyFTW",
+    "@$sSh8IteratorVyx_GStsSt4next7ElementQzSgyFTW":
+    return sequenceNextEffect
   case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF":
     return silElements(type).map { _ in SilEffect(result: "$0") }
   case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF":
@@ -467,6 +509,10 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
       refusal: "tla-swift can't model String.count outside ASCII without CRLF",
       result: "Len($0)")
 
+  case "@$ss9_typeName_9qualifiedSSypXp_SbtF":
+    return SilEffect(result: "SilTypeName($0, $1)")
+  case "@$sSOySOypXpcfC": return SilEffect(result: "$0")
+  case "@$sSO2eeoiySbSO_SOtFZ": return SilEffect(result: "($0 = $1)")
   case "@$ss26DefaultStringInterpolationV15literalCapacity18interpolationCountABSi_SitcfC":
     return SilEffect(result: "\"\"")
   case "@$ss26DefaultStringInterpolationV13appendLiteralyySSF":

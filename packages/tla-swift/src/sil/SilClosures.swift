@@ -23,6 +23,11 @@ struct SilClosureLoop {
   /// The result is a String, and so is the source.
   var isText = false
 
+  /// Whether the loop only goes over the elements, one after the other.
+  var canFollowAnyOrder: Bool {
+    !isText && !isReversed && !shouldWriteSource && cut == nil && !early.contains("silAt")
+  }
+
   /// Whether the loop can go over a collection of this type.
   func accepts(_ type: String) -> Bool {
     if unorderedElements(type) != nil { return true }

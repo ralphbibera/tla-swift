@@ -127,7 +127,7 @@ final class SilSampleTests: XCTestCase {
       var narrowed: SilModel?
       let result = try checkSilSearch(
         options, narrowed: model.narrowed.first, check: parallelCheck,
-        isNarrowing: { narrowed = $0 }, bounded: { _ in })
+        isRestarting: { next, _ in narrowed = next }, bounded: { _ in })
       return (result, narrowed)
     }
     let long = try search("list.items.count < 4")

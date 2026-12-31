@@ -43,6 +43,7 @@ public enum TLA {
     var isSwift: Bool { swiftSource != nil }
     let externalModules: [String: String]
     let narrowed: SilModel?
+    let strict: SilModel?
 
     init(
       name: String,
@@ -51,7 +52,8 @@ public enum TLA {
       fileName: String,
       swiftSource: String?,
       externalModules: [String: String] = [:],
-      narrowed: SilModel? = nil
+      narrowed: SilModel? = nil,
+      strict: SilModel? = nil
     ) {
       self.name = name
       self.source = source
@@ -60,6 +62,7 @@ public enum TLA {
       self.swiftSource = swiftSource
       self.externalModules = externalModules
       self.narrowed = narrowed
+      self.strict = strict
     }
   }
 
@@ -263,7 +266,8 @@ public enum TLA {
         return CompiledSpec(
           name: "Program", source: model.module, config: config ?? model.config,
           fileName: fileName, swiftSource: source,
-          externalModules: model.modules, narrowed: config == nil ? model.narrowed.first : nil)
+          externalModules: model.modules, narrowed: config == nil ? model.narrowed.first : nil,
+          strict: config == nil ? model.strict.first : nil)
       } catch let error as SilError {
         throw ApiError.general(error.description)
       } catch let error as ApiError {
@@ -365,7 +369,7 @@ public enum TLA {
             validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
         } else {
           let result = try engineCheck(
-            engineOptions, clock: clock, isSwift: spec.isSwift, narrowed: spec.narrowed)
+            engineOptions, clock: clock, spec: spec)
           converted = convertResult(result)
         }
       }
@@ -482,13 +486,14 @@ private func engineFormatValue(_ value: Value) -> String {
 }
 
 private func engineCheck(
-  _ options: CheckOptions, clock: Clock, isSwift: Bool, narrowed: SilModel?
+  _ options: CheckOptions, clock: Clock, spec: TLA.CompiledSpec
 ) throws -> CheckResult {
   var checkOptions = options
-  checkOptions.allowsWideIntegers = isSwift
-  if isSwift {
+  checkOptions.allowsWideIntegers = spec.isSwift
+  if spec.isSwift {
     return try checkSilSearch(
-      checkOptions, narrowed: narrowed, check: { try checkSequentially($0, clock.now(), clock) },
+      checkOptions, narrowed: spec.narrowed, strict: spec.strict,
+      check: { try checkSequentially($0, clock.now(), clock) },
       bounded: { _ in })
   }
   return try checkSequentially(checkOptions, clock.now(), clock)

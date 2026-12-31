@@ -25,6 +25,7 @@ let silFloatModule = #"""
   SilFloatRoot(a) ==
     IF a < 0 THEN SilInexact ELSE LET r == SilRoot(a * 1024, 0, 46340) IN IF r * r = a * 1024 THEN r ELSE SilInexact
   SilHypot(a, b) == LET s == a * a + b * b  r == SilRoot(s, 0, 46340) IN IF r * r = s THEN r ELSE SilInexact
+  SilFloatRem(a, b) == IF b = 0 \/ (a < 0 /\ SilRem(a, b) = 0) THEN SilInexact ELSE SilRem(a, b)
   SilFloatSign(a) == IF a = 0 THEN Assert(FALSE, "tla-swift can't model the sign of a zero") ELSE IF a < 0 THEN 1 ELSE 0
   RECURSIVE SilFloatPower(_, _)
   SilFloatPower(a, k) ==
@@ -106,6 +107,8 @@ let silFloatLibrary: [String: String] = [
   "@hypot": "SilHypot($0, $1)",
   "@$sSo3powyS2d_SdtFTo": "SilFloatPow($0, $1)",
   "@pow": "SilFloatPow($0, $1)",
+  "@$sSo4fmodyS2d_SdtFTo": "SilFloatRem($0, $1)",
+  "@fmod": "SilFloatRem($0, $1)",
   "Foundation.Date.init(timeIntervalSince1970: Double) -> Foundation.Date": "$0",
   "Foundation.Date.timeIntervalSince1970.getter : Double": "$0",
   "Foundation.Date.timeIntervalSince(Foundation.Date) -> Double": "($1 - $0)",

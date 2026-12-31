@@ -116,6 +116,7 @@ struct SilNominal {
   var superclass: String?
   var isFinalClass = false
   var isActor = false
+  var isObjC = false
   var methods: [String: String] = [:]
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
@@ -213,6 +214,18 @@ func silValues(_ text: String) -> [Int] {
   }
   if let number, number >= 0 { values.append(number) }
   return values
+}
+
+/// The name of a method in a table of its class, with its signature, because methods can share a name.
+func silMethodKey(_ text: Substring) -> String { text.replacingOccurrences(of: " : ", with: ": ") }
+
+/// The method that a class_method or super_method looks up.
+func silLookedUpMethod(_ instruction: SilInstruction) -> String? {
+  guard ["class_method", "super_method"].contains(instruction.name),
+    let mark = instruction.text.firstIndex(of: "#"),
+    let end = instruction.text.range(of: ", $@")
+  else { return nil }
+  return silMethodKey(instruction.text[instruction.text.index(after: mark)..<end.lowerBound])
 }
 
 /// Splits at commas outside brackets and quotes.
@@ -406,7 +419,8 @@ func parseSil(_ text: String) throws -> SilModule {
     if let type = table {
       if line == "}" {
         table = nil
-      } else if let method = silBetween(line, "#", ":"), let marker = line.range(of: " : @") {
+      } else if let mark = line.firstIndex(of: "#"), let marker = line.range(of: " : @") {
+        let method = silMethodKey(line[line.index(after: mark)..<marker.lowerBound])
         let target = line[line.index(before: marker.upperBound)...].prefix { !$0.isWhitespace }
         module.nominals[type]?.methods[method] = String(target)
       }
@@ -557,6 +571,7 @@ func parseSil(_ text: String) throws -> SilModule {
         nominal.isFinalClass =
           word == "class " && line[..<range.lowerBound].split(separator: " ").contains("final")
         nominal.isActor = word == "actor "
+        nominal.isObjC = line[..<range.lowerBound].split(separator: " ").contains("@objc")
         let after = line[range.upperBound...].dropFirst(name.count)
         if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
           nominal.generics = clause

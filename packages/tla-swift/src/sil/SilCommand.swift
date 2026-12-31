@@ -65,16 +65,19 @@ func compileSil(
     build = extended
   }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
-    func make(_ rung: SilRung) throws -> SilModel {
+    func make(_ rung: SilRung, isDeferring: Bool) throws -> SilModel {
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
-        rung: rung, abstractPrograms: abstractPrograms)
+        rung: rung, isDeferring: isDeferring, abstractPrograms: abstractPrograms)
       if model.canNarrow, let next = model.isScheduled && rung == .all ? .few : rung.next {
-        model.narrowed = [try make(next)]
+        model.narrowed = [try make(next, isDeferring: isDeferring)]
+      }
+      if model.didDefer {
+        do { model.strict = [try make(rung, isDeferring: false)] } catch is SilError {}
       }
       return model
     }
-    return try make(.all)
+    return try make(.all, isDeferring: true)
   }
   var program: SilModule
   do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {

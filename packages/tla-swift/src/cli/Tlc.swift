@@ -611,12 +611,13 @@ private func checkSwift(
   ) { options, clock in
     var current = model
     return try checkSilSearch(
-      options, narrowed: model.narrowed.first, check: { try parallelCheckWithClock($0, clock) },
-      isNarrowing: { narrowed in
-        writeStdout("tla-swift starts again with fewer values: \(silSampleMessage)\n")
-        for note in narrowed.notes where !current.notes.contains(note) { writeStdout("\(note)\n") }
-        current = narrowed
-        if let directory { try write(narrowed, to: directory) }
+      options, narrowed: model.narrowed.first, strict: model.strict.first,
+      check: { try parallelCheckWithClock($0, clock) },
+      isRestarting: { next, reason in
+        writeStdout("tla-swift starts again \(reason)\n")
+        for note in next.notes where !current.notes.contains(note) { writeStdout("\(note)\n") }
+        current = next
+        if let directory { try write(next, to: directory) }
       }
     ) { config in
       writeStdout(
