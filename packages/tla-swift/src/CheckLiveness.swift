@@ -21,9 +21,16 @@ extension StateSearch {
         .livenessInitializing(
           isSymmetric: config.symmetry != nil, isConstrained: search.isConstrained))
     }
+    liveness = try createLiveness()
+    if liveness?.branches == 0 { throw createTautologyError() }
+    runtime.isStarted = true
+    isCanonicalizedFirst = search.isSymmetric || liveness != nil
+  }
+
+  func createLiveness() throws -> LivenessChecker? {
     let isStepTaken =
       coverage == nil && !search.isSymmetric && !search.isViewed && !search.isNextReplayed
-    liveness = try withLivenessExitCode {
+    return try withLivenessExitCode {
       try withUnexpectedException {
         let graph = SearchGraph<ValueArray>(
           getFingerprint: { [weak self] successor in
@@ -52,9 +59,6 @@ extension StateSearch {
           livenessDump?.createWriter, isStepTaken ? nextActions : nil)
       }
     }
-    if liveness?.branches == 0 { throw createTautologyError() }
-    runtime.isStarted = true
-    isCanonicalizedFirst = search.isSymmetric || liveness != nil
   }
 
   func forEachLivenessActionSuccessors(

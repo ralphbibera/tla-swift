@@ -53,6 +53,48 @@ extension StateSearch {
     return try report()
   }
 
+  /// Leaves nothing of a typed search but its reports, so that the interpreter searches from the start.
+  func restart() throws {
+    forgetStates()
+    firstQueued = nil
+    actions = []
+    stepActions = []
+    computedInitialStates = nil
+    hasExcludedState = false
+    outDegrees = [Int](repeating: 0, count: outDegreeBuckets)
+    runtime.initialStates = 0
+    runtime.generatedStates = 0
+    runtime.distinctStates = 0
+    runtime.queueSize = 0
+    runtime.diameter = 1
+    runtime.counterExample = nil
+    if liveness != nil { liveness = try createLiveness() }
+    try initializeTraces()
+  }
+
+  private func forgetStates() {
+    states = []
+    parents = []
+    depths = []
+    fingerprintStates.items = []
+    seenStates = createStateTable(fingerprintStates)
+    pendingFingerprintStates.items = []
+    pendingStates = nil
+    tlcFingerprints = [:]
+    storedTlcFingerprints = [:]
+    unstoredFingerprint = nil
+    canonicalizer = nil
+    kept.count = 0
+    newStateCount = 0
+    outcome = nil
+    current.index = -1
+    current.isExpanding = false
+    current.candidate = nil
+    current.candidateLevel = 0
+    current.livenessSource = nil
+    current.rebuilt = nil
+  }
+
   /// A state that `isNeeded` leaves out keeps its place without its values.
   private func seedStates(
     _ store: TypedStateStore, _ program: TypedProgram, _ seqPool: TypedSeqPool?,
@@ -60,11 +102,7 @@ extension StateSearch {
   ) throws {
     let missing = ValueArray()
     let stride = store.stride
-    states = []
-    parents = []
-    depths = []
-    fingerprintStates.items = []
-    seenStates = createStateTable(fingerprintStates)
+    forgetStates()
     for index in 0..<position.stateCount {
       parents.append(Int(store.parentsPtr[index]))
       depths.append(Int(store.depthsPtr[index]))
@@ -86,8 +124,6 @@ extension StateSearch {
     computedInitialStates = position.initialStates
     hasExcludedState = position.hasExcludedState
     outDegrees = position.outDegrees
-    newStateCount = 0
-    outcome = nil
     runtime.initialStates = position.initialStates.generated
     runtime.generatedStates = position.generatedStates
     runtime.distinctStates = position.stateCount

@@ -352,10 +352,19 @@ private func checkWithWorkers(
   if try findAssumptionViolation(specification.assumptions, environment) != nil {
     return try fallBack(nil)
   }
+  func requireNoInitialState() throws {
+    guard let initial = search.spec.`init`, try !search.isImpure() else { return }
+    let states = try getInitialStates(initial, environment, search.spec.scope)
+    if try states.contains(where: { try search.satisfiesConstraints($0) }) {
+      throw createMissedStateError()
+    }
+  }
   switch try runTypedParallelIfEligible(
     options: attemptOptions, config: config, search: search, workers: workerCount)
   {
-  case .finished(let result): return result
+  case .finished(let result):
+    if result.distinctStates == 0 { try requireNoInitialState() }
+    return result
   case .sequential(let isShared):
     if !isShared { try report?(.oneWorker) }
     return try fallBack(nil)
@@ -461,7 +470,10 @@ private func checkWithWorkers(
   statistics.initialStates = InitialStates(
     generated: statistics.generatedStates, distinct: statistics.distinctStates)
   try report?(.initialStatesComputed(initialStates: statistics.initialStates!))
-  if statistics.distinctStates == 0 { return try createSuccess() }
+  if statistics.distinctStates == 0 {
+    try requireNoInitialState()
+    return try createSuccess()
+  }
   statistics.queuedStates = statistics.distinctStates
 
   var abort: ParallelAbortMessage?

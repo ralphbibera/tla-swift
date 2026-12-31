@@ -46,6 +46,12 @@ func findIncompleteStep<Action>(
   return nil
 }
 
+func createMissedStateError() -> TlaInvariantError {
+  TlaInvariantError(
+    "Internal error in tla-swift: the search ended without a state, but Init has one. The model wasn't checked."
+  )
+}
+
 final class StopReplayError: Error {}
 
 let stopReplay = StopReplayError()
@@ -88,7 +94,10 @@ private func searchStates(
   _ options: CheckOptions, _ stateWriter: StateWriter?, _ livenessDump: LivenessDump?,
   _ startedAt: Double, _ clock: Clock
 ) throws -> CheckResult {
-  try StateSearch(options, stateWriter, livenessDump, startedAt, clock).run()
+  let search = try StateSearch(options, stateWriter, livenessDump, startedAt, clock)
+  let result = try search.run()
+  if result.status == .success && result.distinctStates == 0 { try search.requireNoInitialState() }
+  return result
 }
 
 final class StateSearch {
@@ -264,6 +273,21 @@ final class StateSearch {
     if let livenessResult = try runFinalLiveness() { return livenessResult }
     return try checkFinalPostconditions(outDegrees)
       ?? (continuedStatus.map { try withOutDegrees(createResult($0)) } ?? createSuccess())
+  }
+
+  /// A search that ends without a state has to have found that `Init` allows none.
+  func requireNoInitialState() throws {
+    let isMissed: Bool
+    if try search.isImpure() {
+      isMissed = runtime.initialStates > 0 && !hasExcludedState
+    } else {
+      isMissed =
+        try output.captureOutput {
+          try findRebuiltInitialState { try search.satisfiesConstraints($0) }
+        }
+        .result != nil
+    }
+    if isMissed { throw createMissedStateError() }
   }
 
   func isNextSplitUp() throws -> Bool {

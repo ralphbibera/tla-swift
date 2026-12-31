@@ -1119,6 +1119,61 @@ final class TypedTierTests: XCTestCase {
     }
   }
 
+  func testInterpreterSearchesFromTheStartAfterADeopt() throws {
+    let source = """
+      ---- MODULE Q2 ----
+      EXTENDS Integers, FiniteSets
+      VARIABLES y, s
+      Init == y = 0 /\\ s = {}
+      Next == (y' = IF Cardinality(s) = 0 THEN 1 ELSE 0) /\\ UNCHANGED s
+      Fair == Init /\\ [][Next]_<<y, s>> /\\ WF_<<y, s>>(Next)
+      Spec == Init /\\ [][Next]_<<y, s>>
+      False == <>(y = 5)
+      Holds == <>(y = 1)
+      Small == y < 2
+      ====
+      """
+    let expected: [(config: String, status: CheckStatus)] = [
+      ("SPECIFICATION Spec\nPROPERTY False", .livenessViolation),
+      ("SPECIFICATION Fair\nPROPERTY False", .livenessViolation),
+      ("SPECIFICATION Fair\nPROPERTY Holds", .success),
+      ("SPECIFICATION Fair\nPROPERTY Holds\nCONSTRAINT Small", .success),
+      ("SPECIFICATION Spec\nINVARIANT Small", .success),
+    ]
+    for (config, status) in expected {
+      for workers in [1, 4] {
+        let typed = try runCheck(source: source, config: config, workers: workers)
+        let general = try runCheck(
+          source: source, config: config, workers: workers, disableTyped: true)
+        XCTAssertEqual(typed.status, status, config)
+        XCTAssertEqual(typed.distinctStates, 2, config)
+        XCTAssertEqual(try describe(typed), try describe(general), config)
+      }
+    }
+  }
+
+  func testSearchWithoutItsInitialStatesIsAnError() throws {
+    func createStateSearch(_ initial: String, _ constraint: String) throws -> StateSearch {
+      let source = """
+        ---- MODULE Missed ----
+        EXTENDS Integers
+        VARIABLE x
+        Init == \(initial)
+        Next == x' = x
+        In == \(constraint)
+        ====
+        """
+      let options = CheckOptions(
+        source: .text(source), config: .text("INIT Init\nNEXT Next\nCONSTRAINT In"))
+      return try StateSearch(options, nil, nil, 0, Clock { 0 })
+    }
+    XCTAssertThrowsError(try createStateSearch("x = 0", "TRUE").requireNoInitialState()) {
+      XCTAssertTrue($0 is TlaInvariantError)
+    }
+    XCTAssertNoThrow(try createStateSearch("x = 0", "x > 0").requireNoInitialState())
+    XCTAssertNoThrow(try createStateSearch("x \\in {}", "TRUE").requireNoInitialState())
+  }
+
   func testThousandsOfSequencesMatchGeneral() throws {
     let source = """
       ---- MODULE Arr ----

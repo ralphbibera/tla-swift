@@ -329,19 +329,13 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
     actions: plan?.actions ?? [], atoms: plan?.atoms ?? [], takers: plan?.takers ?? [])
   guard let program = try compileTypedProgram(compiler, search.options) else { return nil }
   if plan != nil && (program.usesSeqPool || program.usesCounters) { return nil }
-  let runtime = search.runtime
-  let counts = (
-    runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter
-  )
   do {
     if let result = try executeTypedProgram(program, on: search, plan) { return result }
   } catch  where error is TypedDeopt || error is TlaError {
     // The interpreter reports an error with the state that leads to it.
   }
   reportTypedDiagnostic("HANDED_OVER")
-  if search.firstQueued != nil { return nil }
-  // The interpreter counts from the start.
-  (runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter) = counts
+  if search.firstQueued == nil { try search.restart() }
   return nil
 }
 
@@ -471,7 +465,8 @@ func executeTypedProgram(
         program, range.start, range.end, current.words, nextBuf, vm, &nextSink)
     }
     let isStopped =
-      status == .stop || (nextSink.successorCount == 0 && program.isDeadlockChecked)
+      status == .stop
+      || (status == .ok && nextSink.successorCount == 0 && program.isDeadlockChecked)
     if status == .deopt || isStopped {
       // The behavior graph of the interpreter is empty, so it can only report what the state itself shows.
       if let liveness, try !isStopped || liveness.finishState(queueIdx, current) != nil {
@@ -506,6 +501,7 @@ func executeTypedProgram(
     }
   }
 
+  search.hasExcludedState = nextSink.hasExcludedState
   let distinct = store.count
   let generated = nextSink.generatedStates
   let depth = generated == 0 ? 0 : max(nextSink.maxDepth, 1)
