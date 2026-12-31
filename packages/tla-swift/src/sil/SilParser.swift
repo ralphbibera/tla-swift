@@ -114,6 +114,7 @@ struct SilNominal {
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
   var protectedFields: Set<String> = []
+  var constantFields: Set<String> = []
   var isForeign = false
 }
 
@@ -122,6 +123,8 @@ struct SilGlobal {
   let name: String
   let type: String
   var initializer: [SilInstruction] = []
+  var isConstant = false
+  var isPrivate = false
 }
 
 struct SilModule {
@@ -139,6 +142,10 @@ struct SilModule {
   var libraryNames: [String: String] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
+  /// Global variables that code outside the file can't set.
+  var protectedGlobals: Set<String> = []
+  /// Types that more than one declaration has the name of.
+  var repeatedTypes: Set<String> = []
 }
 
 /// The names in a clause such as `<Key : Hashable, Value>`.
@@ -156,7 +163,7 @@ private func silGenericClause(_ text: String) -> [String]? {
 }
 
 /// The name of a function or init in its declaration, such as `push(_:)`.
-private func declaredName(_ line: String) -> String? {
+func declaredName(_ line: String) -> String? {
   guard let start = line.range(of: "func ")?.upperBound ?? line.range(of: "init")?.lowerBound,
     let open = line[start...].firstIndex(of: "(")
   else { return nil }
@@ -404,6 +411,8 @@ func parseSil(_ text: String) throws -> SilModule {
       let hasInitializer = type.hasSuffix(" = {")
       if hasInitializer { type = String(type.dropLast(4)) }
       global = SilGlobal(symbol: symbol, name: comment, type: type)
+      global?.isConstant = line.contains(" [let] ")
+      global?.isPrivate = line.hasPrefix("sil_global private ")
       if !hasInitializer, let finished = global {
         module.globals.append(finished)
         global = nil
@@ -463,7 +472,17 @@ func parseSil(_ text: String) throws -> SilModule {
         }
       }
     }
-    if line.contains("@_hasStorage"), !line.contains(" static ") {
+    let isStatic = line.contains(" static ")
+    if line.contains("@_hasStorage"), isStatic || owner.isEmpty,
+      let marker = line.range(of: " var ")
+    {
+      let modifiers = line[..<marker.lowerBound].split(separator: " ")
+      if modifiers.contains(where: { $0.hasPrefix("private") || $0.hasPrefix("fileprivate") }) {
+        let name = line[marker.upperBound...].prefix { $0 != ":" }
+        module.protectedGlobals.insert(isStatic ? "static \(owner).\(name)" : String(name))
+      }
+    }
+    if line.contains("@_hasStorage"), !isStatic {
       let marker = line.contains(" let ") ? " let " : " var "
       if let range = line.range(of: marker),
         let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex)
@@ -472,6 +491,7 @@ func parseSil(_ text: String) throws -> SilModule {
         if type.hasSuffix(" {") { type.removeLast(2) }
         let name = String(line[range.upperBound..<colon.lowerBound])
         module.nominals[owner]?.fields.append((name, type))
+        if marker == " let " { module.nominals[owner]?.constantFields.insert(name) }
         let modifiers = line[..<range.lowerBound].split(separator: " ")
         if marker == " let "
           || !Set(modifiers).isDisjoint(with: [
@@ -509,6 +529,7 @@ func parseSil(_ text: String) throws -> SilModule {
           let first = after[colon.upperBound...].prefix { $0 != "," && $0 != "<" && $0 != " " }
           nominal.superclass = String(first)
         }
+        if module.nominals[full] != nil { module.repeatedTypes.insert(full) }
         module.nominals[full] = nominal
         break
       }

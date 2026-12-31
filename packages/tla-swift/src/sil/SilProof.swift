@@ -1,14 +1,25 @@
 import Foundation
 
+struct SilProof {
+  let source: String
+  /// What the proof leaves out.
+  let notes: [String]
+}
+
 private let proofArithmetic = [
   #"SilTrap(message) == [k |-> "trap"]"#,
-  #"SilChecked(z, n) == LET half == 2 ^ (n - 1) overflow == z < -half \/ z >= half IN <<IF overflow THEN ((z + half) % (2 * half)) - half ELSE z, overflow>>"#,
+  "SilHalf(n) == IF n = 64 THEN 4294967296 * 2147483648 ELSE 2 ^ (n - 1)",
+  #"SilChecked(z, n) == LET half == SilHalf(n) overflow == z < -half \/ z >= half IN <<IF overflow THEN ((z + half) % (2 * half)) - half ELSE z, overflow>>"#,
   "SilAddS(a, b, n) == SilChecked(a + b, n)",
   "SilSubS(a, b, n) == SilChecked(a - b, n)",
   "SilMulS(a, b, n) == SilChecked(a * b, n)",
+  "SilNarrow(x, n) == IF n = 64 THEN x ELSE SilChecked(x, n)[1]",
+  "SilPower(n) == 2 * SilHalf(n)",
+  #"SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))"#,
+  "SilRem(a, b) == a - b * SilDiv(a, b)",
 ]
 
-private func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws -> String {
+func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws -> String {
   if type == "Int" { return "Int" }
   if type == "Bool" { return "BOOLEAN" }
   if depth < 64, let nominal = module.nominals[type] {
@@ -16,154 +27,451 @@ private func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) t
     case .enumeration
     where !nominal.cases.isEmpty && nominal.cases.allSatisfy({ $0.payload == nil }):
       return "{" + nominal.cases.map { "[t |-> \"\($0.name)\"]" }.joined(separator: ", ") + "}"
-    case .structure:
-      if nominal.fields.isEmpty { return "{0}" }
-      let fields = try nominal.fields.map {
-        "\($0.name): \(try proofDomain($0.type, in: module, depth: depth + 1))"
-      }
-      return "[" + fields.joined(separator: ", ") + "]"
+    case .structure: return try proofRecord(nominal, in: module, depth: depth)
     default: break
     }
   }
   throw SilError(description: "a proof for \(type) is not translated yet")
 }
 
-private func orderProofOperators(_ bodies: [String]) throws -> (text: String, names: String) {
-  let operators = try bodies.map { body in
+func proofRecord(_ nominal: SilNominal, in module: SilModule, depth: Int = 0) throws -> String {
+  if nominal.fields.isEmpty { return "{0}" }
+  let fields = try nominal.fields.map {
+    "\($0.name): \(try proofDomain($0.type, in: module, depth: depth + 1))"
+  }
+  return "[" + fields.joined(separator: ", ") + "]"
+}
+
+/// Operators in an order where each comes after those that it uses.
+private struct ProofOperators {
+  private var bodies: [String: String] = [:]
+  private var words: [String: Set<String>] = [:]
+  private var order: [String] = []
+
+  init(_ definitions: [String]) throws {
+    var names: [String] = []
+    for body in definitions {
+      let found = try Self.readNames(body)
+      guard let head = found.first, bodies[head] == nil else {
+        throw SilError(description: "missing or repeated proof operator")
+      }
+      names.append(head)
+      bodies[head] = body
+      words[head] = Set(found.dropFirst())
+    }
+    for name in names {
+      for word in (words[name] ?? []).sorted() where word.hasPrefix("Sil") || word == "Assert" {
+        guard bodies[word] == nil else { continue }
+        let place = name.drop { $0 != "_" }.dropFirst().prefix { $0 != "_" }
+        let reason = bodies[name].flatMap { silBetween($0, "can't model ", "\")") }
+        throw SilError(
+          description: reason ?? "\(word) in \(place) is not translated for proofs yet")
+      }
+    }
+    var pending = names
+    var defined: Set<String> = []
+    while !pending.isEmpty {
+      let start = pending.count
+      for name in pending where uses(of: name).isSubset(of: defined) {
+        order.append(name)
+        defined.insert(name)
+      }
+      pending.removeAll(where: defined.contains)
+      guard pending.count < start else {
+        throw SilError(description: "recursive calls are not translated for proofs yet")
+      }
+    }
+  }
+
+  var text: String { order.compactMap { bodies[$0] }.joined(separator: "\n\n") }
+
+  private func uses(of name: String) -> Set<String> {
+    (words[name] ?? []).filter { bodies[$0] != nil }
+  }
+
+  private static func readNames(_ body: String) throws -> [String] {
     try tokenize("---- MODULE Operators ----\n\(body)\n====").filter {
       $0.line > 1 && $0.kind == .identifier
     }.map(\.text)
   }
-  let names = Set(operators.compactMap(\.first))
-  var pending = Array(bodies.indices)
-  var ordered: [Int] = []
-  var defined: Set<String> = []
-  while !pending.isEmpty {
-    let start = pending.count
-    for index in pending {
-      let words = operators[index]
-      guard let head = words.first else { throw SilError(description: "missing proof operator") }
-      for word in words where (word.hasPrefix("Sil") || word == "Assert") && !names.contains(word) {
-        throw SilError(description: "\(word) is not translated for proofs yet")
-      }
-      if names.intersection(words.dropFirst()).isSubset(of: defined) {
-        ordered.append(index)
-        defined.insert(head)
-      }
-    }
-    pending.removeAll { defined.contains(operators[$0][0]) }
-    guard pending.count < start else {
-      throw SilError(description: "recursive calls are not translated for proofs yet")
-    }
-  }
-  return (
-    ordered.map { bodies[$0] }.joined(separator: "\n\n"),
-    ordered.map { operators[$0][0] }.joined(separator: ", ")
-  )
 }
 
-func makeSilProof(_ paths: [String], name: String) throws -> String {
+func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
   var tags = SilTags()
-  for path in paths { try tags.read(String(contentsOfFile: path, encoding: .utf8)) }
-  let tagged = tags.rules
-  for rule in tagged where tags.properties[rule] != .always {
+  for path in paths {
+    let source = try String(contentsOfFile: path, encoding: .utf8)
+    try tags.read(source)
+    // SIL shows it as a fatal error, but a release build goes on after it.
+    for word in ["assertionFailure", "_isDebugAssertConfiguration"] where source.contains(word) {
+      throw SilError(
+        description:
+          "\(word) does nothing in a release build: use preconditionFailure or fatalError")
+    }
+  }
+  for rule in tags.rules where tags.properties[rule] != .always {
     throw SilError(description: "only @always is translated for proofs yet (in \(rule))")
   }
   var module = try readSilProgram(paths)
   addStaticStarts(to: &module)
-  let translator = SilTranslator(module)
-  let starts = try findGlobalStarts(nil, in: module, translator)
-  guard !starts.isEmpty else {
-    throw SilError(
-      description: "tla-swift finds no state to prove: declare the state with a top-level var")
+  let maker = try SilProofMaker(module, tagged: tags.rules)
+  do { return try withLargeStack { try maker.makeProof(name) } } catch is EngineStackOverflow {
+    throw SilError(description: "the code is nested too deeply for a proof")
   }
-  let functions = callableFunctions(module).filter {
-    !$0.name.contains(".") && $0.type.contains("@convention(thin)")
-  }
-  let rules = functions.filter {
-    returnedType($0) == "Bool" && SilTranslator.parameterTypes($0.type).isEmpty
-      && (tagged.isEmpty || tagged.contains(SilTranslator.identifier($0.name)))
-  }
-  guard !rules.isEmpty,
-    tagged.allSatisfy({ tag in rules.filter { SilTranslator.identifier($0.name) == tag }.count == 1
-    })
-  else {
-    throw SilError(description: "a proof needs a top-level Boolean rule without parameters")
-  }
-  let actions = functions.filter { f in !rules.contains { $0 === f } }
-  let reachable = findReachable((functions + starts.map(\.function)).map(\.symbol), in: module)
-  for function in reachable {
-    try function.requireAcyclicBlocks()
-    if function.lines.contains(where: { $0.contains("Array<") }) {
-      throw SilError(description: "arrays in \(function.name) are not translated for proofs yet")
+}
+
+/// Writes the theorems that together say that the rules hold after every completed call.
+final class SilProofMaker {
+  let module: SilModule
+  let translator: SilTranslator
+  let coverage: SilProofCoverage
+  private let rules: [SilFunction]
+  private var definitions: [String] = []
+  private var goals: [String] = []
+  private var notes: [String] = []
+
+  init(_ module: SilModule, tagged: [String]) throws {
+    self.module = module
+    translator = SilTranslator(module)
+    coverage = SilProofCoverage(module)
+    if let type = module.repeatedTypes.min() {
+      throw SilError(description: "two types are named \(type), which proofs can't tell apart yet")
     }
-  }
-  for function in functions + starts.map(\.function) {
-    guard !translator.usesHeap(function.symbol), !isGeneric(function),
-      !function.type.contains("@error"),
-      !function.type.contains("@out"), !function.type.contains("@inout")
+    let scalars = ["Int", "Bool", "Optional", "String"]
+    for (type, _) in module.nominals.declared
+    where scalars.contains(type.components(separatedBy: ".").last ?? "") {
+      throw SilError(description: "\(type) has the name of a library type")
+    }
+    let known: Set<String> = ["debug_value", "unchecked_ref_cast", "return"]
+    for function in coverage.functions
+    where function.name.hasSuffix(".deinit") && !function.isLibrary {
+      guard function.blocks.flatMap(\.instructions).allSatisfy({ known.contains($0.name) }) else {
+        throw SilError(
+          description: "\(function.name) runs code, and proofs don't follow when it runs")
+      }
+    }
+    let candidates = callableFunctions(module).filter {
+      !$0.name.contains(".") && $0.type.contains("@convention(thin)")
+    }
+    let named = tagged.map { tag in
+      candidates.filter { SilTranslator.identifier($0.name) == tag }
+    }
+    rules =
+      tagged.isEmpty
+      ? candidates.filter {
+        returnedType($0) == "Bool" && SilTranslator.parameterTypes($0.type).isEmpty
+      } : named.flatMap { $0 }
+    guard !rules.isEmpty, named.allSatisfy({ $0.count == 1 }),
+      rules.allSatisfy({ returnedType($0) == "Bool" })
     else {
-      throw SilError(description: "\(function.name) is not translated for proofs yet")
+      throw SilError(
+        description: "a proof needs a top-level function that returns Bool as its rule")
+    }
+    for rule in rules {
+      let types = SilTranslator.parameterTypes(rule.type)
+      guard !isGeneric(rule), !rule.isAsync, !rule.type.contains("@error"),
+        !types.contains(where: { removeAttributes($0).isInout })
+      else {
+        throw SilError(
+          description: "the rule \(rule.name) can't be generic, async, throwing or take inout")
+      }
     }
   }
-  func call(_ function: SilFunction, _ arguments: [String], _ state: String) -> String {
-    let inputs = arguments + (translator.usesGlobals(function.symbol) ? [state] : [])
+
+  func makeProof(_ name: String) throws -> SilProof {
+    for rule in rules where !SilTranslator.parameterTypes(rule.type).isEmpty {
+      throw SilError(description: "the rule \(rule.name) can't have parameters in a proof yet")
+    }
+    try proveGlobals(rules)
+    try translator.translateReachable()
+    let operators = try ProofOperators(proofArithmetic + translator.definitions + definitions)
+    let named = goals.enumerated().map { "Goal\($0) == \($1)" }.joined(separator: "\n\n")
+    let parsed = try parseModule(
+      "---- MODULE \(name) ----\nEXTENDS Integers\n\n\(operators.text)\n\n\(named)\n====\n")
+    let unfolder = SilProofUnfolder(parsed.definitions)
+    let theorems = try parsed.definitions.suffix(goals.count).map { goal in
+      "THEOREM\n  \(try unfolder.unfold(goal.body))\n  BY Z3"
+    }
+    let source = """
+      ---- MODULE \(name) ----
+      EXTENDS Integers, TLAPS
+
+      \(theorems.joined(separator: "\n\n"))
+      ====
+
+      """
+    return SilProof(source: source, notes: notes)
+  }
+
+  func call(
+    _ function: SilFunction, _ arguments: [String], _ state: String
+  ) -> String {
+    let inputs =
+      arguments + (translator.usesGlobals(function.symbol) ? [state] : [])
     let op = translator.operatorName(function.symbol)
     return inputs.isEmpty ? op : "\(op)(\(inputs.joined(separator: ", ")))"
   }
-  var fields: [String] = []
-  var initial = "[" + starts.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
-  var bindings: [String] = []
-  var completed: [String] = []
-  for (index, start) in starts.enumerated() {
-    guard
-      let global = module.globals.first(where: { translator.globalField($0.symbol) == start.field })
-    else {
-      throw SilError(description: "unknown global \(start.field)")
+
+  // MARK: Global state
+
+  private func proveGlobals(_ rules: [SilFunction]) throws {
+    let used = try findUsedGlobals(rules)
+    let globals = module.globals.filter { used.contains($0.symbol) }
+    guard globals.contains(where: { !$0.isConstant }) else {
+      throw SilError(
+        description: "tla-swift finds no state to prove: declare the state with a top-level var")
     }
-    fields.append("\(start.field): \(try proofDomain(global.type, in: module))")
-    let isStatic = start.function.symbol == staticStart(global)
-    let result = call(start.function, isStatic ? [] : ["0"], initial)
-    bindings.append("start\(index) == \(result)")
-    completed.append("start\(index).k = \"ret\"")
-    let next =
-      isStatic ? "[\(initial) EXCEPT !.\(start.field) = start\(index).r]" : "start\(index).g"
-    bindings.append("state\(index) == \(next)")
-    initial = "state\(index)"
-  }
-  let stateDomain = "[" + fields.joined(separator: ", ") + "]"
-  let conditions = rules.map { rule in
-    let result = call(rule, [], "state")
-    let unchanged = translator.usesGlobals(rule.symbol) ? " /\\ \(result).g = state" : ""
-    return "(\(result).k = \"ret\" /\\ \(result).r\(unchanged))"
-  }
-  let invariant = "Inv(state) == " + conditions.joined(separator: " /\\ ")
-  completed.append("Inv(\(initial))")
-  var goals = ["LET \(bindings.joined(separator: " ")) IN \(completed.joined(separator: " /\\ "))"]
-  for action in actions {
-    let types = SilTranslator.parameterTypes(action.type).map { removeAttributes($0).type }
-    let arguments = types.indices.map { "arg\($0)" }
-    var bounds = ["state \\in \(stateDomain)"]
-    for (arg, type) in zip(arguments, types) {
-      bounds.append("\(arg) \\in \(try proofDomain(type, in: module))")
+    for global in globals where !global.isConstant && !isProtected(global) {
+      notes.append(
+        "NOT COVERED by this result: code outside that sets \(global.name) directly")
     }
-    let result = call(action, arguments, "state")
-    let after = translator.usesGlobals(action.symbol) ? "done.g" : "state"
+    let starts = try findGlobalStarts(used, in: module, translator)
+    var fields: [String] = []
+    var constants: [String] = []
+    var values = starts.map { _ in "0" }
+    func record(_ values: [String]) -> String {
+      let items = zip(starts, values).map { "\($0.field) |-> \($1)" }
+      return "[" + items.joined(separator: ", ") + "]"
+    }
+    var bindings: [String] = []
+    var completed: [String] = []
+    for (index, start) in starts.enumerated() {
+      guard
+        let global = globals.first(where: { translator.globalField($0.symbol) == start.field })
+      else {
+        throw SilError(description: "unknown global \(start.field)")
+      }
+      try checkStart(start.function, of: global)
+      fields.append("\(start.field): \(try proofDomain(global.type, in: module))")
+      let isStatic = start.function.symbol == staticStart(global)
+      let result = call(start.function, isStatic ? [] : ["0"], record(values))
+      bindings.append("start\(index) == \(result)")
+      completed.append("start\(index).k = \"ret\"")
+      values[index] = "start\(index).\(isStatic ? "r" : "g.\(start.field)")"
+      if global.isConstant, isStatic { constants.append("state.\(start.field) = \(result).r") }
+    }
+    let stateDomain = "[" + fields.joined(separator: ", ") + "]"
+    let conditions = try rules.map { rule in
+      let symbols = Set(globals.map(\.symbol))
+      if try checkBodies(of: rule).contains(where: { coverage.writesGlobal(symbols, $0) }) {
+        throw SilError(description: "the rule \(rule.name) changes the state")
+      }
+      let result = call(rule, [], "state")
+      return "(\(result).k = \"ret\" /\\ \(result).r)"
+    }
+    definitions.append("Inv(state) == " + (constants + conditions).joined(separator: " /\\ "))
+    completed.append("Inv(\(record(values)))")
     goals.append(
-      "\\A \(bounds.joined(separator: ", ")) : LET done == \(result) IN (Inv(state) /\\ done.k = \"ret\") => Inv(\(after))"
-    )
+      "LET \(bindings.joined(separator: " ")) IN \(completed.joined(separator: " /\\ "))")
+    for function in functionsToCover(used, rules) {
+      let parameters = try readParameters(function)
+      try checkBodies(of: function)
+      let bounds = ["state \\in \(stateDomain)"] + parameters.domains
+      let result = call(function, parameters.arguments, "state")
+      let after = translator.usesGlobals(function.symbol) ? "done.g" : "state"
+      goals.append(
+        "\\A \(bounds.joined(separator: ", ")) : LET done == \(result) IN (Inv(state) /\\ done.k \\in {\"ret\", \"throw\"}) => Inv(\(after))"
+      )
+    }
   }
-  try translator.translateReachable()
-  let ordered = try orderProofOperators(proofArithmetic + translator.definitions + [invariant])
-  let theorems = goals.map { "THEOREM \($0)\n  BY Z3 DEF \(ordered.names)" }
-  return """
-    ---- MODULE \(name) ----
-    EXTENDS Integers, TLAPS
 
-    \(ordered.text)
+  private func isProtected(_ global: SilGlobal) -> Bool {
+    // Files can each have a variable of the same name, and the names don't say which is protected.
+    let isOnly = module.globals.filter { shortName($0) == shortName(global) }.count == 1
+    return global.isPrivate || (isOnly && module.protectedGlobals.contains(shortName(global)))
+  }
 
-    \(theorems.joined(separator: "\n\n"))
-    ====
+  private func shortName(_ global: SilGlobal) -> String {
+    global.name.components(separatedBy: " in ")[0]
+  }
 
-    """
+  /// The global variables that the rules read, and those that the calls that change them use.
+  private func findUsedGlobals(_ rules: [SilFunction]) throws -> Set<String> {
+    var used: Set<String> = []
+    var count = -1
+    while count != used.count {
+      count = used.count
+      for function in rules + functionsToCover(used, rules) {
+        used.formUnion(try usedGlobals(function).map(\.symbol))
+      }
+    }
+    return used
+  }
+
+  /// The global variables and constants that a completed call can use.
+  private func usedGlobals(_ function: SilFunction) throws -> [SilGlobal] {
+    let symbols = Set(
+      try completedBodies(of: function).flatMap(completedInstructions).filter {
+        $0.name == "global_addr"
+      }.map { String($0.text.prefix { $0 != " " }) })
+    return module.globals.filter {
+      symbols.contains($0.symbol) && !$0.name.hasPrefix("one-time initialization token")
+    }
+  }
+
+  private func functionsToCover(_ used: Set<String>, _ rules: [SilFunction]) -> [SilFunction] {
+    let variables = module.globals.filter { used.contains($0.symbol) && !$0.isConstant }
+    let symbols = Set(variables.map(\.symbol))
+    // Code outside uses these to set the variable, which a note says.
+    let outside = variables.filter { !isProtected($0) }.flatMap { global in
+      [".setter", ".modify"].map { shortName(global) + $0 }
+    }
+    return coverage.functionsToCover { coverage.writesGlobal(symbols, $0) }.filter { function in
+      !outside.contains(function.name) && !rules.contains { $0 === function }
+    }
+  }
+
+  /// Swift runs the initial value when the variable is first used, which can be after other calls.
+  private func checkStart(_ start: SilFunction, of global: SilGlobal) throws {
+    let variables = Set(try usedGlobals(start).filter { !$0.isConstant }.map(\.symbol))
+    for body in try checkBodies(of: start) {
+      for instruction in completedInstructions(body) where instruction.name == "global_addr" {
+        let symbol = String(instruction.text.prefix { $0 != " " })
+        guard symbol == global.symbol || !variables.contains(symbol) else {
+          throw SilError(
+            description:
+              "the initial value of \(global.name) uses another variable, which can change before Swift computes it"
+          )
+        }
+      }
+    }
+  }
+
+  // MARK: Checks
+
+  /// The arguments to call the function with, and the values that each takes.
+  private func readParameters(_ function: SilFunction) throws -> (
+    arguments: [String], types: [(type: String, isInout: Bool)], domains: [String]
+  ) {
+    let once = "one-time initialization function for "
+    if function.name.hasPrefix(once) {
+      throw SilError(
+        description:
+          "the initial value of \(function.name.dropFirst(once.count)) changes what the proof is about, and proofs can't tell when Swift computes it"
+      )
+    }
+    let types = SilTranslator.parameterTypes(function.type).map(removeAttributes)
+    guard !isGeneric(function), !function.isAsync, !function.type.contains("@yields "),
+      function.blocks.first?.parameters.count == types.count
+    else { throw SilError(description: "\(function.name) is not translated for proofs yet") }
+    var arguments: [String] = []
+    var domains: [String] = []
+    for (index, parameter) in types.enumerated() {
+      if parameter.type.hasSuffix(".Type") {
+        arguments.append("0")
+        continue
+      }
+      arguments.append("arg\(index)")
+      guard !parameter.isInout else {
+        throw SilError(
+          description:
+            "\(function.name) takes \(parameter.type) as inout, which proofs don't follow yet"
+        )
+      }
+      do {
+        domains.append("arg\(index) \\in \(try proofDomain(parameter.type, in: module))")
+      } catch let error as SilError {
+        throw SilError(description: "\(function.name): \(error.description)")
+      }
+    }
+    return (arguments, types, domains)
+  }
+
+  /// The instructions of the blocks that a completed call can run.
+  private func completedInstructions(_ function: SilFunction) -> [SilInstruction] {
+    let blocks = function.blocks
+    let ends: Set<String> = ["return", "throw", "throw_addr"]
+    var found = Set(
+      blocks.filter { ends.contains($0.instructions.last?.name ?? "") }.map(\.label))
+    var count = -1
+    while count != found.count {
+      count = found.count
+      for block in blocks
+      where !found.isDisjoint(with: function.targets(block, in: blocks)) {
+        found.insert(block.label)
+      }
+    }
+    return blocks.filter { found.contains($0.label) }.flatMap(\.instructions)
+  }
+
+  /// The functions that a completed call can run.
+  private func completedBodies(of root: SilFunction) throws -> [SilFunction] {
+    var seen: Set<String> = []
+    var found: [SilFunction] = []
+    var pending = [root.symbol]
+    while let symbol = pending.popLast() {
+      guard seen.insert(symbol).inserted, !module.isDescribed(symbol),
+        let function = module.functions[symbol]
+      else { continue }
+      found.append(function)
+      for instruction in completedInstructions(function) {
+        if instruction.name == "function_ref" {
+          pending.append(String(instruction.text.prefix { $0 != " " }))
+        } else {
+          pending += module.dispatch.targets(instruction).map(\.symbol)
+        }
+      }
+    }
+    return found
+  }
+
+  /// Refuses what the translation leaves out or only approximates.
+  @discardableResult
+  private func checkBodies(of root: SilFunction) throws -> [SilFunction] {
+    let bodies = try completedBodies(of: root)
+    try checkSilConcurrency(bodies)
+    for function in bodies {
+      func refuse(_ reason: String) -> SilError {
+        SilError(description: "\(function.name): \(reason)")
+      }
+      if function.isGlobalAccessor { continue }
+      try function.requireAcyclicBlocks()
+      // Only a debug build stops here.
+      if function.blocks.flatMap(\.instructions).contains(where: {
+        $0.name == "string_literal" && $0.text.hasSuffix("\"Assertion failed\"")
+      }) {
+        throw refuse("assert does nothing in a release build: use precondition")
+      }
+      for instruction in completedInstructions(function) {
+        try checkNames(instruction, refuse)
+        let words = instruction.text.split {
+          !($0.isLetter || $0.isNumber || $0 == "_")
+        }.map(String.init)
+        if words.contains("Array") { throw refuse("arrays are not translated for proofs yet") }
+        let inexact = ["Double", "Float", "Float16", "Float80", "CGFloat", "Date"]
+        if words.contains(where: { inexact.contains($0) || $0.contains("FPIEEE") }) {
+          throw refuse("floating-point numbers are not translated for proofs yet")
+        }
+        switch instruction.name {
+        case "abort_apply":
+          throw refuse("an error thrown while a property is lent out skips its observers")
+        case "alloc_ref":
+          throw refuse("making an object is not translated for proofs yet")
+        case "ref_element_addr":
+          throw refuse("classes are not translated for proofs yet")
+        case "begin_apply":
+          throw refuse(
+            "changing a property in place through its accessor is not translated for proofs yet")
+        default: break
+        }
+      }
+    }
+    return bodies
+  }
+
+  /// A field or case that the declaration doesn't show would be missing from the values tried.
+  private func checkNames(_ instruction: SilInstruction, _ refuse: (String) -> SilError) throws {
+    let isField = ["struct_extract", "struct_element_addr", "ref_element_addr"].contains(
+      instruction.name)
+    for part in instruction.text.components(separatedBy: "#").dropFirst() {
+      let path = part.prefix { !" ,:!)".contains($0) }
+      guard isField || part.dropFirst(path.count).hasPrefix("!enumelt"),
+        let dot = path.lastIndex(of: "."), let nominal = module.nominals[String(path[..<dot])]
+      else { continue }
+      let name = path[path.index(after: dot)...]
+      let isKnown =
+        isField
+        ? nominal.fields.contains { $0.name == name } : nominal.cases.contains { $0.name == name }
+      guard isKnown else { throw refuse("\(path) is not in the declaration of its type") }
+    }
+  }
 }

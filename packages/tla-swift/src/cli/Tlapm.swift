@@ -272,10 +272,11 @@ private func readSource(_ path: String, _ file: String? = nil) throws -> TlapmMo
 }
 
 private func compilePrograms(_ files: [String]) throws -> (
-  programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool
+  programs: OrderedMap<String, TlapmModuleSource>, notes: [String]?
 ) {
   let programs = OrderedMap<String, TlapmModuleSource>()
   var swiftFiles: [String] = []
+  var notes: [String]?
   for file in files {
     guard FileManager.default.fileExists(atPath: file) else { continue }
     if isSwiftSourcePath(file) {
@@ -288,14 +289,15 @@ private func compilePrograms(_ files: [String]) throws -> (
     let stem = url.deletingPathExtension().lastPathComponent
     let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     do {
-      let source = try makeSilProof(Array(swiftFiles.reversed()), name: base)
+      let proof = try makeSilProof(Array(swiftFiles.reversed()), name: base)
+      notes = proof.notes
       let path = url.deletingLastPathComponent().appendingPathComponent("\(base).tla").path
-      programs.set(file, TlapmModuleSource(file: path, path: file, source: source))
+      programs.set(file, TlapmModuleSource(file: path, path: file, source: proof.source))
     } catch {
       throw TlaUnsupportedError("\(file): \(error)")
     }
   }
-  return (programs, !swiftFiles.isEmpty)
+  return (programs, notes)
 }
 
 private func createModuleReader(
@@ -887,14 +889,15 @@ func runTlapm(_ args: [String]) async throws -> Int {
   }
   let compiled:
     (
-      programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool
+      programs: OrderedMap<String, TlapmModuleSource>, notes: [String]?
     )
   do {
     compiled = try compilePrograms(files)
   }
-  if compiled.isCompiled {
+  if let notes = compiled.notes {
     printStderr(
       "Note: Swift proofs cover completed calls. They do not prove that calls never trap.")
+    for note in notes { printStderr(note) }
   }
   let readModule = createModuleReader(files, parsed, compiled.programs)
   let inputPaths = OrderedMap<String, String>()
