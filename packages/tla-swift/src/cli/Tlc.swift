@@ -591,9 +591,11 @@ private func checkSwift(
     writeStderr("TlaTraceError: \(error.message)\n")
     return ExitStatus.error
   }
-  if models.count > 1, args.observedTracePath != nil || dump != nil {
+  if models.count > 1,
+    args.observedTracePath != nil || dump != nil || !args.moduleOperators.isEmpty
+  {
     let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
-    throw TlaError("--trace and -dump follow one state, but the file has \(titles)")
+    throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
   }
   var statuses: [Int] = []
   for (index, model) in models.enumerated() {

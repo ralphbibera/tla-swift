@@ -203,7 +203,7 @@ A state that breaks an `@always` rule exits with 12.
 
 ## Write the error trace
 
-`-dumpTrace json <file>` writes the behavior that breaks a rule, with the calls, their arguments and the states as `JSONEncoder` writes them. A value that is `nil` is `null`. Other formats are for TLA+ modules.
+`-dumpTrace json <file>` needs a file about one state. It writes the behavior that breaks a rule, with the calls, their arguments and the states as `JSONEncoder` writes them. A value that is `nil` is `null`. Other formats are for TLA+ modules.
 
 ```shell
 tla examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift -dumpTrace json trace.json
