@@ -1,7 +1,7 @@
 /// tla-ts src/liveness-checker.ts
 
 final class LiveSuccessor<StateType> {
-  let index: Int
+  var index: Int
   let state: StateType
   let action: SpecAction?
 
@@ -24,11 +24,12 @@ struct Lasso {
   let isCycleConstrained: Bool
 }
 
-final class LivenessChecker {
+final class LivenessChecker: PeriodicGraph {
   private let expansion: LivenessCheckerExpansion
   private let graph: LiveGraph<State>
   private let properties: [TemporalProperty]
   let solutions: [Solution]
+  var isShared: Bool { graph.evaluation.isShared }
   /// Whether withLivenessExitCode of exit-codes.ts wraps the checks.
   var hasErrorExitCode = false
 

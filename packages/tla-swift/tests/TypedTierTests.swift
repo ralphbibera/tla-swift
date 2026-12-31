@@ -25,6 +25,42 @@ final class TypedTierTests: XCTestCase {
     return try compiler.compile()
   }
 
+  private func describe(_ result: CheckResult) throws -> String {
+    var lines = [
+      "\(result.status) \(result.generatedStates) \(result.distinctStates) \(result.queuedStates) \(result.depth)",
+      "\(result.outDegrees ?? []) \(result.violationOutDegrees ?? [])",
+      "\(result.fingerprintDistance.map(String.init) ?? "")",
+      "\(result.violation?.name ?? "") \(result.failure?.message ?? "")",
+      "\(result.violation?.loopStart ?? -1)",
+    ]
+    for step in result.violation?.trace ?? [] {
+      lines.append("\(step.label ?? step.action ?? "")\n\(try formatInitialState(step.state))")
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  /// Checks a spec that the typed engine takes, once as it is and once with an invariant that fails.
+  private func assertTyped(
+    _ body: String, _ config: String, violated: String, extends: String = "Integers",
+    file: StaticString = #filePath, line: UInt = #line
+  ) throws {
+    let source = """
+      ---- MODULE Construct ----
+      EXTENDS \(extends)
+      \(body)
+      Broken == \(violated)
+      ====
+      """
+    for invariant in ["", "\nINVARIANT Broken"] {
+      _ = try compileTyped(source: source, config: config + invariant)
+      let typed = try runCheck(source: source, config: config + invariant)
+      let general = try runCheck(source: source, config: config + invariant, disableTyped: true)
+      XCTAssertEqual(
+        typed.status, invariant.isEmpty ? .success : .invariantViolation, file: file, line: line)
+      XCTAssertEqual(try describe(typed), try describe(general), file: file, line: line)
+    }
+  }
+
   private func assertMatchesGeneral(
     source: String, config: String, expectedDistinct: Int? = nil, file: StaticString = #filePath,
     line: UInt = #line
@@ -44,108 +80,76 @@ final class TypedTierTests: XCTestCase {
   }
 
   func testTypedFingerprintMatchesTlcBitForBit() throws {
-    setFingerprintPolynomial(0)
-    let atoms = TypedAtoms()
-    let strHello = TlaString.get("hello")
-    let strPrepared = TlaString.get("prepared")
-    let modelP1 = try createModelValue("p1")
-    let modelP2 = try createModelValue("p2")
-    let idHello = atoms.internString(strHello)
-    let idPrepared = atoms.internString(strPrepared)
-    let idP1 = atoms.internModel(modelP1)
-    let idP2 = atoms.internModel(modelP2)
-    atoms.finalize()
-
-    let recA = try createRecord([
-      (TlaString.get("kind"), .string(strPrepared)),
-      (TlaString.get("from"), .object(modelP1)),
-    ])
-    let recB = try createRecord([
-      (TlaString.get("kind"), .string(TlaString.get("commit")))
-    ])
-    let setSorted = try sortLikeTlc(ValueArray([.object(recA), .object(recB)]))
-    var setValues: [Value] = []
-    for item in setSorted { setValues.append(item) }
-    guard let hetSetShape = makeTypedSetShape(from: setValues, atoms: atoms, seqPool: nil) else {
-      return XCTFail("Failed to construct heterogeneous set shape")
+    let shapes = TypedShapes()
+    let hello = Value.string(TlaString.get("hello"))
+    let prepared = Value.string(TlaString.get("prepared"))
+    let first = Value.object(try createModelValue("p1"))
+    let second = Value.object(try createModelValue("p2"))
+    let kind = TlaString.get("kind")
+    let prepare = Value.object(
+      try createRecord([(kind, prepared), (TlaString.get("from"), first)]))
+    let commit = Value.object(try createRecord([(kind, .string(TlaString.get("commit")))]))
+    func number(_ range: ClosedRange<Int>) -> [Value] { range.map { .number($0) } }
+    let strings = try shapes.joinValues([hello, prepared])
+    let messages = try shapes.getUniverse([prepare, commit])
+    let models = try shapes.joinValues([first, second])
+    let wide = TypedShape.set(try shapes.getUniverse(number(-50...100)))
+    let packedFunction = TypedShape.function(
+      TypedFunctionShape(domain: try shapes.getUniverse(number(0...1)), range: strings))
+    let wideFunction = TypedShape.function(
+      TypedFunctionShape(domain: try shapes.getUniverse(number(3...4)), range: .int(nil)))
+    let longFunction = TypedShape.function(
+      TypedFunctionShape(
+        domain: try shapes.getUniverse(number(1...40)),
+        range: .int(try shapes.getUniverse(number(-3...4)))))
+    func getFunction(_ keys: [Value], _ values: [Value]) -> Value {
+      .object(createSortedFunction(ValueArray(keys), ValueArray(values)))
     }
-    let fnShape = TypedFunctionShape(
-      domainShape: .int,
-      domainValues: [.number(0), .number(1)],
-      domainKeys: [0, 1],
-      flatDomainKeys: [0, 1],
-      range: .string,
-      packedRangeValues: [.string(strHello), .string(strPrepared)],
-      packedRangeIDs: [Int64(idHello), Int64(idPrepared)],
-      bitsPerEntry: 2)
-    let seqShape = TypedSeqShape(
-      elementShape: .model,
-      isPacked: true,
-      bitsPerElement: 4,
-      maxPackedLength: 15,
-      alphabetValues: [.object(modelP1), .object(modelP2)],
-      alphabetIDs: [Int64(idP1), Int64(idP2)])
-    let shapes: [TypedShape] = [
-      .int,
-      .int,
-      .bool,
-      .string,
-      .model,
-      .function(fnShape),
-      .bitSet(hetSetShape),
-      .smallSeq(seqShape),
+    let record = TypedShape.product(
+      TypedProduct(names: ["from", "kind"], components: [models, .set(messages)]))
+    let cases: [(TypedShape, Value)] = [
+      (.int(nil), .number(42)),
+      (.int(try shapes.getUniverse(number(-20...(-10)))), .number(-17)),
+      (.int(try shapes.getUniverse([.number(2), .number(70)])), .number(70)),
+      (.bool, .boolean(true)),
+      (strings, hello),
+      (models, first),
+      (packedFunction, getFunction(number(0...1), [prepared, hello])),
+      (wideFunction, getFunction(number(3...4), [.number(9), .number(-9)])),
+      (longFunction, getFunction(number(1...40), (1...40).map { .number($0 % 8 - 3) })),
+      (.set(messages), .object(createSortedSet(ValueArray(messages.values)))),
+      (wide, .object(createSortedSet(ValueArray([.number(-50), .number(20), .number(100)])))),
+      (try shapes.getSequence(models), .object(createTuple(ValueArray([second, first])))),
+      (
+        record,
+        .object(
+          createSortedRecord(
+            ValueArray([.string(TlaString.get("from")), .string(kind)]),
+            ValueArray([second, .object(createSortedSet(ValueArray([commit])))])))
+      ),
+      (
+        .product(TypedProduct(names: nil, components: [.int(nil), .bool])),
+        .object(createTuple(ValueArray([.number(7), .boolean(false)])))
+      ),
     ]
-    let seqVal = Value.object(createTuple(ValueArray([.object(modelP2), .object(modelP1)])))
-    guard let packedSeqWord = shapes[7].encodeValue(seqVal, atoms: atoms, seqPool: nil)?.first
-    else {
-      return XCTFail("Failed to encode packed sequence")
+    let layout = TypedLayout(shapes: cases.map(\.0), tlcOrder: Array(cases.indices))
+    var words: [Int64] = []
+    for (index, (shape, value)) in cases.enumerated() {
+      let encoded = try XCTUnwrap(shape.encode(value), "case \(index)")
+      let decoded = encoded.withUnsafeBufferPointer { shape.decode($0.baseAddress!, nil) }
+      XCTAssertTrue(try isEqualLikeTlc(decoded, value), "case \(index)")
+      words += encoded
     }
-    let packedFnVal = Value.object(
-      createSortedFunction(
-        ValueArray([.number(0), .number(1)]),
-        ValueArray([.string(strPrepared), .string(strHello)])))
-    guard
-      let packedFnWord = shapes[5].encodeValue(packedFnVal, atoms: atoms, seqPool: nil)?.first
-    else {
-      return XCTFail("Failed to encode packed function")
-    }
-    let hetSetVal = Value.object(createSortedSet(setSorted))
-    guard let hetSetWord = shapes[6].encodeValue(hetSetVal, atoms: atoms, seqPool: nil)?.first
-    else {
-      return XCTFail("Failed to encode heterogeneous set")
-    }
-    let stateWords: [Int64] = [
-      42,
-      -17,
-      1,
-      Int64(idHello),
-      Int64(idP1),
-      packedFnWord,
-      hetSetWord,
-      packedSeqWord,
-    ]
-    let tlcValues = ValueArray([
-      .number(42),
-      .number(-17),
-      .boolean(true),
-      .string(strHello),
-      .object(modelP1),
-      packedFnVal,
-      hetSetVal,
-      seqVal,
-    ])
-    for polyIndex in [0, 1, 7] {
-      setFingerprintPolynomial(polyIndex)
+    for polynomial in [0, 1, 7] {
+      setFingerprintPolynomial(polynomial)
       defer { setFingerprintPolynomial(0) }
-      let expected = try getTlcFingerprint(tlcValues)
-      let tables = try TypedFingerprintTables(polynomialIndex: polyIndex)
-      let fp = try TypedStateFingerprinter(
-        tables: tables, atoms: atoms, shapes: shapes, order: Array(shapes.indices))
-      let actual = stateWords.withUnsafeBufferPointer { buffer -> UInt64 in
-        guard let base = buffer.baseAddress else { return 0 }
-        return fp.fingerprintState(base, nil)
+      let fingerprinter = try TypedStateFingerprinter(
+        tables: TypedFingerprintTables(polynomialIndex: polynomial), layout: layout)
+      let actual = words.withUnsafeBufferPointer {
+        fingerprinter.fingerprintState($0.baseAddress!, nil)
       }
-      XCTAssertEqual(actual, expected, "FP64 mismatch for polynomial \(polyIndex)")
+      XCTAssertEqual(
+        actual, try getTlcFingerprint(ValueArray(cases.map(\.1))), "polynomial \(polynomial)")
     }
   }
 
@@ -613,5 +617,302 @@ final class TypedTierTests: XCTestCase {
       source: cases[cases.count - 1].source, config: cases[cases.count - 1].config)
     XCTAssertEqual(allAssignedResult.initialStates?.generated, 1)
     XCTAssertEqual(allAssignedResult.initialStates?.distinct, 1)
+  }
+
+  private let steps = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE"
+
+  func testMixedValues() throws {
+    try assertTyped(
+      """
+      CONSTANTS nil, ready
+      VARIABLES slot, args, owner
+      Init == slot = nil /\\ args = <<>> /\\ owner = [i \\in 1..3 |-> nil]
+      Take(i) == slot = nil /\\ slot' = i /\\ args' = <<i, "take">>
+                 /\\ owner' = [owner EXCEPT ![i] = ready]
+      Give == slot # nil /\\ slot' = nil /\\ args' = <<slot>>
+              /\\ owner' = [owner EXCEPT ![args[1]] = args[2]]
+      Next == Give \\/ \\E i \\in 1..3 : Take(i)
+      """, "CONSTANTS nil = nil ready = ready\n" + steps,
+      violated: "owner[2] # \"take\" \\/ slot = nil")
+  }
+
+  func testSetsOfSetsAndRecords() throws {
+    try assertTyped(
+      """
+      CONSTANTS a1, a2, a3
+      Acceptors == {a1, a2, a3}
+      Quorums == {{a1, a2}, {a1, a3}, {a2, a3}}
+      VARIABLES messages, best
+      Init == messages = {} /\\ best = [a \\in Acceptors |-> -1]
+      Vote(a, b) == /\\ best[a] < b
+                    /\\ best' = [best EXCEPT ![a] = b]
+                    /\\ messages' = messages \\cup {[type |-> "vote", bal |-> b, acc |-> a]}
+      Decide(b) == /\\ [type |-> "done", bal |-> b] \\notin messages
+                   /\\ \\E q \\in Quorums :
+                        LET votes == {m \\in messages : m.type = "vote" /\\ m.bal = b /\\ m.acc \\in q}
+                        IN \\A a \\in q : \\E m \\in votes : m.acc = a
+                   /\\ messages' = messages \\cup {[type |-> "done", bal |-> b]}
+                   /\\ UNCHANGED best
+      Next == \\/ \\E a \\in Acceptors, b \\in 0..2 : Vote(a, b)
+              \\/ \\E b \\in 0..2 : Decide(b)
+      """, "CONSTANTS a1 = a1 a2 = a2 a3 = a3\n" + steps,
+      violated: "\\A m \\in messages : m.type = \"done\" => m.bal < 2", extends: "Integers")
+  }
+
+  func testLargeSet() throws {
+    try assertTyped(
+      """
+      VARIABLES seen, last
+      Small == Cardinality(seen) < 6
+      Init == seen = {} /\\ last = <<0, 0>>
+      Next == \\E x \\in 0..1, y \\in 0..79 :
+                /\\ y % 13 = 0 /\\ <<x, y>> \\notin seen
+                /\\ seen' = seen \\cup {<<x, y>>} \\cup {<<1 - x, y + 1>>}
+                /\\ last' = <<x, y>>
+      """, "CONSTRAINT Small\n" + steps,
+      violated: "Cardinality(seen) < 5 \\/ last[2] # 78",
+      extends: "Integers, FiniteSets")
+  }
+
+  func testMappedSetsAndRecursion() throws {
+    try assertTyped(
+      """
+      Maximum(S) == LET Max[T \\in SUBSET S] == IF T = {} THEN -1
+                          ELSE LET n == CHOOSE n \\in T : TRUE
+                                   rest == Max[T \\ {n}]
+                               IN IF n >= rest THEN n ELSE rest
+                    IN Max[S]
+      RECURSIVE Sum(_, _)
+      Sum(f, S) == IF S = {} THEN 0
+                   ELSE LET x == CHOOSE x \\in S : TRUE IN f[x] + Sum(f, S \\ {x})
+      RECURSIVE Steps(_, _)
+      Steps(n, limit) == IF n >= limit THEN n ELSE Steps(n + 2, limit)
+      VARIABLES items, top, total
+      Init == items = {} /\\ top = -1 /\\ total = [i \\in 1..3 |-> 0]
+      Next == \\E i \\in 1..3 :
+                /\\ i \\notin items
+                /\\ items' = items \\cup {i}
+                /\\ top' = Maximum({j * 2 : j \\in items'})
+                /\\ total' = [total EXCEPT ![i] = Steps(Sum(total, 1..3) % 3, 5)]
+      """, steps, violated: "top < 6")
+  }
+
+  func testTuplesAsKeysAndPatterns() throws {
+    try assertTyped(
+      """
+      Cells == {<<x, y>> : x, y \\in 1..2}
+      VARIABLE grid
+      near[<<x, y>> \\in (0..3) \\X (0..3)] ==
+        CASE x = 0 \\/ y = 0 \\/ x > 2 \\/ y > 2 -> 0
+          [] grid[<<x, y>>] -> 1
+          [] OTHER -> 0
+      Score(p) == LET around == {<<p[1] + x, p[2] + y>> : <<x, y>> \\in {<<0, 1>>, <<1, 0>>, <<0, -1>>}}
+                  IN Cardinality({q \\in around : near[q] = 1})
+      Init == grid \\in [Cells -> BOOLEAN]
+      Next == grid' = [p \\in Cells |-> Score(p) = 1 \\/ (grid[p] /\\ Score(p) = 2)]
+      """, steps, violated: "Cardinality({p \\in Cells : grid[p]}) # 3",
+      extends: "Integers, FiniteSets")
+  }
+
+  func testLazyDefinitions() throws {
+    try assertTyped(
+      """
+      VARIABLES queue, out
+      Init == queue = <<>> /\\ out = 0
+      Take == LET head == Head(queue)
+                  double == head * 2
+              IN /\\ queue # <<>>
+                 /\\ out' = double + head
+                 /\\ queue' = Tail(queue)
+      Put == /\\ Len(queue) < 3
+             /\\ \\E i \\in {2, 5} : queue' = Append(queue, i) /\\ out' = i
+      Next == Take \\/ Put
+      """, steps, violated: "out # 15 \\/ Len(queue) # 2", extends: "Integers, Sequences")
+  }
+
+  func testSequencesOfRecords() throws {
+    try assertTyped(
+      """
+      Message == {[type |-> "ack", clock |-> 0]} \\union {[type |-> "req", clock |-> c] : c \\in 1..3}
+      VARIABLES network, clock
+      TypeOK == network \\in [1..2 -> [1..2 -> Seq(Message)]] /\\ clock \\in [1..2 -> 1..4]
+      Init == network = [p \\in 1..2 |-> [q \\in 1..2 |-> <<>>]] /\\ clock = [p \\in 1..2 |-> 1]
+      Send(p, q) == /\\ Len(network[p][q]) < 2 /\\ clock[p] < 4
+                    /\\ network' = [network EXCEPT ![p][q] = Append(@, [type |-> "req", clock |-> clock[p]])]
+                    /\\ clock' = [clock EXCEPT ![p] = @ + 1]
+      Receive(p, q) == /\\ network[q][p] # <<>>
+                       /\\ LET m == Head(network[q][p])
+                          IN /\\ m.type = "req"
+                             /\\ network' = [network EXCEPT ![q][p] = Tail(@), ![p][q] = Append(@, [type |-> "ack", clock |-> 0])]
+                             /\\ clock' = [clock EXCEPT ![p] = IF m.clock > @ THEN m.clock ELSE @]
+      Next == \\E p \\in 1..2 : \\E q \\in 1..2 \\ {p} : Send(p, q) \\/ Receive(p, q)
+      """, "INVARIANT TypeOK\n" + steps,
+      violated: "network[2][1] = <<>> \\/ network[2][1][1].type = \"req\"",
+      extends: "Integers, Sequences")
+  }
+
+  func testBranchesOfActions() throws {
+    // TLC counts a successor for each witness under a \A, but tests what follows the last assignment.
+    try assertTyped(
+      """
+      VARIABLES x, y
+      Init == x \\in 0..2 /\\ y = 0 /\\ (x < 5 \\/ y < 5)
+      Many == /\\ \\A i \\in {1, 2} : \\E j \\in 0..3 : j >= x + i
+              /\\ x' = (x + 1) % 3 /\\ y' = y
+      Tested == /\\ x' = x /\\ y' = (y + 1) % 4
+                /\\ (x = 0 \\/ y = 0 \\/ TRUE) /\\ \\E k \\in 1..3 : k > x
+      Implied == /\\ x > 0 => (y' = 0 \\/ y' = 1) /\\ x' = 0
+                 /\\ x = 0 => x' = 1 /\\ y' = 0
+      Picked == CASE x = 0 -> x' = 1 /\\ UNCHANGED y
+                  [] OTHER -> (x' = 0 \\/ x' = 2) /\\ y' = y
+      Next == Many \\/ Tested \\/ Implied \\/ Picked
+      """, steps, violated: "y < 3")
+  }
+
+  func testInstanceWithSubstitution() throws {
+    try assertTyped(
+      """
+      VARIABLES a, b
+      ---- MODULE Inner ----
+      EXTENDS Integers
+      CONSTANT Limit
+      VARIABLE v
+      Next == v < Limit /\\ v' = v + 1
+      Low == v <= Limit
+      ====
+      First == INSTANCE Inner WITH v <- a, Limit <- 3
+      Second == INSTANCE Inner WITH v <- b, Limit <- 2
+      Init == a = 0 /\\ b = 0
+      Next == (First!Next /\\ UNCHANGED b) \\/ (Second!Next /\\ UNCHANGED a)
+      Both == First!Low /\\ Second!Low
+      """, "INVARIANT Both\n" + steps, violated: "a + b < 4")
+  }
+
+  func testActionPropertyAndInitialPredicate() throws {
+    let source = """
+      ---- MODULE Properties ----
+      EXTENDS Integers
+      VARIABLES x, y
+      Init == x = 0 /\\ y = 0
+      Next == \\/ x' = (x + 1) % 4 /\\ UNCHANGED y
+              \\/ y < 3 /\\ y' = y + 1 /\\ UNCHANGED x
+      Spec == Init /\\ [][Next]_<<x, y>>
+      Grows == y = 0 /\\ [][y' >= y]_y
+      Stops == [][y' # 3]_y
+      Starts == x = 1
+      ====
+      """
+    for (property, status) in [
+      ("Grows", CheckStatus.success), ("Stops", .livenessViolation), ("Starts", .livenessViolation),
+    ] {
+      let config = "SPECIFICATION Spec\nPROPERTY \(property)\n"
+      _ = try compileTyped(source: source, config: config)
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertEqual(typed.status, status, property)
+      XCTAssertEqual(try describe(typed), try describe(general), property)
+    }
+  }
+
+  func testLiveness() throws {
+    let source = """
+      ---- MODULE Live ----
+      EXTENDS Integers
+      VARIABLES x, on
+      vars == <<x, on>>
+      Init == x = 0 /\\ on = FALSE
+      Step == x < 4 /\\ x' = x + 1 /\\ UNCHANGED on
+      Flip == on' = ~on /\\ UNCHANGED x
+      Reset == x = 4 /\\ on /\\ x' = 0 /\\ UNCHANGED on
+      Next == Step \\/ Flip \\/ Reset
+      Spec == Init /\\ [][Next]_vars /\\ WF_vars(Step)
+      Fair == Spec /\\ SF_vars(Reset) /\\ WF_vars(Flip)
+      Arrives == <>(x = 4)
+      Returns == []<>(x = 0)
+      Leads == (x = 1) ~> (x = 3)
+      ====
+      """
+    for (spec, property, status) in [
+      ("Spec", "Arrives", CheckStatus.success), ("Spec", "Leads", .success),
+      ("Spec", "Returns", .livenessViolation), ("Fair", "Returns", .success),
+      ("Next", "Arrives", .livenessViolation),
+    ] {
+      let config =
+        spec == "Next"
+        ? "INIT Init\nNEXT Next\nPROPERTY \(property)\n"
+        : "SPECIFICATION \(spec)\nPROPERTY \(property)\n"
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertEqual(typed.status, status, "\(spec) \(property)")
+      XCTAssertEqual(try describe(typed), try describe(general), "\(spec) \(property)")
+    }
+  }
+
+  func testSymmetry() throws {
+    let source = """
+      ---- MODULE Symmetric ----
+      EXTENDS Integers, TLC
+      CONSTANTS Nodes, Values, none
+      VARIABLES votes, sent, leader
+      Init == votes = [n \\in Nodes |-> none] /\\ sent = {} /\\ leader = none
+      Vote(n, v) == /\\ votes[n] = none
+                    /\\ votes' = [votes EXCEPT ![n] = v]
+                    /\\ sent' = sent \\cup {[from |-> n, value |-> v]}
+                    /\\ UNCHANGED leader
+      Lead(n) == /\\ leader = none /\\ votes[n] # none /\\ leader' = n /\\ UNCHANGED <<votes, sent>>
+      Forget(m) == sent' = sent \\ {m} /\\ UNCHANGED <<votes, leader>>
+      Next == \\/ \\E n \\in Nodes, v \\in Values : Vote(n, v)
+              \\/ \\E n \\in Nodes : Lead(n)
+              \\/ \\E m \\in sent : Forget(m)
+      Same == Permutations(Nodes) \\cup Permutations(Values)
+      Spec == Init /\\ [][Next]_<<votes, sent, leader>>
+      Once == [][leader = none]_leader
+      Broken == leader = none \\/ sent # {}
+      ====
+      """
+    let base = """
+      SPECIFICATION Spec
+      CONSTANTS Nodes = {n1, n2, n3} Values = {v1, v2} none = none
+      SYMMETRY Same
+      PROPERTY Once
+      CHECK_DEADLOCK FALSE
+
+      """
+    for (config, status) in [
+      (base, CheckStatus.success), (base + "INVARIANT Broken\n", .invariantViolation),
+    ] {
+      _ = try compileTyped(source: source, config: config)
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertEqual(typed.status, status)
+      XCTAssertEqual(try describe(typed), try describe(general))
+    }
+  }
+
+  func testErrorsGoToTheInterpreter() throws {
+    let cases = [
+      ("subsequence past the end", "x' = Len(SubSeq(<<x>>, 1, 2))"),
+      ("missing field", "\\E m \\in {[a |-> 1], [b |-> 2]} : x' = m.a"),
+      ("application outside of the domain", "x' = [i \\in 1..2 |-> i][x + 3]"),
+      ("argument outside of a definition's domain", "x' = Half[x + 3]"),
+      ("comparison of kinds", "x' = IF x = \"a\" THEN 1 ELSE 2"),
+      ("no case", "x' = CASE x = 7 -> 1"),
+      ("lazy definition that is read", "LET bad == Head(<<>>) IN x = 0 /\\ x' = bad"),
+    ]
+    for (name, next) in cases {
+      let source = """
+        ---- MODULE Failing ----
+        EXTENDS Integers, Sequences
+        Half[i \\in 0..2] == i \\div 2
+        VARIABLE x
+        Init == x = 0
+        Next == \(next)
+        ====
+        """
+      let typed = try runCheck(source: source, config: steps)
+      let general = try runCheck(source: source, config: steps, disableTyped: true)
+      XCTAssertEqual(general.status, .error, name)
+      XCTAssertEqual(try describe(typed), try describe(general), name)
+    }
   }
 }

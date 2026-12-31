@@ -147,31 +147,8 @@ final class TypedFingerprintTables {
   }
 
   @inline(__always)
-  func extendBool(_ fp: UInt64, _ value: Bool) -> UInt64 {
-    extendByte(extendByte(fp, Self.tagBool), value ? 116 : 102)
-  }
-
-  @inline(__always)
   func extendIntScalar(_ fp: UInt64, _ value: Int32) -> UInt64 {
     extendInt32(extendByte(fp, Self.tagInt), value)
-  }
-
-  @inline(__always)
-  func extendStringScalar(_ fp: UInt64, _ units: [UInt8]) -> UInt64 {
-    var result = extendInt32(extendByte(fp, Self.tagString), Int32(units.count))
-    if !units.isEmpty {
-      units.withUnsafeBufferPointer { buffer in
-        if let base = buffer.baseAddress {
-          result = extendBytes(result, base, buffer.count)
-        }
-      }
-    }
-    return result
-  }
-
-  @inline(__always)
-  func extendModelScalar(_ fp: UInt64, _ rankPlusOne: Int32) -> UInt64 {
-    extendInt32(extendByte(fp, Self.tagModel), rankPlusOne)
   }
 
   @inline(__always)
@@ -275,319 +252,155 @@ final class TypedFingerprintTables {
   }
 }
 
+/// The largest number of bits whose fingerprints are kept in a table.
+private let maximumFragmentBits = 10
+
 final class TypedStateFingerprinter {
   let tables: TypedFingerprintTables
-  let stringFragments: [TypedFPFragment]
-  let modelFragments: [TypedFPFragment]
-  let boolFragments: (TypedFPFragment, TypedFPFragment)
-  let variableLayouts: [TypedFPNode]
+  private let variables: [(offset: Int, node: TypedFPNode)]
 
-  init(tables: TypedFingerprintTables, atoms: TypedAtoms, shapes: [TypedShape], order: [Int]) throws
-  {
+  init(tables: TypedFingerprintTables, layout: TypedLayout) throws {
     self.tables = tables
-    boolFragments = (
-      tables.makeFragment(for: [0, 102]),
-      tables.makeFragment(for: [0, 116])
-    )
-    stringFragments = try atoms.strings.map { try tables.makeFragment(for: .string($0)) }
-    modelFragments = try atoms.models.map { try tables.makeFragment(for: .object($0)) }
-    var layouts: [TypedFPNode] = []
-    layouts.reserveCapacity(order.count)
-    var wordOffsets = [Int](repeating: 0, count: shapes.count)
-    var cursor = 0
-    for index in shapes.indices {
-      wordOffsets[index] = cursor
-      cursor += shapes[index].wordCount
+    variables = try layout.tlcOrder.map {
+      (layout.wordOffsets[$0], try TypedFPNode.create(layout.shapes[$0], tables))
     }
-    for varIndex in order {
-      layouts.append(
-        try Self.buildNode(
-          shape: shapes[varIndex],
-          wordOffset: wordOffsets[varIndex],
-          tables: tables,
-          atoms: atoms,
-          stringFragments: stringFragments,
-          modelFragments: modelFragments))
-    }
-    variableLayouts = layouts
   }
 
-  func fingerprintState(
-    _ state: UnsafePointer<Int64>, _ seqPool: TypedSeqPool?
-  ) -> UInt64 {
+  func fingerprintState(_ state: UnsafePointer<Int64>, _ seqPool: TypedSeqPool?) -> UInt64 {
     var fp = tables.seed
-    for node in variableLayouts {
-      fp = node.extend(fp, state, tables, stringFragments, modelFragments, boolFragments, seqPool)
-    }
+    for (offset, node) in variables { fp = node.extend(fp, state + offset, tables, seqPool) }
     return fp
-  }
-
-  private static func buildNode(
-    shape: TypedShape,
-    wordOffset: Int,
-    tables: TypedFingerprintTables,
-    atoms: TypedAtoms,
-    stringFragments: [TypedFPFragment],
-    modelFragments: [TypedFPFragment]
-  ) throws -> TypedFPNode {
-    switch shape {
-    case .int:
-      return .int(wordOffset)
-    case .bool:
-      return .bool(wordOffset)
-    case .string:
-      return .string(wordOffset)
-    case .model:
-      return .model(wordOffset)
-    case .tuple(let elements):
-      var nodes: [TypedFPNode] = []
-      var offset = wordOffset
-      for element in elements {
-        nodes.append(
-          try buildNode(
-            shape: element, wordOffset: offset, tables: tables, atoms: atoms,
-            stringFragments: stringFragments, modelFragments: modelFragments))
-        offset += element.wordCount
-      }
-      return .tuple(Int32(elements.count), nodes)
-    case .record(let fields):
-      var entries: [(TypedFPFragment, TypedFPNode)] = []
-      var offset = wordOffset
-      for field in fields {
-        let nameFrag = try tables.makeFragment(for: .string(TlaString.get(field.name)))
-        let valueNode = try buildNode(
-          shape: field.shape, wordOffset: offset, tables: tables, atoms: atoms,
-          stringFragments: stringFragments, modelFragments: modelFragments)
-        entries.append((nameFrag, valueNode))
-        offset += field.shape.wordCount
-      }
-      return .record(Int32(fields.count), entries)
-    case .function(let fn):
-      let keyFrags = try fn.domainValues.map { try tables.makeFragment(for: $0) }
-      if fn.isPacked {
-        let rangeNodes: [TypedFPFragment] = try fn.packedRangeValues.map {
-          try tables.makeFragment(for: $0)
-        }
-        return .packedFunction(
-          wordOffset: wordOffset,
-          bitsPerEntry: fn.bitsPerEntry,
-          entryMask: (1 << fn.bitsPerEntry) - 1,
-          keyFragments: keyFrags,
-          rangeFragments: rangeNodes)
-      }
-      var entries: [(TypedFPFragment, TypedFPNode)] = []
-      var offset = wordOffset
-      for index in fn.domainValues.indices {
-        let valueNode = try buildNode(
-          shape: fn.range, wordOffset: offset, tables: tables, atoms: atoms,
-          stringFragments: stringFragments, modelFragments: modelFragments)
-        entries.append((keyFrags[index], valueNode))
-        offset += fn.range.wordCount
-      }
-      return .function(Int32(fn.domainValues.count), entries)
-    case .bitSet(let setShape):
-      let elemFrags = try setShape.values.map { try tables.makeFragment(for: $0) }
-      let count = elemFrags.count
-      var fullTable: ContiguousArray<TypedFPFragment>? = nil
-      if count <= 10 {
-        let tableSize = 1 << count
-        var table = ContiguousArray<TypedFPFragment>(
-          repeating: TypedFPFragment(tableIndex: 0, length: 0, value: 0), count: tableSize)
-        var headers: [TypedFPFragment] = []
-        headers.reserveCapacity(count + 1)
-        for bits in 0...count {
-          headers.append(
-            tables.makeFragment(for: setHeaderBytes(Int32(bits))))
-        }
-        var elementOnly = ContiguousArray<TypedFPFragment>(
-          repeating: TypedFPFragment(tableIndex: 0, length: 0, value: 0), count: tableSize)
-        for mask in 1..<tableSize {
-          let highBit = 63 - mask.leadingZeroBitCount
-          let prev = mask ^ (1 << highBit)
-          if prev == 0 {
-            elementOnly[mask] = elemFrags[highBit]
-          } else {
-            elementOnly[mask] = tables.combineFragments(elementOnly[prev], elemFrags[highBit])
-          }
-        }
-        table[0] = headers[0]
-        for mask in 1..<tableSize {
-          table[mask] = tables.combineFragments(headers[mask.nonzeroBitCount], elementOnly[mask])
-        }
-        fullTable = table
-      }
-      return .bitSet(wordOffset: wordOffset, elementFragments: elemFrags, fullTable: fullTable)
-    case .bitSet128(let setShape):
-      let elemFrags = try setShape.values.map { try tables.makeFragment(for: $0) }
-      return .bitSet128(wordOffset: wordOffset, elementFragments: elemFrags)
-    case .smallSeq(let seqShape):
-      let elemFrags = try seqShape.alphabetValues.map { try tables.makeFragment(for: $0) }
-      var keyFrags: [TypedFPFragment] = []
-      keyFrags.reserveCapacity(seqShape.maxPackedLength)
-      for idx in 1...seqShape.maxPackedLength {
-        keyFrags.append(try tables.makeFragment(for: .number(idx)))
-      }
-      return .smallSeq(
-        wordOffset: wordOffset,
-        bitsPerElement: seqShape.bitsPerElement,
-        elementMask: (1 << seqShape.bitsPerElement) - 1,
-        keyFragments: keyFrags,
-        elementFragments: elemFrags)
-    case .pooledSeq(let seqShape):
-      let elemNode = try buildNode(
-        shape: seqShape.elementShape, wordOffset: 0, tables: tables, atoms: atoms,
-        stringFragments: stringFragments, modelFragments: modelFragments)
-      return .pooledSeq(
-        wordOffset: wordOffset, elementWordCount: seqShape.elementShape.wordCount,
-        elementNode: elemNode)
-    }
-  }
-
-  private static func setHeaderBytes(_ count: Int32) -> [UInt8] {
-    let bits = UInt32(bitPattern: count)
-    return [
-      5,
-      UInt8(bits & 0xff),
-      UInt8((bits >> 8) & 0xff),
-      UInt8((bits >> 16) & 0xff),
-      UInt8(bits >> 24),
-    ]
   }
 }
 
+struct TypedFPEntry {
+  /// The bytes of the key before the value.
+  let key: TypedFPFragment
+  let node: TypedFPNode
+  let word: Int
+  /// The bits of the value inside the word, or -1 when it has words of its own.
+  let shift: Int
+  let bits: Int
+  let shape: TypedShape
+}
+
+/// How the registers of a value extend a fingerprint.
 indirect enum TypedFPNode {
-  case int(Int)
-  case bool(Int)
-  case string(Int)
-  case model(Int)
-  case tuple(Int32, [TypedFPNode])
-  case record(Int32, [(TypedFPFragment, TypedFPNode)])
-  case function(Int32, [(TypedFPFragment, TypedFPNode)])
-  case packedFunction(
-    wordOffset: Int,
-    bitsPerEntry: Int,
-    entryMask: UInt64,
-    keyFragments: [TypedFPFragment],
-    rangeFragments: [TypedFPFragment])
-  case bitSet(
-    wordOffset: Int,
-    elementFragments: [TypedFPFragment],
-    fullTable: ContiguousArray<TypedFPFragment>?)
-  case bitSet128(wordOffset: Int, elementFragments: [TypedFPFragment])
-  case smallSeq(
-    wordOffset: Int,
-    bitsPerElement: Int,
-    elementMask: UInt64,
-    keyFragments: [TypedFPFragment],
-    elementFragments: [TypedFPFragment])
-  case pooledSeq(wordOffset: Int, elementWordCount: Int, elementNode: TypedFPNode)
+  case int
+  case table([TypedFPFragment], TypedShape)
+  case entries([TypedFPEntry])
+  case set([TypedFPFragment])
+  case sequence(TypedSequence, keys: [TypedFPFragment], letters: [TypedFPFragment])
+  case pooledSequence(Int, TypedFPNode)
+
+  static func create(_ shape: TypedShape, _ tables: TypedFingerprintTables) throws -> TypedFPNode {
+    if case .element(let universe) = shape {
+      return .table(try universe.values.map { try tables.makeFragment(for: $0) }, shape)
+    }
+    if case .int = shape { return .int }
+    if let bits = shape.bits, bits <= maximumFragmentBits {
+      return .table(
+        try (0..<(1 << bits)).map { stored in
+          try decodeTypedWord(shape, Int64(stored)).map { try tables.makeFragment(for: $0) }
+            ?? TypedFPFragment(tableIndex: 0, length: 0, value: 0)
+        }, shape)
+    }
+    switch shape {
+    case .int, .bool, .element: return .int
+    case .set(let universe):
+      return .set(try universe.values.map { try tables.makeFragment(for: $0) })
+    case .product(let product):
+      return .entries(
+        try product.components.enumerated().map { index, component in
+          let key: Value =
+            product.names.map { .string(TlaString.get($0[index])) } ?? .number(index + 1)
+          let isPacked = product.bits != nil
+          return TypedFPEntry(
+            key: try tables.makeFragment(for: key), node: try create(component, tables),
+            word: isPacked ? 0 : product.offsets[index],
+            shift: isPacked ? product.offsets[index] : -1, bits: component.bits ?? 0,
+            shape: component)
+        })
+    case .function(let function):
+      let node = try create(function.range, tables)
+      return .entries(
+        try function.domain.values.enumerated().map { slot, key in
+          let isPacked = function.rangeBits != nil
+          return TypedFPEntry(
+            key: try tables.makeFragment(for: key), node: node,
+            word: isPacked
+              ? slot / function.entriesPerWord : slot * function.range.wordCount,
+            shift: isPacked ? slot % function.entriesPerWord * (function.rangeBits ?? 0) : -1,
+            bits: function.rangeBits ?? 0, shape: function.range)
+        })
+    case .sequence(let sequence):
+      guard let alphabet = sequence.alphabet else {
+        return .pooledSequence(
+          sequence.element.wordCount, try create(sequence.element, tables))
+      }
+      return .sequence(
+        sequence,
+        keys: try (0..<sequence.maximumLength).map {
+          try tables.makeFragment(for: .number($0 + 1))
+        }, letters: try alphabet.values.map { try tables.makeFragment(for: $0) })
+    }
+  }
 
   func extend(
-    _ initialFP: UInt64,
-    _ state: UnsafePointer<Int64>,
-    _ tables: TypedFingerprintTables,
-    _ stringFragments: [TypedFPFragment],
-    _ modelFragments: [TypedFPFragment],
-    _ boolFragments: (TypedFPFragment, TypedFPFragment),
+    _ initial: UInt64, _ words: UnsafePointer<Int64>, _ tables: TypedFingerprintTables,
     _ seqPool: TypedSeqPool?
   ) -> UInt64 {
     switch self {
-    case .int(let offset):
-      return tables.extendIntScalar(initialFP, Int32(truncatingIfNeeded: state[offset]))
-    case .bool(let offset):
-      return tables.extendFragment(
-        initialFP, state[offset] != 0 ? boolFragments.1 : boolFragments.0)
-    case .string(let offset):
-      return tables.extendFragment(initialFP, stringFragments[Int(state[offset])])
-    case .model(let offset):
-      return tables.extendFragment(initialFP, modelFragments[Int(state[offset])])
-    case .tuple(let count, let elements):
-      var fp = tables.extendFunctionHeader(initialFP, count)
-      for index in 0..<elements.count {
-        fp = tables.extendIntScalar(fp, Int32(index + 1))
-        fp = elements[index].extend(
-          fp, state, tables, stringFragments, modelFragments, boolFragments, seqPool)
+    case .int: return tables.extendIntScalar(initial, Int32(truncatingIfNeeded: words[0]))
+    case .table(let fragments, let shape):
+      return tables.extendFragment(initial, fragments[Int(shape.store(words[0]))])
+    case .entries(let entries):
+      var fp = tables.extendFunctionHeader(initial, Int32(entries.count))
+      for entry in entries {
+        fp = tables.extendFragment(fp, entry.key)
+        if entry.shift < 0 {
+          fp = entry.node.extend(fp, words + entry.word, tables, seqPool)
+        } else {
+          let stored = getTypedShift(words[entry.word], entry.shift, entry.bits)
+          fp = withUnsafePointer(to: entry.shape.load(stored)) {
+            entry.node.extend(fp, $0, tables, seqPool)
+          }
+        }
       }
       return fp
-    case .record(let count, let fields):
-      var fp = tables.extendFunctionHeader(initialFP, count)
-      for (nameFrag, valueNode) in fields {
-        fp = tables.extendFragment(fp, nameFrag)
-        fp = valueNode.extend(
-          fp, state, tables, stringFragments, modelFragments, boolFragments, seqPool)
+    case .set(let fragments):
+      let count = (fragments.count + 63) >> 6
+      var size = 0
+      for word in 0..<count { size += words[word].nonzeroBitCount }
+      var fp = tables.extendSetHeader(initial, Int32(size))
+      for word in 0..<count {
+        var bits = UInt64(bitPattern: words[word])
+        while bits != 0 {
+          fp = tables.extendFragment(fp, fragments[word << 6 + bits.trailingZeroBitCount])
+          bits &= bits - 1
+        }
       }
       return fp
-    case .function(let count, let entries):
-      var fp = tables.extendFunctionHeader(initialFP, count)
-      for (keyFrag, valueNode) in entries {
-        fp = tables.extendFragment(fp, keyFrag)
-        fp = valueNode.extend(
-          fp, state, tables, stringFragments, modelFragments, boolFragments, seqPool)
-      }
-      return fp
-    case .packedFunction(
-      let wordOffset, let bitsPerEntry, let entryMask, let keyFrags, let rangeFrags):
-      var fp = tables.extendFunctionHeader(initialFP, Int32(keyFrags.count))
-      let packed = UInt64(bitPattern: state[wordOffset])
-      for index in 0..<keyFrags.count {
-        fp = tables.extendFragment(fp, keyFrags[index])
-        let valueIndex = Int((packed >> (index * bitsPerEntry)) & entryMask)
-        fp = tables.extendFragment(fp, rangeFrags[valueIndex])
-      }
-      return fp
-    case .bitSet(let wordOffset, let elementFragments, let fullTable):
-      let mask = UInt64(bitPattern: state[wordOffset])
-      if let fullTable {
-        return tables.extendFragment(initialFP, fullTable[Int(mask)])
-      }
-      var fp = tables.extendSetHeader(initialFP, Int32(mask.nonzeroBitCount))
-      var remaining = mask
-      while remaining != 0 {
-        let bit = remaining.trailingZeroBitCount
-        remaining &= remaining - 1
-        fp = tables.extendFragment(fp, elementFragments[bit])
-      }
-      return fp
-    case .bitSet128(let wordOffset, let elementFragments):
-      let low = UInt64(bitPattern: state[wordOffset])
-      let high = UInt64(bitPattern: state[wordOffset + 1])
-      var fp = tables.extendSetHeader(initialFP, Int32(low.nonzeroBitCount + high.nonzeroBitCount))
-      var remaining = low
-      while remaining != 0 {
-        let bit = remaining.trailingZeroBitCount
-        remaining &= remaining - 1
-        fp = tables.extendFragment(fp, elementFragments[bit])
-      }
-      remaining = high
-      while remaining != 0 {
-        let bit = remaining.trailingZeroBitCount
-        remaining &= remaining - 1
-        fp = tables.extendFragment(fp, elementFragments[64 + bit])
-      }
-      return fp
-    case .smallSeq(let wordOffset, let bitsPerElement, let elementMask, let keyFrags, let elemFrags):
-      let packed = UInt64(bitPattern: state[wordOffset])
-      let length = Int(packed & 0xf)
-      var fp = tables.extendFunctionHeader(initialFP, Int32(length))
+    case .sequence(let sequence, let keys, let letters):
+      let length = Int(words[0] & 15)
+      var fp = tables.extendFunctionHeader(initial, Int32(length))
       for index in 0..<length {
-        fp = tables.extendFragment(fp, keyFrags[index])
-        let elemID = Int((packed >> (4 + index * bitsPerElement)) & elementMask)
-        fp = tables.extendFragment(fp, elemFrags[elemID])
+        fp = tables.extendFragment(fp, keys[index])
+        let letter = getTypedShift(
+          words[0], 4 + index * sequence.elementBits, sequence.elementBits)
+        fp = tables.extendFragment(fp, letters[Int(letter)])
       }
       return fp
-    case .pooledSeq(let wordOffset, let elementWordCount, let elementNode):
-      guard let seqPool else { return initialFP }
-      let handle = Int(state[wordOffset])
+    case .pooledSequence(let elementWords, let node):
+      guard let seqPool else { return initial }
+      let handle = Int(words[0])
       let length = seqPool.length(of: handle)
-      var fp = tables.extendFunctionHeader(initialFP, Int32(length))
+      var fp = tables.extendFunctionHeader(initial, Int32(length))
       for index in 0..<length {
         fp = tables.extendIntScalar(fp, Int32(index + 1))
         fp = seqPool.withElementPointer(
-          handle: handle, index: index, elementWordCount: elementWordCount
-        ) { ptr in
-          elementNode.extend(
-            fp, ptr, tables, stringFragments, modelFragments, boolFragments, seqPool)
-        }
+          handle: handle, index: index, elementWordCount: elementWords
+        ) { node.extend(fp, $0, tables, seqPool) }
       }
       return fp
     }

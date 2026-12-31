@@ -163,7 +163,7 @@ extension StateSearch {
       coverageCount: (options.coverage ?? 0).rounded(.towardZero))
   }
 
-  func getGraphStates(_ checker: LivenessChecker) -> Int {
+  func getGraphStates(_ checker: any PeriodicGraph) -> Int {
     checker.getStateCounts().reduce(0, +)
   }
 
@@ -173,7 +173,8 @@ extension StateSearch {
     periodic.runtimeRatio = (delta + livenessRuntime) / (totalRuntime + progressInterval + delta)
   }
 
-  func findPeriodicViolation(_ periodic: PeriodicWork, _ checker: LivenessChecker) throws -> Lasso?
+  func findPeriodicViolation(_ periodic: PeriodicWork, _ checker: any PeriodicGraph) throws
+    -> Lasso?
   {
     let counts = checker.getStateCounts()
     let isGrown = counts.enumerated().contains { branch, count in
@@ -220,6 +221,11 @@ extension StateSearch {
     {
       return periodicResult
     }
+    try reportProgress(periodic)
+    return nil
+  }
+
+  func reportProgress(_ periodic: PeriodicWork) throws {
     let isCoverageDue = options.coverage != nil && periodic.coverageCount == 0
     periodic.coverageCount =
       isCoverageDue ? (options.coverage ?? 0).rounded(.towardZero) : periodic.coverageCount - 1
@@ -229,7 +235,6 @@ extension StateSearch {
     if !isCoverageDue { statistics.coverage = nil }
     try options.onProgress?(.progress(statistics: statistics))
     periodic.at = clock.now() + progressInterval
-    return nil
   }
 
   func runFinalLiveness() throws -> CheckResult? {

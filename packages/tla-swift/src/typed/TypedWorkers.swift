@@ -246,19 +246,16 @@ private final class TypedFingerprintBox: @unchecked Sendable {
   let shardFingerprints: UnsafeMutablePointer<ContiguousArray<Int64>>
   let shardCount: Int
   let shards: [TypedShard]
-  let tables: TypedFingerprintTables
   let fingerprinter: TypedStateFingerprinter
   let stride: Int
 
   init(
     shards: [TypedShard],
-    tables: TypedFingerprintTables,
     fingerprinter: TypedStateFingerprinter,
     stride: Int
   ) {
     self.shards = shards
     self.shardCount = shards.count
-    self.tables = tables
     self.fingerprinter = fingerprinter
     self.stride = stride
     shardFingerprints = .allocate(capacity: shards.count)
@@ -281,24 +278,15 @@ func runTypedParallelIfEligible(
 ) throws -> CheckResult? {
   guard workers >= 2 else { return nil }
   guard
-    try isTypedTierEligible(
-      options: options, config: config, search: search,
-      hasLiveness: !search.properties.liveness.isEmpty)
+    try isTypedTierEligible(options: options, config: config, search: search),
+    search.properties.liveness.isEmpty, search.properties.actionProperties.isEmpty,
+    search.properties.initialPredicates.isEmpty, !search.isSymmetric
   else {
     return nil
   }
   let compiler = TypedCompiler(
     search: search, environment: search.environment, config: config)
-  let program: TypedProgram
-  do {
-    program = try compiler.compile()
-  } catch is TypedDecline {
-    return nil
-  }
-  if program.usesSeqPool { return nil }
-  if ProcessInfo.processInfo.environment["TLA_TYPED_DIAGNOSTICS"] == "1" {
-    writeStderr("TLA_TYPED_ACCEPTED\n")
-  }
+  guard let program = try compileTypedProgram(compiler), !program.usesSeqPool else { return nil }
   return try executeTypedParallel(program, options: options, workers: workers)
 }
 
@@ -369,7 +357,8 @@ private func executeTypedParallel(
           sink.successorCount = 0
           sink.newStateCount = 0
           let status = executeTypedStmts(
-            program, program.nextStart, program.nextEnd, scratch.curBuf, scratch.nextBuf,
+            program, program.nextRanges[0].start, program.nextRanges[0].end, scratch.curBuf,
+            scratch.nextBuf,
             scratch.vm, &sink)
           if status != .ok {
             if status == .deopt { stop.set(.deopt) }
@@ -406,7 +395,7 @@ private func executeTypedParallel(
             sink.successorCount = 0
             sink.newStateCount = 0
             let status = executeTypedStmts(
-              ctx.program, ctx.program.nextStart, ctx.program.nextEnd,
+              ctx.program, ctx.program.nextRanges[0].start, ctx.program.nextRanges[0].end,
               scratch.curBuf, scratch.nextBuf, scratch.vm, &sink)
             if status != .ok {
               if status == .deopt { ctx.stop.set(.deopt) }
@@ -452,12 +441,10 @@ private func executeTypedParallel(
   {
     distance = nil
   } else {
-    let tables = try TypedFingerprintTables(polynomialIndex: getActiveFingerprintPolynomialIndex())
     let fingerprinter = try TypedStateFingerprinter(
-      tables: tables, atoms: program.layout.atoms,
-      shapes: program.layout.shapes, order: program.layout.tlcOrder)
-    let box = TypedFingerprintBox(
-      shards: shards, tables: tables, fingerprinter: fingerprinter, stride: stride)
+      tables: TypedFingerprintTables(polynomialIndex: getActiveFingerprintPolynomialIndex()),
+      layout: program.layout)
+    let box = TypedFingerprintBox(shards: shards, fingerprinter: fingerprinter, stride: stride)
     DispatchQueue.concurrentPerform(iterations: shardCount) { shardIdx in
       let shard = box.shards[shardIdx]
       let count = shard.count
