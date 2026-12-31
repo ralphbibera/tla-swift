@@ -9,6 +9,12 @@ final class SilProofTests: XCTestCase {
     /// @always
     func solvent() -> Bool { balance >= 0 }
     """
+  private let solventAccount = """
+
+    /// @always
+    func solvent(_ account: Account) -> Bool { account.balance >= 0 }
+    """
+
   private func makeProof(_ source: String) throws -> SilProof {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(
       UUID().uuidString + ".swift")
@@ -219,5 +225,149 @@ final class SilProofTests: XCTestCase {
 
   func testRefusesArrayState() throws {
     assertRefused("var items: [Int] = []\nfunc empty() -> Bool { items.isEmpty }", "arrays")
+  }
+
+  // MARK: Structs
+
+  func testStruct() async throws {
+    try requireSolver()
+    let source = """
+      struct Refusal: Error {}
+      struct Account {
+        private(set) var balance: Int
+        init(opening amount: Int) { balance = amount < 0 ? 0 : amount }
+        init?(checked amount: Int) { guard amount >= 0 else { return nil }; balance = amount }
+        private init(raw amount: Int) { balance = amount }
+        static func empty() -> Account { Account(raw: 0) }
+        var level: Int { get { balance } set { balance = newValue < 0 ? 0 : newValue } }
+        mutating func deposit(_ amount: Int) { if amount > 0 { balance += amount } }
+        mutating func withdraw(_ amount: Int) throws {
+          guard amount > 0, amount <= balance else { throw Refusal() }
+          balance -= amount
+        }
+        mutating func send(_ amount: Int, to other: inout Account) {
+          if amount > 0, amount <= balance { balance -= amount; other.balance += amount }
+        }
+      }
+      """
+    try await assertProved(source + solventAccount)
+    for (part, broken) in [
+      ("amount < 0 ? 0 : amount", "amount"),
+      ("guard amount >= 0", "guard amount != 3"),
+      ("raw: 0", "raw: -1"),
+      ("newValue < 0 ? 0 : newValue", "newValue"),
+      ("amount <= balance else", "amount <= balance + 1 else"),
+      ("other.balance += amount", "other.balance -= amount"),
+    ] {
+      let changed = source.replacingOccurrences(of: part, with: broken)
+      XCTAssertNotEqual(changed, source)
+      try await assertNotProved(changed + solventAccount)
+    }
+  }
+
+  private func account(_ body: String, _ after: String = "") -> String {
+    """
+    struct Account {
+      fileprivate(set) var balance: Int
+      init() { balance = 0 }
+      \(body)
+    }
+    \(after)
+    """ + solventAccount
+  }
+
+  func testCodeAroundAStruct() async throws {
+    try requireSolver()
+    for source in [
+      // The memberwise init takes any value.
+      "struct Account { private(set) var balance = 0 }" + solventAccount,
+      account("", "extension Account { mutating func wipe() { balance = -5 } }"),
+      account("", "extension Account { init(raw: Int) { self.init(); balance = raw } }"),
+      account("", "func wipe(_ account: inout Account) { account.balance = -5 }"),
+      account("private mutating func one() { balance -= 1 }\nmutating func two() { one() }"),
+      account("func split() -> Account { var made = self; made.balance = -5; return made }"),
+      account("func split() -> Account? { var made = self; made.balance = -5; return made }"),
+      account("subscript(i: Int) -> Int { get { balance } set { balance = newValue } }"),
+      account(
+        "mutating func add(_ n: Int) throws { balance -= 1; throw Late() }",
+        "struct Late: Error {}"),
+      """
+      struct Inner { private(set) var x = 0; mutating func down() { x -= 1 } }
+      struct Account { var inner = Inner(); init() {}; var balance: Int { inner.x } }
+      """ + solventAccount,
+    ] {
+      try await assertNotProved(source)
+    }
+  }
+
+  func testBrokenStructsThatEscapeAreRefused() throws {
+    let bad = "struct Bad: Error { let a: Account }"
+    let make = "var a = self; a.balance = -5"
+    for (source, reason) in [
+      (account("func split() -> (Int, Account) { \(make); return (1, a) }"), "split()"),
+      (account("func leak() { \(make); kept = a }", "var kept = Account()"), "kept"),
+      (account("func leak() throws { \(make); throw Bad(a: a) }", bad), "throws Bad"),
+      (account("func leak() throws(Bad) { \(make); throw Bad(a: a) }", bad), "throws Bad"),
+      (account("static func path() -> WritableKeyPath<Account, Int> { \\.balance }"), "path()"),
+      (account("var low: Int { get { balance } _modify { yield &balance } }"), "low.modify"),
+      (account("lazy var low: Int = { balance = -5; return 1 }()"), "Int?"),
+      (account("mutating func wipe<T>(_ value: T) { balance = -5 }"), "wipe<A>(_:)"),
+      (
+        account(
+          "private init(raw: Int) { balance = raw }\nstatic let bad = Account(raw: -5)"),
+        "the initial value of"
+      ),
+      (
+        account(
+          "",
+          """
+          func wipe(_ a: inout Account) {
+            withUnsafeMutableBytes(of: &a) { $0.storeBytes(of: -5, as: Int.self) }
+          }
+          """), "pointer"
+      ),
+      (
+        "struct Account: Codable { private(set) var balance: Int; init() { balance = 0 } }"
+          + solventAccount, "init(from:)"
+      ),
+    ] {
+      assertRefused(source, reason)
+    }
+  }
+
+  /// `try? change(&account.balance)` keeps what `change` wrote before it threw.
+  func testObserverIsSkippedWhenAnInoutCallThrows() async throws {
+    try requireSolver()
+    let source = """
+      struct Account {
+        var balance = 0 { didSet { if balance < 0 { balance = 0 } } }
+        init() {}
+      }
+      """
+    try await assertNotProved(source + solventAccount)
+    try await assertProved(
+      source.replacingOccurrences(of: "didSet {", with: "didSet(old) {")
+        .replacingOccurrences(of: "balance = 0 }", with: "balance = max(old, 0) }")
+        + solventAccount)
+    assertRefused(
+      """
+      struct Late: Error {}
+      private func change(_ value: inout Int) throws { value = -5; throw Late() }
+      struct Account {
+        private(set) var balance = 0 { didSet { if balance < 0 { balance = 0 } } }
+        init() {}
+        mutating func run() { try? change(&balance) }
+      }
+      """ + solventAccount, "through its accessor")
+  }
+
+  func testSettablePropertyIsNamed() throws {
+    let source = "struct Account { var balance: Int; let id: Int; init() { balance = 0; id = 1 } }"
+    XCTAssertEqual(
+      try makeProof(source + solventAccount).notes,
+      [
+        "Note: other code can set balance of Account directly, so the rules must hold after any value",
+        "NOT COVERED by this result: an init that another file adds to Account, which can set id",
+      ])
   }
 }

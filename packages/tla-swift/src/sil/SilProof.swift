@@ -125,9 +125,9 @@ final class SilProofMaker {
   let translator: SilTranslator
   let coverage: SilProofCoverage
   private let rules: [SilFunction]
-  private var definitions: [String] = []
-  private var goals: [String] = []
-  private var notes: [String] = []
+  var definitions: [String] = []
+  var goals: [String] = []
+  var notes: [String] = []
 
   init(_ module: SilModule, tagged: [String]) throws {
     self.module = module
@@ -178,10 +178,32 @@ final class SilProofMaker {
   }
 
   func makeProof(_ name: String) throws -> SilProof {
-    for rule in rules where !SilTranslator.parameterTypes(rule.type).isEmpty {
-      throw SilError(description: "the rule \(rule.name) can't have parameters in a proof yet")
+    var global: [SilFunction] = []
+    var typed: [(nominal: SilNominal, rules: [SilFunction])] = []
+    for rule in rules {
+      let types = SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type }
+      guard let first = types.first else {
+        global.append(rule)
+        continue
+      }
+      guard types.count == 1,
+        let nominal = module.nominals[first], nominal.kind == .structure
+      else {
+        throw SilError(
+          description:
+            "the rule \(rule.name) takes something else than its state, which proofs don't follow yet"
+        )
+      }
+      if let index = typed.firstIndex(where: { $0.nominal.name == first }) {
+        typed[index].rules.append(rule)
+      } else {
+        typed.append((nominal, [rule]))
+      }
     }
-    try proveGlobals(rules)
+    if !global.isEmpty { try proveGlobals(global) }
+    for (index, item) in typed.enumerated() {
+      try proveType(item.nominal, item.rules, number: index + 1)
+    }
     try translator.translateReachable()
     let operators = try ProofOperators(proofArithmetic + translator.definitions + definitions)
     let named = goals.enumerated().map { "Goal\($0) == \($1)" }.joined(separator: "\n\n")
@@ -209,6 +231,20 @@ final class SilProofMaker {
       arguments + (translator.usesGlobals(function.symbol) ? [state] : [])
     let op = translator.operatorName(function.symbol)
     return inputs.isEmpty ? op : "\(op)(\(inputs.joined(separator: ", ")))"
+  }
+
+  /// The global constants that a function reads, as the record that it takes them in.
+  func readConstants(_ function: SilFunction) throws -> String {
+    let fields = try usedGlobals(function).map { global in
+      guard global.isConstant, let start = module.functions[staticStart(global)] else {
+        throw SilError(
+          description:
+            "\(function.name) uses the global variable \(global.name), and a rule about a value covers only the value"
+        )
+      }
+      return "\(translator.globalField(global.symbol)) |-> \(call(start, [], "")).r"
+    }
+    return "[" + fields.joined(separator: ", ") + "]"
   }
 
   // MARK: Global state
@@ -339,7 +375,7 @@ final class SilProofMaker {
   // MARK: Checks
 
   /// The arguments to call the function with, and the values that each takes.
-  private func readParameters(_ function: SilFunction) throws -> (
+  func readParameters(_ function: SilFunction, state: SilNominal? = nil) throws -> (
     arguments: [String], types: [(type: String, isInout: Bool)], domains: [String]
   ) {
     let once = "one-time initialization function for "
@@ -361,6 +397,10 @@ final class SilProofMaker {
         continue
       }
       arguments.append("arg\(index)")
+      if let state, parameter.type == state.name {
+        domains.append("arg\(index) \\in \(try proofRecord(state, in: module))")
+        continue
+      }
       guard !parameter.isInout else {
         throw SilError(
           description:
@@ -377,7 +417,7 @@ final class SilProofMaker {
   }
 
   /// The instructions of the blocks that a completed call can run.
-  private func completedInstructions(_ function: SilFunction) -> [SilInstruction] {
+  func completedInstructions(_ function: SilFunction) -> [SilInstruction] {
     let blocks = function.blocks
     let ends: Set<String> = ["return", "throw", "throw_addr"]
     var found = Set(
@@ -394,7 +434,7 @@ final class SilProofMaker {
   }
 
   /// The functions that a completed call can run.
-  private func completedBodies(of root: SilFunction) throws -> [SilFunction] {
+  func completedBodies(of root: SilFunction) throws -> [SilFunction] {
     var seen: Set<String> = []
     var found: [SilFunction] = []
     var pending = [root.symbol]
@@ -416,7 +456,7 @@ final class SilProofMaker {
 
   /// Refuses what the translation leaves out or only approximates.
   @discardableResult
-  private func checkBodies(of root: SilFunction) throws -> [SilFunction] {
+  func checkBodies(of root: SilFunction) throws -> [SilFunction] {
     let bodies = try completedBodies(of: root)
     try checkSilConcurrency(bodies)
     for function in bodies {
