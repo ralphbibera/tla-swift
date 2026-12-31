@@ -365,6 +365,53 @@ final class SilContractTests: XCTestCase {
       try check(source.replacingOccurrences(of: "n + n", with: "n + 2")).violation?.name, "doubled")
   }
 
+  func testContractWithReturnedValuesAndTemporaryObjects() throws {
+    let source = """
+      struct Token { fileprivate let id: Int }
+      struct Desk {
+        private(set) var next = 1
+        private(set) var open: [Int] = []
+        init() {}
+        mutating func take() -> Token {
+          next += 1
+          open.append(next)
+          return Token(id: next)
+        }
+        mutating func close(_ token: Token) -> Bool {
+          let had = open.contains(token.id)
+          open.removeAll { $0 == token.id }
+          return had
+        }
+      }
+      /// @contract close modifies open
+      func closed(_ token: Token, _ had: Bool, _ before: Desk, _ after: Desk) -> Bool {
+        after.open == before.open.filter { $0 != token.id }
+          && had == (after.open.count < before.open.count)
+      }
+      """
+    let model = try compile(source)
+    XCTAssertTrue(
+      model.notes.contains("tried: closed with token: values that earlier calls returned"),
+      "\(model.notes)")
+    XCTAssertEqual(try check(model).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "return had", with: "return true")).violation?.name,
+      "closed")
+  }
+
+  func testContractOfAFunctionThatReturnsAnObject() throws {
+    let source = """
+      final class Node { let depth: Int; init(_ depth: Int) { self.depth = depth } }
+      func grow(_ n: Int) -> Node { Node(n + 1) }
+      /// @contract grow
+      func grown(_ n: Int, _ node: Node) -> Bool { node.depth == n + 1 }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "Node(n + 1)", with: "Node(n)")).violation?.name,
+      "grown")
+  }
+
   func testContractRefusals() {
     let ok = "func ok(_ n: Int, _ r: Int) -> Bool { r > n }"
     assertRefused(

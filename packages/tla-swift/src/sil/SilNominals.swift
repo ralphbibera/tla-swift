@@ -138,6 +138,7 @@ let silLibraryStructs:
 extension SilNominals {
   /// Whether a value of the type can lead to an object. True when that isn't known.
   func canHoldObjects(_ type: String, within: Set<String> = []) -> Bool {
+    let type = canonicalType(type)
     if SilTranslator.isScalar(type) || ["String", "Character", "()"].contains(type)
       || within.contains(type)
     {

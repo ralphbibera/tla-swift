@@ -1474,12 +1474,11 @@ func makeSilModel(
   let globalTypes = globals.map { start in
     module.globals.first { translator.globalField($0.symbol) == start.field }?.type ?? ""
   }
+  let holdsObjects = (globalTypes + (stateType.map { [$0] } ?? [])).contains {
+    module.nominals.canHoldObjects(String($0.drop { $0 == "$" }))
+  }
   // Objects that nothing in the state leads to can't be seen by a later call.
-  let keepsObjects =
-    !values.pools.isEmpty
-    || (globalTypes + (stateType.map { [$0] } ?? [])).contains {
-      module.nominals.canHoldObjects(String($0.drop { $0 == "$" }))
-    }
+  let keepsObjects = !values.pools.isEmpty || holdsObjects
   translator.rules = Set(tagged.map(\.symbol))
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
@@ -1714,7 +1713,7 @@ func makeSilModel(
       throw SilError(description: "the contract \(name) with async calls is not translated yet")
     }
     let types = parameters(target)
-    if translator.usesHeap(rule.symbol) {
+    if holdsObjects, translator.usesHeap(rule.symbol) {
       throw SilError(
         description:
           "the contract \(name) reads objects of a class, and the state before a call keeps only values"
@@ -1752,8 +1751,10 @@ func makeSilModel(
     if form.takesStates { values += previous?.values ?? ["state", after ?? "state"] }
     func ask(_ function: SilFunction) throws -> String {
       let globals = changesGlobals ? "done.g" : hasGlobals ? "G" : firstGlobals
+      let heap = translator.usesHeap(target.symbol) ? "done.h" : hasHeap ? "H" : firstHeap
+      let made = try call(function, values, globals: globals, heap: heap)
       return
-        "(LET said == \(try call(function, values, globals: globals)) IN said.k = \"ret\" /\\ said.r)"
+        "(LET said == \(made) IN said.k = \"ret\" /\\ said.r)"
     }
     var broken = "~\(try ask(rule))"
     var definitions = "done == \(invocation)"
@@ -1785,7 +1786,7 @@ func makeSilModel(
             "the contract \(name) says that \(shortName(target)) modifies \(unknown), which is not one of: \(known.joined(separator: ", "))"
         )
       }
-      guard !known.isEmpty, !hasHeap else {
+      guard !known.isEmpty, !holdsObjects else {
         throw SilError(
           description:
             "the contract \(name) says what \(shortName(target)) modifies, which needs a state of values without objects"
