@@ -3,7 +3,9 @@ import Foundation
 let maximumTypedUniverse = 4096
 let maximumTypedSetUniverse = 1024
 
-func isTypedDeclinable(_ error: any Error) -> Bool { error is TlaError || error is TypedDecline }
+func isTypedDeclinable(_ error: any Error) -> Bool {
+  error is TlaError || error is TypedDecline || isStackOverflow(error)
+}
 
 /// The sorted values that an expression can have. An element is stored as its position.
 final class TypedUniverse {

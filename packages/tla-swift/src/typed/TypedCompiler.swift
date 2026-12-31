@@ -160,7 +160,9 @@ final class TypedCompiler {
 
   private func findFreeNames(_ expression: Expression) -> TypedFreeNames {
     let dynamic = TypedFreeNames(isDynamic: true)
-    if isRebound(expression) { return dynamic }
+    if isRebound(expression) || isExpressionImpure([expression], environment, .any) {
+      return dynamic
+    }
     var result = TypedFreeNames()
     func add(_ child: Expression?) {
       if let child { result.merge(getFreeNames(child)) }
@@ -489,6 +491,8 @@ final class TypedCompiler {
   }
 
   func readVariable(_ index: Int, _ context: TypedContext) throws -> TypedOperand {
+    // ENABLED can leave a variable of an INSTANCE open that stands for an expression.
+    if index >= variables.count { return deopt() }
     if context.isInit || context.isPrimed {
       guard context.assigned & (1 << UInt64(index)) != 0 else {
         return deopt()
@@ -500,7 +504,7 @@ final class TypedCompiler {
       reads.current |= 1 << UInt64(index)
     }
     guard let shape = variableShapes[index] else { throw TypedUnknownVariable() }
-    if shape.bits == 0 { return .constant(shape.decodeWord(shape.load(0))) }
+    if shape.bits == 0 { return decodeTypedWord(shape, 0).map { .constant($0) } ?? deopt() }
     let target = createRegisters(shape.wordCount)
     emit(
       TypedInst(

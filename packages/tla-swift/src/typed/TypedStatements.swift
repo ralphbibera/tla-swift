@@ -232,6 +232,7 @@ extension TypedCompiler {
       guard !isInit, let target = expression.expression,
         let indexes = getUnchangedVariables(target, environment)?.map(\.index)
       else { throw TypedDecline("UNCHANGED") }
+      guard indexes.allSatisfy({ $0 < variables.count }) else { return try testAndReturn() }
       var nowAssigned = assigned
       for index in indexes {
         let bit: UInt64 = 1 << UInt64(index)
@@ -266,6 +267,7 @@ extension TypedCompiler {
         let operatorName = getBuiltinName(name, environment)
         if expression.args.count == 2, operatorName == "=" || operatorName == "\\in",
           let index = getAssignableIndex(expression.args[0], environment, isInit),
+          index < variables.count,
           operatorName == "=" || assigned & (1 << UInt64(index)) == 0
         {
           let value = expression.args[1]

@@ -373,7 +373,9 @@ final class StateSearch {
   }
 
   var onInitialProgress: ((InitialStatesProgress) throws -> Void)? {
-    options.onProgress.map { onProgress in { try onProgress(.initialStatesProgress($0)) } }
+    // The typed search reports the initial states before it hands over.
+    if didEmitInitialStatesComputed { return nil }
+    return options.onProgress.map { onProgress in { try onProgress(.initialStatesProgress($0)) } }
   }
 
   func searchQueue(_ next: Expression) throws -> CheckResult? {

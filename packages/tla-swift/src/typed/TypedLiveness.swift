@@ -6,7 +6,14 @@ enum TypedLiveAtom {
   case action(TypedPredicate)
   /// Whether a step of the atom's actions was taken.
   case taken
-  case enabled(TypedPredicate, LiveEnabled)
+  case enabled(TypedEnabled?, LiveEnabled)
+}
+
+/// The steps of an action, of which one that changes the subscript enables it.
+struct TypedEnabled {
+  let start: Int32
+  let end: Int32
+  let unchanged: TypedPredicate
 }
 
 /// The interpreter has to search instead.
@@ -108,10 +115,10 @@ final class TypedLiveness {
     let result: Bool
     switch program.liveAtoms[position] {
     case .state(let predicate): result = try evaluate(predicate, state.words, state.words)
-    case .enabled(let guards, let atom):
+    case .enabled(let enabled, let atom):
       result =
-        try evaluate(guards, state.words, state.words)
-        && isEnabled(
+        try enabled.flatMap { findEnabledStep($0, state.words) }
+        ?? isEnabled(
           atom.step,
           Context(
             environment: search.environment, scope: atom.scope,
@@ -121,6 +128,18 @@ final class TypedLiveness {
     }
     truths[cell] = result ? 1 : 0
     return result
+  }
+
+  /// Nil when the interpreter has to decide, as it does when a step fails or leaves a variable out.
+  private func findEnabledStep(_ enabled: TypedEnabled, _ state: UnsafeMutablePointer<Int64>)
+    -> Bool?
+  {
+    var sink = TypedEnabledSink(program: program, unchanged: enabled.unchanged, vm: vm)
+    switch executeTypedStmts(program, enabled.start, enabled.end, state, next, vm, &sink) {
+    case .ok: return false
+    case .stop: return true
+    case .deopt: return nil
+    }
   }
 
   func addInitialState(_ index: Int) throws {
@@ -181,6 +200,21 @@ final class TypedLiveness {
       if status != .ok || sink.isUnknown { throw TypedDeopt() }
       for successor in sink.successors { try visit([successor]) }
     }
+  }
+}
+
+private struct TypedEnabledSink: TypedSuccessorSink {
+  let program: TypedProgram
+  let unchanged: TypedPredicate
+  let vm: TypedVMState
+
+  mutating func emit(
+    state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
+  ) -> TypedEmitStatus {
+    if !evalTypedCode(program, unchanged.codeStart, unchanged.codeEnd, state, next, vm) {
+      return .deopt
+    }
+    return vm.regs[Int(unchanged.resultReg)] == 0 ? .stop : .ok
   }
 }
 

@@ -915,4 +915,56 @@ final class TypedTierTests: XCTestCase {
       XCTAssertEqual(try describe(typed), try describe(general), name)
     }
   }
+
+  func testFallbackPrintsWhatTheInterpreterPrints() throws {
+    let cases = [
+      (
+        "printed constant", "Init == x = 0\nNext == x' = PrintT(<<1, 2>>) /\\ x' = x",
+        "INIT Init\nNEXT Next"
+      ),
+      (
+        "endless recursion",
+        "RECURSIVE Down(_)\nDown(n) == Down(n - 1)\nInit == x = 0\nNext == x' = Down(3)",
+        "INIT Init\nNEXT Next"
+      ),
+      (
+        "no initial state",
+        "Init == x \\in {}\nNext == x < 2 /\\ x' = x + 1\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nP == []<>(x = 9)",
+        "SPECIFICATION Spec\nPROPERTY P"
+      ),
+      (
+        "predicate that is not a boolean",
+        "Init == x \\in 0..4\nNext == x' = x\nSpec == Init /\\ [][Next]_x\nP == <>(x + 1)",
+        "SPECIFICATION Spec\nPROPERTY P"
+      ),
+      (
+        "error after the initial states", "Init == x \\in 0..4\nNext == x' = 1 \\div (4 - x)",
+        "INIT Init\nNEXT Next"
+      ),
+    ]
+    for (name, body, config) in cases {
+      let source =
+        "---- MODULE Fallback ----\nEXTENDS Integers, TLC\nVARIABLE x\n\(body)\n====\n"
+      var logs: [[String]] = []
+      for isDisabled in [false, true] {
+        var options = CheckOptions(source: .text(source), config: .text(config))
+        var log: [String] = []
+        options.workers = 1
+        options.isTypedTierDisabled = isDisabled
+        options.onPrint = { log.append("print \($0)") }
+        options.onProgress = { event in
+          switch event {
+          case .initialStatesStarted: log.append("started")
+          case .initialStatesProgress(let progress): log.append("progress \(progress.count)")
+          case .initialStatesComputed(let states): log.append("computed \(states.distinct)")
+          case .livenessStarted, .livenessFinished: log.append("liveness")
+          default: break
+          }
+        }
+        log.append(try describe(try parallelCheck(options)))
+        logs.append(log)
+      }
+      XCTAssertEqual(logs[0], logs[1], name)
+    }
+  }
 }

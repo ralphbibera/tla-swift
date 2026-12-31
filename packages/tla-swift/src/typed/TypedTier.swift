@@ -342,7 +342,8 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
   if plan != nil && program.usesSeqPool { return nil }
   do {
     return try executeTypedProgram(program, on: search, plan)
-  } catch is TypedDeopt {
+  } catch  where error is TypedDeopt || error is TlaError {
+    // The interpreter reports an error with the state that leads to it.
     return nil
   }
 }
@@ -389,10 +390,13 @@ func executeTypedProgram(
     program, program.initStart, program.initEnd, current.words, nextBuf, vm, &initSink)
   if initStatus == .deopt || (initStatus == .stop && isViolationReplayed) { return nil }
   if case .reported = initSink.violation { return nil }
-  for count in initSink.progressCounts {
-    try search.options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
+  func reportInitialProgress() throws {
+    for count in initSink.progressCounts {
+      try search.options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
+    }
   }
   if case .initialInvariant(let invIdx, let rawState) = initSink.violation {
+    try reportInitialProgress()
     let decoded = rawState.withUnsafeBufferPointer { buffer in
       buffer.baseAddress.map { program.layout.decodeState($0, seqPool: seqPool) } ?? ValueArray()
     }
@@ -412,13 +416,14 @@ func executeTypedProgram(
   }
 
   let initialStates = InitialStates(generated: initSink.generatedStates, distinct: store.count)
-  try search.options.onProgress?(.initialStatesComputed(initialStates: initialStates))
-  search.didEmitInitialStatesComputed = true
   var liveness: TypedLiveness?
   if let plan, let checker = search.liveness {
     liveness = try TypedLiveness(program, search, store, vm, checker, plan)
     for index in 0..<store.count { try liveness?.addInitialState(index) }
   }
+  try reportInitialProgress()
+  try search.options.onProgress?(.initialStatesComputed(initialStates: initialStates))
+  search.didEmitInitialStatesComputed = true
   var nextSink = TypedNextSink(
     program: program, store: store, vm: vm, canonicalizer: canonicalizer, liveness: liveness)
   nextSink.generatedStates = initSink.generatedStates

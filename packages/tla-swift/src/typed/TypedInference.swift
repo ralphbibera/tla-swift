@@ -85,25 +85,27 @@ extension TypedCompiler {
       return .action(try finishPredicate(operand, start))
     case .enabled(let enabled):
       if isTaken { return .taken }
-      // The interpreter decides ENABLED only in the states that pass the first conjuncts.
+      return .enabled(try compileEnabled(enabled), enabled)
+    }
+  }
+
+  /// Nil when only the interpreter can take the steps of the action.
+  private func compileEnabled(_ enabled: LiveEnabled) throws -> TypedEnabled? {
+    guard enabled.step.kind == .angleAction, let action = enabled.step.action,
+      let target = enabled.step.subscript
+    else { return nil }
+    do {
       let scope = try getScope(enabled.scope)
-      var guards: [Expression] = []
-      var step = enabled.step
-      if step.kind == .angleAction, let action = step.action { step = action }
-      for conjunct in expandConjuncts(step) {
-        guard try getLevelBound(conjunct, enabled.scope, environment) <= variableLevel else {
-          break
-        }
-        guards.append(conjunct)
-      }
+      let steps = try compileAction(action, isInit: false, scope: scope)
+      let unchanged = Expression(kind: .unchanged, location: target.location)
+      unchanged.expression = target
       let start = position
-      let context = TypedContext(scope: scope)
-      let operand = try materialize { isTaken, jumps in
-        try self.jumpJunction(
-          guards.map { conjunct in { try self.compileJump(conjunct, context, $0, &$1) } }, true,
-          isTaken, &jumps)
-      }
-      return .enabled(try finishPredicate(operand, start), enabled)
+      let context = TypedContext(scope: scope, isPrimedAllowed: true)
+      return TypedEnabled(
+        start: steps.start, end: steps.end,
+        unchanged: try finishPredicate(compile(unchanged, context), start))
+    } catch is TypedDecline {
+      return nil
     }
   }
 
