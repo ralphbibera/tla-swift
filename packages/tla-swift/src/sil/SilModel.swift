@@ -781,6 +781,12 @@ private final class SilValues {
     return few
   }
 
+  private func integers(_ all: String, _ size: Int) -> SilDomain {
+    rung == .fewCalls
+      ? basic(all, few: "{0, 2}", size: size, fewSize: 2, "0 and 2")
+      : basic(all, few: "{-1, 0, 2}", size: size, fewSize: 3, "-1, 0 and 2")
+  }
+
   private func list(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
     if ["Range<Int>", "ClosedRange<Int>"].contains(type) {
       let ranges = "{[lowerBound |-> 0, upperBound |-> 0], [lowerBound |-> -1, upperBound |-> 2]}"
@@ -795,12 +801,15 @@ private final class SilValues {
       return try domain(nominal, type, isBeforeCalls: isBeforeCalls)
     }
     switch type {
-    case "Int", "Int8", "Int16", "Int32", "Int64":
-      return rung == .fewCalls
-        ? basic("-3..3", few: "{0, 2}", size: 7, fewSize: 2, "0 and 2")
-        : basic("-3..3", few: "{-1, 0, 2}", size: 7, fewSize: 3, "-1, 0 and 2")
-    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64":
+    case "Int", "Int32", "Int64": return integers("-3..3", 7)
+    case "UInt", "UInt32", "UInt64":
       return basic("0..3", few: "{0, 2}", size: 4, fewSize: 2, "0 and 2")
+    // Small types trap at their limits, which few steps reach. SIL keeps the largest unsigned
+    // number as -1.
+    case "Int8": return integers("(-3..3 \\cup {-128, 127})", 9)
+    case "Int16": return integers("(-3..3 \\cup {-32768, 32767})", 9)
+    case "UInt8", "UInt16":
+      return basic("(0..3 \\cup {-1})", few: "{0, 2}", size: 5, fewSize: 2, "0 and 2")
     case "Character": return basic(#"{"a", "_"}"#, size: 2)
     case _ where type.hasPrefix("any "):
       return try existential(type, isBeforeCalls, takesObjects: false)

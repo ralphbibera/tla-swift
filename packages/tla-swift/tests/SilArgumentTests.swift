@@ -368,4 +368,22 @@ final class SilArgumentTests: XCTestCase {
       XCTAssertEqual(try check(source, rule: "n < \(value + 1)").result.status, .success, type)
     }
   }
+
+  func testTheLimitsOfSmallIntegersAreTried() throws {
+    for (type, value) in [
+      ("Int8", -128), ("Int8", 127), ("Int16", -32768), ("Int16", 32767), ("UInt8", 255),
+      ("UInt16", 65535),
+    ] {
+      let source = "func f(_ x: \(type), _ all: [\(type)]) { n = VALUE == \(value) ? 1 : 0 }"
+      for place in ["x", "(all.last ?? 0)"] {
+        let result = try check(
+          source.replacingOccurrences(of: "VALUE", with: place), rule: "n == 0")
+        XCTAssertEqual(result.result.violation?.name, "ok", "\(type) \(place)")
+      }
+    }
+    let sum = "func f(_ x: UInt8) { n = Int(x &+ 1) }"
+    XCTAssertEqual(try check(sum, rule: "n < 5").result.status, .success)
+    XCTAssertEqual(
+      try check(sum.replacingOccurrences(of: "&+", with: "+"), rule: "n < 5").result.status, .error)
+  }
 }
