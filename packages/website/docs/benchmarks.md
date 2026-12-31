@@ -8,16 +8,16 @@ We ran [Queue, Philosophers and Commit](https://github.com/aidenybai/tla-ts/tree
 
 | Model | Workers | Distinct states | TLC | TLA-ts | TLA-swift | Swift default |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Queue | 1 | 44,044 | 0.343 s | 0.156 s | 0.027 s | 0.370 s |
-| Queue | 4 | 44,044 | 0.354 s | 0.163 s | 0.025 s | 0.195 s |
-| Philosophers | 1 | 128,889 | 0.977 s | 0.193 s | 0.195 s | 2.898 s |
-| Philosophers | 4 | 128,889 | 0.592 s | 0.211 s | 0.069 s | 1.026 s |
-| Commit | 1 | 282,251 | 4.087 s | 0.257 s | 0.532 s | 10.861 s |
-| Commit | 4 | 282,251 | 1.543 s | 0.235 s | 0.201 s | 5.177 s |
+| Queue | 1 | 44,044 | 0.514 s | 0.220 s | 0.047 s | 0.031 s |
+| Queue | 4 | 44,044 | 0.629 s | 0.184 s | 0.027 s | 0.028 s |
+| Philosophers | 1 | 128,889 | 1.009 s | 0.199 s | 0.198 s | 0.206 s |
+| Philosophers | 4 | 128,889 | 0.609 s | 0.215 s | 0.072 s | 0.073 s |
+| Commit | 1 | 282,251 | 4.140 s | 0.255 s | 0.541 s | 0.548 s |
+| Commit | 4 | 282,251 | 1.772 s | 0.241 s | 0.250 s | 0.263 s |
 
 The first three timings use `-noGenerateSpecTE` to disable generation of a trace exploration spec. The last column keeps Swift's default trace settings. All columns use `-fp 0 -seed 0` and the indicated worker count.
 
-By default the CLI prepares to write a binary trace if the model fails. That rules out the typed search engine even when the model passes. Disabling trace generation lets eligible models use typed search. It also means a failure won't produce a trace exploration spec. The checker still reports a counterexample on the terminal.
+Eligible models use typed search with either setting. With default settings, if typed search finds a violation or deadlock, the general interpreter reruns the search to produce the binary trace with the original states and actions. These passing models measure only the successful path.
 
 | Model | Generated | Distinct |
 | --- | ---: | ---: |
@@ -29,7 +29,7 @@ The [tla-ts README](https://github.com/aidenybai/tla-ts/blob/15a97a1d6121c510acd
 
 ## Reproduce the table
 
-Use a release build of TLA-swift at `4d959db4` with the benchmark script from this checkout. We used Apple Swift 6.4.2, Node 26.13.1 with a 6 GB heap, and [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) on OpenJDK 21.0.13 with a 4 GB heap and Parallel GC.
+Use a release build of TLA-swift at `54706c8d` with the benchmark script from this checkout. We used Apple Swift 6.4.2, Node 26.13.1 with a 6 GB heap, and [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) on OpenJDK 21.0.13 with a 4 GB heap and Parallel GC.
 
 Set `TLA_TS` to the root of a [tla-ts checkout](https://github.com/aidenybai/tla-ts/tree/15a97a1d6121c510acdf4bb942bef34030910605) and `TLA2TOOLS_JAR` to the downloaded jar. In the tla-ts checkout, build the Node CLI with Bun 1.4.5.
 

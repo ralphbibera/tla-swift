@@ -64,16 +64,16 @@ func chargesOnce(_ checkout: Checkout) -> Bool {
 
 These three TLA+ models ship with [tla-ts](https://github.com/aidenybai/tla-ts/tree/15a97a1d6121c510acdf4bb942bef34030910605/packages/tla-ts/benchmarks). Times include startup and show the median of three runs on an Apple M4. All runs agreed on generated and distinct state counts. Swift compilation and SIL translation are outside this measurement.
 
-The first three timing columns disable trace exploration output with `-noGenerateSpecTE`. The last column keeps Swift's default trace settings, which prevent typed search on these models.
+The first three timing columns disable trace exploration output with `-noGenerateSpecTE`. The last column keeps Swift's default trace settings. Eligible models use typed search in both modes.
 
 | Model | Workers | Distinct states | TLC | TLA-ts | TLA-swift | Swift default |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Queue | 1 | 44,044 | 0.343 s | 0.156 s | 0.027 s | 0.370 s |
-| Queue | 4 | 44,044 | 0.354 s | 0.163 s | 0.025 s | 0.195 s |
-| Philosophers | 1 | 128,889 | 0.977 s | 0.193 s | 0.195 s | 2.898 s |
-| Philosophers | 4 | 128,889 | 0.592 s | 0.211 s | 0.069 s | 1.026 s |
-| Commit | 1 | 282,251 | 4.087 s | 0.257 s | 0.532 s | 10.861 s |
-| Commit | 4 | 282,251 | 1.543 s | 0.235 s | 0.201 s | 5.177 s |
+| Queue | 1 | 44,044 | 0.514 s | 0.220 s | 0.047 s | 0.031 s |
+| Queue | 4 | 44,044 | 0.629 s | 0.184 s | 0.027 s | 0.028 s |
+| Philosophers | 1 | 128,889 | 1.009 s | 0.199 s | 0.198 s | 0.206 s |
+| Philosophers | 4 | 128,889 | 0.609 s | 0.215 s | 0.072 s | 0.073 s |
+| Commit | 1 | 282,251 | 4.140 s | 0.255 s | 0.541 s | 0.548 s |
+| Commit | 4 | 282,251 | 1.772 s | 0.241 s | 0.250 s | 0.263 s |
 
 [Reproduce the measurements](https://ralphbibera.github.io/tla-swift/benchmarks) with the [benchmark runner](scripts/benchmark.mjs).
 
