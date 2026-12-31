@@ -223,6 +223,19 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
   return found
 }
 
+/// The deinits with code of their own, for the classes that these functions make.
+private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) -> [String] {
+  let made = Set(
+    functions.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "alloc_ref" }.compactMap
+    { $0.text.split(separator: "$").last.map(String.init) })
+  return module.order.compactMap { module.functions[$0] }.filter { function in
+    function.name.hasSuffix(".deinit") && made.contains(String(function.name.dropLast(7)))
+      && function.blocks.flatMap(\.instructions).contains {
+        ["apply", "try_apply", "begin_apply", "store", "global_addr"].contains($0.name)
+      }
+  }.map(\.name)
+}
+
 private func globalSymbols(_ functions: [SilFunction]) -> Set<String> {
   var found: Set<String> = []
   for instruction in functions.flatMap(\.blocks).flatMap(\.instructions)
@@ -1603,6 +1616,13 @@ func makeSilModel(
   if translator.skipsMemoryPressure {
     notes.append(
       "NOT COVERED by this result: initialization that registers a memory pressure source")
+  }
+  let deinits = writtenDeinits(
+    findReachable((called + globals.map(\.function)).map(\.symbol), in: module), in: module)
+  if !deinits.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: what \(deinits.joined(separator: ", ")) does, because the checker never runs a deinit"
+    )
   }
   if areCrashesSkipped {
     notes.append("calls that crash are skipped, as the rule file asks with @skipsCrashes")

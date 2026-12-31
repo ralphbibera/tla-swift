@@ -367,6 +367,24 @@ final class SilTranslator {
     return used
   }
 
+  /// The stored properties of objects that a function can reach.
+  func objectFieldsUsed(_ root: String) -> Set<String> {
+    var used: Set<String> = []
+    for instruction in findReachable([root], in: module).flatMap(\.blocks).flatMap(\.instructions)
+    where instruction.name == "ref_element_addr" {
+      let field = instruction.text.split(separator: ".").last ?? ""
+      used.insert(String(field.prefix { $0.isLetter || $0.isNumber || $0 == "_" }))
+    }
+    return used
+  }
+
+  /// Whether a call can change what its caller sees.
+  func canChangeState(_ symbol: String) -> Bool {
+    findReachable([symbol], in: module).flatMap(\.blocks).flatMap(\.instructions).contains {
+      $0.name == "begin_access" && $0.text.contains("[modify]")
+    }
+  }
+
   func usesHeap(_ symbol: String) -> Bool {
     findMemoryUse(symbol)
     return touchesHeap.contains(symbol)
@@ -747,11 +765,19 @@ final class SilTranslator {
           before.insert(other.label)
         }
       }
-      return !function.blocks.contains { other in
-        before.contains(other.label)
-          && other.instructions.contains {
-            $0.name == "begin_access" && $0.text.contains("[modify]")
-          }
+      let earlier = function.blocks.filter { before.contains($0.label) }.flatMap(\.instructions)
+      if version.closures.values.flatMap(\.all).contains(where: { owner.canChangeState($0.target) })
+      {
+        return false
+      }
+      return !earlier.contains { instruction in
+        if instruction.name == "begin_access" { return instruction.text.contains("[modify]") }
+        if instruction.name == "function_ref" {
+          return owner.canChangeState(String(instruction.text.prefix { $0 != " " }))
+        }
+        return owner.module.dispatch.targets(instruction).contains {
+          owner.canChangeState($0.symbol)
+        }
       }
     }
 
@@ -995,9 +1021,9 @@ final class SilTranslator {
       output +=
         "LET \(done) == \(accessor.name)_resume(\(accessor.answer).at, \(accessor.answer).live, \(lent), \(memory.joined(separator: ", "))) IN\n  "
       output += "IF \(done).k # \"ret\" THEN SilTrap(\"an accessor that did not finish\") ELSE\n  "
-      for write in accessor.writes { self.write(write.place, "\(done).\(write.field)") }
       if accessor.usesGlobals { write(Place(root: "g"), "\(done).g") }
       if accessor.usesHeap { write(Place(root: "h"), "\(done).h") }
+      for write in accessor.writes { self.write(write.place, "\(done).\(write.field)") }
     }
 
     /// Whether the field is one that the program declares, and not one inside a type of the library.
@@ -1825,7 +1851,21 @@ final class SilTranslator {
       }
       let parameterTypes = SilTranslator.parameterTypes(target.type)
       let resultAddresses = entry.parameters.count - parameterTypes.count
+      let usedFields = usesHeap ? owner.objectFieldsUsed(symbol) : []
+      for (index, argument) in arguments.enumerated() where index >= resultAddresses {
+        guard index < entry.parameters.count,
+          parameterTypes[index - resultAddresses].contains("@inout"),
+          case .address(let place) = try self.symbol(argument), place.root == "h",
+          place.steps.count > 1, case .field(let name) = place.steps[1], usedFields.contains(name)
+        else { continue }
+        throw fail(
+          "\(target.name) is given \(name) by address and also uses it directly, which Swift can stop at"
+        )
+      }
       func takeMemory() throws {
+        // The callee returns its own copy of memory, without what it wrote to the caller's places.
+        if usesGlobals { write(Place(root: "g"), "\(answer).g") }
+        if usesHeap { write(Place(root: "h"), "\(answer).h") }
         for box in boxes { write(box.place, "\(answer).\(box.field)") }
         for (index, argument) in arguments.enumerated() where index < entry.parameters.count {
           guard entry.parameters[index].type.hasPrefix("*") else { continue }
@@ -1837,8 +1877,6 @@ final class SilTranslator {
         for item in given {
           if case .address(let place) = item.symbol { write(place, "\(answer).\(item.name)") }
         }
-        if usesGlobals { write(Place(root: "g"), "\(answer).g") }
-        if usesHeap { write(Place(root: "h"), "\(answer).h") }
       }
       if instruction.name == "begin_apply" {
         guard instruction.results.count == 2 else {
@@ -2517,7 +2555,12 @@ final class SilTranslator {
       } else {
         bind(instruction, result)
       }
-      for (index, text) in writes { write(try place(inputs[index]), text) }
+      for (index, text) in writes {
+        guard inputs.indices.contains(index) else {
+          throw fail("this call takes fewer values than expected and is not translated yet")
+        }
+        write(try place(inputs[index]), text)
+      }
     }
 
     /// Array elements changed in place. The yielded address is the element itself.

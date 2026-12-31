@@ -179,7 +179,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0[Len($0)]])")
   case "@$ss3absyxxSLRzs13SignedNumericRzlF" where isSignedIntegerType(type):
-    return SilEffect(result: "(IF $0 < 0 THEN -$0 ELSE $0)")
+    return SilEffect(
+      trap: integerBitWidth(type).map { "$0 = -(SilPower(\($0)) \\div 2)" },
+      message: "Swift can't negate the smallest value", result: "(IF $0 < 0 THEN -$0 ELSE $0)")
   case "@$sSa6appendyyxnF": return SilEffect(writes: [1: "Append($1, $0)"])
   case "@$sSa6remove2atxSi_tF":
     return SilEffect(
