@@ -8,7 +8,7 @@ extension TypedCompiler {
   // MARK: Words
 
   /// The register as a shape keeps it inside a word.
-  func emitStore(_ register: Int32, _ shape: TypedShape) -> Int32 {
+  func emitStore(_ register: Int32, _ shape: TypedShape) throws -> Int32 {
     guard case .int(let bound) = shape, let universe = bound else { return register }
     if universe.isContiguous && universe.integers[0] == 0 { return register }
     let target = createRegisters(1)
@@ -16,7 +16,7 @@ extension TypedCompiler {
       emit(TypedInst(.addImm, dst: target, a: register, imm: -universe.integers[0]))
       return target
     }
-    emitIndexTable(target, register, universe) { Int64($0) }
+    try emitIndexTable(target, register, universe) { Int64($0) }
     return target
   }
 
@@ -44,7 +44,19 @@ extension TypedCompiler {
   private func emitIndexTable(
     _ target: Int32, _ register: Int32, _ universe: TypedUniverse, isMissingAllowed: Bool = false,
     _ getEntry: (Int) -> Int64
-  ) {
+  ) throws {
+    if !universe.hasNarrowSpan {
+      let entries = ContiguousArray(universe.integers.indices.map { getEntry($0) })
+      let isMoved = entries.enumerated().contains { $0.offset != Int($0.element) }
+      if isMoved && isMissingAllowed { throw TypedDecline("sparse integers") }
+      let index = isMoved ? createRegisters(1) : target
+      emit(
+        TypedInst(
+          .indexSparse, dst: index, a: register, b: isMissingAllowed ? 1 : 0,
+          c: createTable(universe.integers)))
+      if isMoved { emit(TypedInst(.table, dst: target, a: index, c: createTable(entries))) }
+      return
+    }
     let low = universe.integers[0]
     let span = Int(universe.integers[universe.count - 1] - low) + 1
     var table = ContiguousArray<Int64>(repeating: -1, count: span)
@@ -96,11 +108,8 @@ extension TypedCompiler {
               c: Int32(universe.count), imm: universe.integers[0]))
         return .register(target)
       }
-      guard integers.integers[integers.count - 1] - integers.integers[0] < 4096 else {
-        throw TypedDecline("sparse integers")
-      }
       let positions = integers.values.map { Int64(universe.findIndex($0) ?? -1) }
-      emitIndexTable(target, register, integers, isMissingAllowed: isMissingAllowed) {
+      try emitIndexTable(target, register, integers, isMissingAllowed: isMissingAllowed) {
         positions[$0]
       }
       return .register(target)
@@ -131,7 +140,7 @@ extension TypedCompiler {
     }
     if table.allSatisfy({ $0 == -1 }) { return getMissing() }
     let target = createRegisters(1)
-    let stored = emitStore(register, shape)
+    let stored = try emitStore(register, shape)
     emit(
       isMissing
         ? TypedInst(
@@ -204,7 +213,8 @@ extension TypedCompiler {
       } else if let bits = shape.bits, bits > 0 {
         emit(
           TypedInst(
-            .insert, dst: target, a: emitStore(register, shape), b: Int32(product.offsets[index]),
+            .insert, dst: target, a: try emitStore(register, shape),
+            b: Int32(product.offsets[index]),
             imm: Int64(bitPattern: getTypedMask(bits))))
       }
     }
@@ -265,7 +275,7 @@ extension TypedCompiler {
   /// `value` has the function's range as its shape.
   func setSlot(
     _ register: Int32, _ function: TypedFunctionShape, _ slot: Position, _ value: Int32
-  ) {
+  ) throws {
     guard let bits = function.rangeBits else {
       let words = function.range.wordCount
       switch slot {
@@ -277,7 +287,7 @@ extension TypedCompiler {
       return
     }
     if bits == 0 { return }
-    let stored = emitStore(value, function.range)
+    let stored = try emitStore(value, function.range)
     let mask = Int64(bitPattern: getTypedMask(bits))
     switch slot {
     case .constant(let index):
@@ -313,7 +323,7 @@ extension TypedCompiler {
       }
     }
     let target = loadWords(initial)
-    for (register, slot) in moves { setSlot(target, function, .constant(slot), register) }
+    for (register, slot) in moves { try setSlot(target, function, .constant(slot), register) }
     return .register(target, .function(function))
   }
 
@@ -330,6 +340,8 @@ extension TypedCompiler {
       return words.map { .register(loadWords($0), shape) } ?? deopt()
     }
     if isSameShape(own, shape) { return operand }
+    // The inference only needs the shape, and a variable can still change its own.
+    if isInferring { return .register(createRegisters(shape.wordCount), shape) }
     if own.bits == 0, let value = decodeTypedWord(own, 0) {
       return try convert(.constant(value), to: shape)
     }
@@ -413,7 +425,7 @@ extension TypedCompiler {
     }
     if let bits = own.bits, bits <= maximumTableBits {
       return try tabulate(
-        emitStore(register, own),
+        try emitStore(register, own),
         (0..<(1 << bits)).map { stored in
           try decodeTypedWord(own, Int64(stored)).flatMap { value in
             try catchTlaError { try shape.encode(value) } ?? nil
@@ -681,7 +693,8 @@ extension TypedCompiler {
       if case .object(let object) = set, object.kind == .infiniteSet {
         guard object.asInfiniteSet.name == .nat else { return deopt() }
         return try compileRangeMembership(
-          register, .constant(.number(0)), .constant(.number(maximumInteger)))
+          register, .constant(.number(0)),
+          .constant(.number(allowsWideIntegers ? Int.max : maximumInteger)))
       }
       if bound == nil {
         let universe = try shapes.getSetUniverse(set)
@@ -767,11 +780,11 @@ extension TypedCompiler {
         [
           {
             try self.jump(
-              self.compileComparison(.leI32, low, .register(register, .int(nil))), $0, &$1)
+              self.compileComparison(.leIntegers, low, .register(register, .int(nil))), $0, &$1)
           },
           {
             try self.jump(
-              self.compileComparison(.leI32, .register(register, .int(nil)), high), $0, &$1)
+              self.compileComparison(.leIntegers, .register(register, .int(nil)), high), $0, &$1)
           },
         ], true, isTaken, &jumps)
     }

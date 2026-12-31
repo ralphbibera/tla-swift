@@ -35,7 +35,7 @@ extension TypedCompiler {
       }
     }
     let constraints = try search.constraints.compactMap {
-      try compilePredicate($0.expression, getScope($0.scope))
+      try compilePredicate([$0.expression], getScope($0.scope), isConstraint: true)
     }
     let initialPredicates = try search.properties.initialPredicates.compactMap {
       try compilePredicate($0.expression, getScope($0.scope))
@@ -59,7 +59,8 @@ extension TypedCompiler {
       liveAtoms: liveAtoms, permutations: permutations, registerCount: Int(registerCount),
       isDeadlockChecked: config.checkDeadlock,
       usesSeqPool: shapes.contains(where: \.hasPooledSequence)
-        || code.contains { $0.op.rawValue >= TypedOpcode.pooledSeqLen.rawValue })
+        || code.contains { $0.op.rawValue >= TypedOpcode.pooledSeqLen.rawValue },
+      usesCounters: code.contains { $0.op == .loadCounter })
   }
 
   private func compileLiveAtom(_ atom: LiveAtom, isTaken: Bool) throws -> TypedLiveAtom {
@@ -113,17 +114,19 @@ extension TypedCompiler {
   private func compilePredicate(_ expression: Expression, _ scope: TypedScope) throws
     -> TypedPredicate?
   {
-    try compilePredicate([expression], scope, isAction: false)
+    try compilePredicate([expression], scope)
   }
 
   /// Holds when one of the expressions does.
   private func compilePredicate(
-    _ expressions: [Expression], _ scope: TypedScope, isAction: Bool
+    _ expressions: [Expression], _ scope: TypedScope, isAction: Bool = false,
+    isConstraint: Bool = false
   ) throws -> TypedPredicate? {
     let start = position
     reads = TypedReads()
     var context = TypedContext(scope: scope)
     context.isPrimedAllowed = isAction
+    context.isConstraint = isConstraint
     let operand = try materialize { isTaken, jumps in
       try self.jumpJunction(
         expressions.map { expression in

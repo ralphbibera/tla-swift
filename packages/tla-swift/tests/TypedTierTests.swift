@@ -4,9 +4,12 @@ import XCTest
 
 final class TypedTierTests: XCTestCase {
   private func runCheck(
-    source: String, config: String, workers: Int = 1, disableTyped: Bool = false
+    source: String, config: String, workers: Int = 1, disableTyped: Bool = false,
+    isWide: Bool = false, onProgress: ((CheckProgress) throws -> Void)? = nil
   ) throws -> CheckResult {
     var options = CheckOptions(source: .text(source), config: .text(config))
+    options.allowsWideIntegers = isWide
+    options.onProgress = onProgress
     options.workers = workers
     options.isTypedTierDisabled = disableTyped
     return try parallelCheck(options)
@@ -1032,5 +1035,56 @@ final class TypedTierTests: XCTestCase {
     let general = try runCheck(source: source, config: steps, disableTyped: true)
     XCTAssertEqual(general.distinctStates, 64)
     XCTAssertEqual(try describe(typed), try describe(general))
+  }
+
+  func testWideIntegers() throws {
+    let source = """
+      ---- MODULE Wide ----
+      EXTENDS Integers, TLC
+      VARIABLES x, y
+      Low == -4611686018427387904 - 4611686018427387904
+      High == 2147483647 * 4294967296 + 4294967295
+      Init == x \\in {0, High, Low} /\\ y = 5
+      Next == \\/ x < 100 /\\ x > -100 /\\ x' = x + 1 /\\ y' = x % 7
+              \\/ x = High /\\ x' = x - 1 /\\ y' = (x \\div 10) % 1000
+              \\/ x = Low /\\ x' = x + 3 /\\ y' = (x \\div 10) % 1000
+              \\/ x = High - 1 /\\ x' = x \\div 4294967296 /\\ UNCHANGED y
+              \\/ x = 50 /\\ x' = High - 7 /\\ y' = 0
+      Known == x \\in Int /\\ y \\in Nat /\\ Assert(y < 1000, "large")
+      Small == x # Low + 3
+      Over == x < 99 \\/ x + High > 0
+      ====
+      """
+    for (invariant, status) in [
+      ("Known", CheckStatus.success), ("Small", .invariantViolation), ("Over", .error),
+    ] {
+      let config = steps + "\nINVARIANT \(invariant)"
+      let typed = try runCheck(source: source, config: config, isWide: true)
+      let general = try runCheck(source: source, config: config, disableTyped: true, isWide: true)
+      XCTAssertEqual(general.status, status, invariant)
+      XCTAssertEqual(try describe(typed), try describe(general), invariant)
+    }
+  }
+
+  func testConstraintReadsTheCounters() throws {
+    for constraint in [
+      "TLCGet(\"level\") <= 4", "Assert(TLCGet(\"distinct\") <= 40, \"too many\")",
+      "TLCGet(\"distinct\") < 30",
+    ] {
+      let source = """
+        ---- MODULE Counted ----
+        EXTENDS Integers, TLC
+        VARIABLES x, y
+        Init == x = 0 /\\ y = 0
+        Next == (x' = x + 1 /\\ UNCHANGED y) \\/ (y' = y + 1 /\\ UNCHANGED x)
+        Limit == x < 9 /\\ y < 9 /\\ \(constraint)
+        ====
+        """
+      let config = steps + "\nCONSTRAINT Limit"
+      _ = try compileTyped(source: source, config: config)
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertEqual(try describe(typed), try describe(general), constraint)
+    }
   }
 }

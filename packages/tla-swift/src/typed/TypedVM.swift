@@ -1,13 +1,13 @@
 import Foundation
 
 enum TypedOpcode: UInt8 {
-  case loadConst, loadVar, loadNextVar, loadReg, copyWords, addImm
-  case addI32, subI32, mulI32, divI32, modI32, powI32, negI32
-  case ltI32, leI32, gtI32, geI32
+  case loadConst, loadCounter, loadVar, loadNextVar, loadReg, copyWords, addImm
+  case addIntegers, subIntegers, mulIntegers, divIntegers, modIntegers, powIntegers, negIntegers
+  case ltIntegers, leIntegers, gtIntegers, geIntegers
   case eqWord, neWord, eqImm, neImm, eqWords, neWords, notBool
   case jump, jumpIfFalse, jumpIfTrue, force, deopt
   case extract, insert, extractSlot, insertSlot, copySlot, storeSlot
-  case table, tableWords, indexRange, indexTable
+  case table, tableWords, indexRange, indexTable, indexSparse
   case setAddBit, setRemoveBit, setTestBit, setUnion, setIntersect, setDiff, setSubset, setCard
   case setIsEmpty, setAndConst, setMeetsConst, setLowest, setNext, setRemap, setFromRange
   case orderedInsert, orderedNext, rangeNext
@@ -34,6 +34,19 @@ struct TypedInst {
     self.b = b
     self.c = c
     self.imm = imm
+  }
+}
+
+enum TypedCounter: Int64 {
+  case level
+  case distinct
+
+  init?(_ name: String) {
+    switch name {
+    case "level": self = .level
+    case "distinct": self = .distinct
+    default: return nil
+    }
   }
 }
 
@@ -138,6 +151,8 @@ final class TypedRuntimeTables: @unchecked Sendable {
   let tables: UnsafeMutableBufferPointer<TypedTableDesc>
   let remaps: UnsafeMutableBufferPointer<TypedRemapDesc>
   let totalWords: Int
+  let lowestInteger: Int64
+  let highestInteger: Int64
   private let owned: [UnsafeMutableBufferPointer<Int64>]
 
   init(
@@ -146,6 +161,8 @@ final class TypedRuntimeTables: @unchecked Sendable {
     remaps: [TypedRemap]
   ) {
     totalWords = layout.totalWords
+    lowestInteger = allowsWideIntegers ? .min : Int64(minimumInteger)
+    highestInteger = allowsWideIntegers ? .max : Int64(maximumInteger)
     var owned: [UnsafeMutableBufferPointer<Int64>] = []
     func own(_ words: ContiguousArray<Int64>) -> UnsafePointer<Int64> {
       let buffer = copyToBuffer(words.isEmpty ? [0] : words)
@@ -203,6 +220,7 @@ struct TypedProgram {
   let registerCount: Int
   let isDeadlockChecked: Bool
   let usesSeqPool: Bool
+  let usesCounters: Bool
 }
 
 enum TypedEmitStatus {
@@ -225,6 +243,9 @@ final class TypedVMState {
   let seqPool: TypedSeqPool?
   let tmpBuffer: UnsafeMutablePointer<Int64>
   let tmpCapacity = 256
+  /// What TLCGet reads while a constraint looks at a state.
+  var level: Int64 = 1
+  var distinct: Int64 = 0
 
   init(registerCount: Int, seqPool: TypedSeqPool?) {
     self.registerCount = max(registerCount, 1)
@@ -240,9 +261,6 @@ final class TypedVMState {
     tmpBuffer.deallocate()
   }
 }
-
-private let tlcIntMin: Int64 = -2_147_483_648
-private let tlcIntMax: Int64 = 2_147_483_647
 
 /// Runs the code from start to end. False means that the interpreter has to search instead.
 func evalTypedCode(
@@ -270,6 +288,8 @@ private func runTypedCode(
     switch inst.op {
     case .loadConst:
       regs[dst] = inst.imm
+    case .loadCounter:
+      regs[dst] = inst.imm == TypedCounter.level.rawValue ? vm.level : vm.distinct
     case .loadVar:
       copyTypedWords(regs + dst, state + a, b)
     case .loadNextVar:
@@ -280,61 +300,62 @@ private func runTypedCode(
       copyTypedWords(regs + dst, regs + a, c)
     case .addImm:
       regs[dst] = regs[a] &+ inst.imm
-    case .addI32:
-      let sum = regs[a] &+ regs[b]
-      if sum < tlcIntMin || sum > tlcIntMax { return false }
+    case .addIntegers:
+      let (sum, isOverflow) = regs[a].addingReportingOverflow(regs[b])
+      if isOverflow || sum < tables.lowestInteger || sum > tables.highestInteger { return false }
       regs[dst] = sum
-    case .subI32:
-      let diff = regs[a] &- regs[b]
-      if diff < tlcIntMin || diff > tlcIntMax { return false }
-      regs[dst] = diff
-    case .mulI32:
-      let (prod, overflow) = regs[a].multipliedReportingOverflow(by: regs[b])
-      if overflow || prod < tlcIntMin || prod > tlcIntMax { return false }
-      regs[dst] = prod
-    case .divI32:
+    case .subIntegers:
+      let (difference, isOverflow) = regs[a].subtractingReportingOverflow(regs[b])
+      if isOverflow || difference < tables.lowestInteger || difference > tables.highestInteger {
+        return false
+      }
+      regs[dst] = difference
+    case .mulIntegers:
+      let (product, isOverflow) = regs[a].multipliedReportingOverflow(by: regs[b])
+      if isOverflow || product < tables.lowestInteger || product > tables.highestInteger {
+        return false
+      }
+      regs[dst] = product
+    case .divIntegers:
       let left = regs[a]
       let right = regs[b]
-      if right == 0 || (left == tlcIntMin && right == -1) { return false }
-      var q = left / right
-      if (left < 0) != (right < 0) && left % right != 0 { q -= 1 }
-      if q < tlcIntMin || q > tlcIntMax { return false }
-      regs[dst] = q
-    case .modI32:
-      let left = regs[a]
+      if right == 0 || (left == tables.lowestInteger && right == -1) { return false }
+      let quotient = left / right
+      regs[dst] = (left < 0) != (right < 0) && left % right != 0 ? quotient - 1 : quotient
+    case .modIntegers:
       let right = regs[b]
       if right <= 0 { return false }
-      regs[dst] = ((left % right) + right) % right
-    case .powI32:
+      let rest = regs[a] % right
+      regs[dst] = rest < 0 ? rest + right : rest
+    case .powIntegers:
       let base = regs[a]
-      let exp = regs[b]
-      if exp < 0 || (base == 0 && exp == 0) { return false }
-      var result: Int64 = 1
-      if base == 0 {
-        result = 0
-      } else if base == 1 {
-        result = 1
+      let exponent = regs[b]
+      if exponent < 0 || (base == 0 && exponent == 0) { return false }
+      if base == 0 || base == 1 {
+        regs[dst] = base
       } else if base == -1 {
-        result = (exp & 1) == 0 ? 1 : -1
+        regs[dst] = exponent % 2 == 0 ? 1 : -1
       } else {
-        for _ in 0..<exp {
-          let (prod, overflow) = result.multipliedReportingOverflow(by: base)
-          if overflow || prod < tlcIntMin || prod > tlcIntMax { return false }
-          result = prod
+        var result: Int64 = 1
+        for _ in 0..<exponent {
+          let (product, isOverflow) = result.multipliedReportingOverflow(by: base)
+          if isOverflow || product < tables.lowestInteger || product > tables.highestInteger {
+            return false
+          }
+          result = product
         }
+        regs[dst] = result
       }
-      regs[dst] = result
-    case .negI32:
-      let val = regs[a]
-      if val == tlcIntMin { return false }
-      regs[dst] = -val
-    case .ltI32:
+    case .negIntegers:
+      if regs[a] == tables.lowestInteger { return false }
+      regs[dst] = -regs[a]
+    case .ltIntegers:
       regs[dst] = regs[a] < regs[b] ? 1 : 0
-    case .leI32:
+    case .leIntegers:
       regs[dst] = regs[a] <= regs[b] ? 1 : 0
-    case .gtI32:
+    case .gtIntegers:
       regs[dst] = regs[a] > regs[b] ? 1 : 0
-    case .geI32:
+    case .geIntegers:
       regs[dst] = regs[a] >= regs[b] ? 1 : 0
     case .eqWord:
       regs[dst] = regs[a] == regs[b] ? 1 : 0
@@ -419,6 +440,17 @@ private func runTypedCode(
       let entry = index >= 0 && index < Int64(table.count) ? table.ptr[Int(index)] : -1
       if entry < 0 && b == 0 { return false }
       regs[dst] = entry
+    case .indexSparse:
+      let table = tables.tables[c]
+      var low = 0
+      var high = table.count
+      while low < high {
+        let middle = (low + high) >> 1
+        if table.ptr[middle] < regs[a] { low = middle + 1 } else { high = middle }
+      }
+      let isFound = low < table.count && table.ptr[low] == regs[a]
+      if !isFound && b == 0 { return false }
+      regs[dst] = isFound ? Int64(low) : -1
     case .setAddBit:
       let bit = Int(regs[a])
       if bit < 0 { return false }
@@ -484,7 +516,7 @@ private func runTypedCode(
     case .setFromRange:
       let low = regs[a]
       let high = regs[b]
-      if low <= high && (low < inst.imm || high >= inst.imm + Int64(c)) { return false }
+      if low <= high && (low < inst.imm || high - inst.imm >= Int64(c)) { return false }
       for word in 0..<max(1, (c + 63) >> 6) { regs[dst + word] = 0 }
       var bit = low - inst.imm
       while bit <= high - inst.imm {
@@ -503,6 +535,7 @@ private func runTypedCode(
       regs[a] = Int64(index + 1)
     case .rangeNext:
       let current = regs[a]
+      if regs[b] == .max { return false }
       if current > regs[b] {
         pc = Int(inst.imm)
         continue
@@ -814,6 +847,7 @@ func executeTypedStmts<Sink: TypedSuccessorSink>(
     case .loopRange:
       var current = regs[reg]
       let high = regs[Int(stmt.target)]
+      if high == .max { return .deopt }
       while current <= high {
         regs[element] = current
         let status = executeTypedStmts(

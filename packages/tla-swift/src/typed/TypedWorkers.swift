@@ -276,17 +276,17 @@ func runTypedParallelIfEligible(
   search: Search,
   workers: Int
 ) throws -> CheckResult? {
-  guard workers >= 2 else { return nil }
-  guard
-    try isTypedTierEligible(options: options, config: config, search: search),
-    search.properties.liveness.isEmpty, search.properties.actionProperties.isEmpty,
-    search.properties.initialPredicates.isEmpty, !search.isSymmetric
+  guard workers >= 2, !isTypedTierDisabled(options), search.properties.liveness.isEmpty,
+    search.properties.actionProperties.isEmpty, search.properties.initialPredicates.isEmpty,
+    !search.isSymmetric
   else {
     return nil
   }
   let compiler = TypedCompiler(
     search: search, environment: search.environment, config: config)
-  guard let program = try compileTypedProgram(compiler), !program.usesSeqPool else { return nil }
+  guard let program = try compileTypedProgram(compiler, options), !program.usesSeqPool,
+    !program.usesCounters
+  else { return nil }
   return try executeTypedParallel(program, options: options, workers: workers)
 }
 

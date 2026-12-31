@@ -81,6 +81,7 @@ struct TypedContext {
   var isPrimedAllowed = false
   var isPrimed = false
   var isInit = false
+  var isConstraint = false
   var assigned: UInt64 = .max
   var callDepth = 0
   var calls: [ObjectIdentifier: TypedCall] = [:]

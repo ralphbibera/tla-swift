@@ -1,7 +1,7 @@
 import Foundation
 
-private let maximumTypedCode = 400_000
-private let maximumUnrolledCode = 120_000
+let maximumTypedCode = 100_000
+private let maximumUnrolledCode = 50_000
 private let maximumCallDepth = 100
 private let maximumDynamicRecursion = 10
 let maximumUnrolledElements = 64

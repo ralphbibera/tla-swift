@@ -171,6 +171,7 @@ struct TypedInitSink: TypedSuccessorSink {
       progressCounts.append(generatedStates)
     }
     generatedStates += 1
+    vm.distinct = Int64(store.count)
     var isInModel = true
     for con in program.constraints {
       if !evalTypedCode(program, con.codeStart, con.codeEnd, state, next, vm) { return .deopt }
@@ -231,6 +232,8 @@ private struct TypedNextSink: TypedSuccessorSink {
     generatedStates += 1
     successorCount += 1
     liveness?.addStep(currentAction, state, next)
+    vm.distinct = Int64(store.count)
+    vm.level = Int64(currentDepth) + 1
     var isInModel = true
     for con in program.constraints {
       if !evalTypedCode(program, con.codeStart, con.codeEnd, next, next, vm) { return .deopt }
@@ -286,60 +289,56 @@ private struct TypedNextSink: TypedSuccessorSink {
   }
 }
 
-func isTypedTierEligible(options: CheckOptions, config: ModelConfig, search: Search) throws -> Bool
+/// What the typed engine has no form for, whatever the spec says.
+private func findTypedObstacle(options: CheckOptions, config: ModelConfig, search: Search)
+  -> String?
 {
-  if options.isTypedTierDisabled
-    || ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"] == "1"
-  {
-    return false
+  if options.maxStoredValues != nil || options.maxHeapObjects != nil { return "a store limit" }
+  if options.coverage != nil { return "coverage" }
+  if options.dump != nil || options.stateGraph != nil { return "a state dump" }
+  if options.isContinued == true { return "-continue" }
+  if options.isViewPrinted == true || search.isViewed || config.view != nil { return "a view" }
+  if search.isFingerprintedLikeTlc { return "a wide string" }
+  if search.isNextReplayed { return "effects in the next-state relation" }
+  if search.spec.scope != nil { return "a specification in a scope" }
+  if config.periodic != nil { return "PERIODIC" }
+  if config.rlReward != nil { return "a reward" }
+  if config.alias != nil { return "ALIAS" }
+  if !config.actionConstraints.isEmpty { return "ACTION_CONSTRAINT" }
+  if !config.postconditions.isEmpty || !config.possible.isEmpty { return "a postcondition" }
+  if !(options.moduleOperators?.isEmpty ?? true) { return "module operators" }
+  if !(options.settings.runtimeInvariants?.isEmpty ?? true) { return "a runtime invariant" }
+  let count = search.environment.variables.count
+  if count == 0 || count > 64 { return "\(count) variables" }
+  if search.spec.`init` == nil || search.spec.next == nil { return "no next-state relation" }
+  return nil
+}
+
+func isTypedTierDisabled(_ options: CheckOptions) -> Bool {
+  options.isTypedTierDisabled || ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"] == "1"
+}
+
+private func reportTypedDiagnostic(_ text: String) {
+  if ProcessInfo.processInfo.environment["TLA_TYPED_DIAGNOSTICS"] == "1" {
+    writeStderr("TLA_TYPED_\(text)\n")
   }
-  if options.maxStoredValues != nil || options.maxHeapObjects != nil || options.coverage != nil
-    || options.dump != nil || options.stateGraph != nil || options.isContinued == true
-    || options.isViewPrinted == true
-  {
-    return false
-  }
-  if search.isViewed || search.isFingerprintedLikeTlc || search.isNextReplayed
-    || search.spec.scope != nil
-  {
-    return false
-  }
-  if config.periodic != nil || config.rlReward != nil || config.alias != nil
-    || config.view != nil || !config.actionConstraints.isEmpty
-    || !config.postconditions.isEmpty || !config.possible.isEmpty
-  {
-    return false
-  }
-  if !(options.moduleOperators?.isEmpty ?? true)
-    || !(options.settings.runtimeInvariants?.isEmpty ?? true)
-  {
-    return false
-  }
-  let environment = search.environment
-  if environment.variables.isEmpty || environment.variables.count > 64
-    || options.allowsWideIntegers
-  {
-    return false
-  }
-  if search.spec.`init` == nil || search.spec.next == nil { return false }
-  if try search.isImpure() { return false }
-  return true
 }
 
 func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
-  guard
-    try isTypedTierEligible(options: search.options, config: search.config, search: search.search)
-  else { return nil }
+  if isTypedTierDisabled(search.options) { return nil }
   // A step of the tableau reads a state together with the ones that a SYMMETRY merges with it.
-  if let liveness = search.liveness, search.search.isSymmetric || !liveness.isShared { return nil }
+  if let liveness = search.liveness, search.search.isSymmetric || !liveness.isShared {
+    reportTypedDiagnostic("DECLINED liveness with a symmetry or effects")
+    return nil
+  }
   let plan = try search.liveness.map {
     try TypedLivenessPlan($0, search.nextActions, search.environment)
   }
   let compiler = TypedCompiler(
     search: search.search, environment: search.environment, config: search.config,
     actions: plan?.actions ?? [], atoms: plan?.atoms ?? [], takers: plan?.takers ?? [])
-  guard let program = try compileTypedProgram(compiler) else { return nil }
-  if plan != nil && program.usesSeqPool { return nil }
+  guard let program = try compileTypedProgram(compiler, search.options) else { return nil }
+  if plan != nil && (program.usesSeqPool || program.usesCounters) { return nil }
   let runtime = search.runtime
   let counts = (
     runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter
@@ -349,22 +348,27 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
   } catch  where error is TypedDeopt || error is TlaError {
     // The interpreter reports an error with the state that leads to it.
   }
+  reportTypedDiagnostic("HANDED_OVER")
   // The interpreter counts from the start.
   (runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter) = counts
   return nil
 }
 
 /// Nil when the interpreter has to search.
-func compileTypedProgram(_ compiler: TypedCompiler) throws -> TypedProgram? {
-  let isDiagnosed = ProcessInfo.processInfo.environment["TLA_TYPED_DIAGNOSTICS"] == "1"
+func compileTypedProgram(_ compiler: TypedCompiler, _ options: CheckOptions) throws
+  -> TypedProgram?
+{
   do {
+    if let obstacle = findTypedObstacle(
+      options: options, config: compiler.config, search: compiler.search)
+    {
+      throw TypedDecline(obstacle)
+    }
     let program = try compiler.compile()
-    if isDiagnosed { writeStderr("TLA_TYPED_ACCEPTED\n") }
+    reportTypedDiagnostic("ACCEPTED \(compiler.code.count) instructions")
     return program
   } catch  where isTypedDeclinable(error) {
-    if isDiagnosed {
-      writeStderr("TLA_TYPED_DECLINED \((error as? TypedDecline)?.reason ?? "\(error)")\n")
-    }
+    reportTypedDiagnostic("DECLINED \((error as? TypedDecline)?.reason ?? "\(error)")")
     return nil
   }
 }

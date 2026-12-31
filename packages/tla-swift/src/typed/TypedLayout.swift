@@ -25,7 +25,13 @@ final class TypedUniverse {
     isInteger = !values.isEmpty && integers.count == values.count
     self.integers = isInteger ? integers : []
     isContiguous =
-      isInteger && integers[integers.count - 1] - integers[0] == Int64(integers.count - 1)
+      isInteger && integers[integers.count - 1] &- integers[0] == Int64(integers.count - 1)
+  }
+
+  /// Whether a table can hold an entry for each integer between the first and the last.
+  var hasNarrowSpan: Bool {
+    let (span, isOverflow) = integers[count - 1].subtractingReportingOverflow(integers[0])
+    return !isOverflow && span < 4096
   }
 
   var count: Int { values.count }
@@ -37,8 +43,8 @@ final class TypedUniverse {
   func findIndex(_ value: Value) -> Int? {
     if case .number(let number) = value, isInteger {
       if isContiguous {
-        let delta = number - Int(integers[0])
-        return delta >= 0 && delta < count ? delta : nil
+        return number >= Int(integers[0]) && number <= Int(integers[count - 1])
+          ? number - Int(integers[0]) : nil
       }
       return integers.firstIndex(of: Int64(number))
     }

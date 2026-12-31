@@ -12,23 +12,23 @@ extension TypedCompiler {
       try compile(arguments[index], context, want)
     }
     switch name {
-    case "+": return try compileArithmetic(.addI32, get(0), get(1))
-    case "-": return try compileArithmetic(.subI32, get(0), get(1))
-    case "*": return try compileArithmetic(.mulI32, get(0), get(1))
-    case "\\div": return try compileArithmetic(.divI32, get(0), get(1))
-    case "%": return try compileArithmetic(.modI32, get(0), get(1))
-    case "^": return try compileArithmetic(.powI32, get(0), get(1))
+    case "+": return try compileArithmetic(.addIntegers, get(0), get(1))
+    case "-": return try compileArithmetic(.subIntegers, get(0), get(1))
+    case "*": return try compileArithmetic(.mulIntegers, get(0), get(1))
+    case "\\div": return try compileArithmetic(.divIntegers, get(0), get(1))
+    case "%": return try compileArithmetic(.modIntegers, get(0), get(1))
+    case "^": return try compileArithmetic(.powIntegers, get(0), get(1))
     case "-.":
       guard case .register(let register, _) = try convertToInteger(get(0)) else {
         return .unreachable
       }
       let target = createRegisters(1)
-      emit(TypedInst(.negI32, dst: target, a: register))
+      emit(TypedInst(.negIntegers, dst: target, a: register))
       return .register(target, .int(nil))
-    case "<": return try compileComparison(.ltI32, get(0), get(1))
-    case "<=", "=<", "\\leq": return try compileComparison(.leI32, get(0), get(1))
-    case ">": return try compileComparison(.gtI32, get(0), get(1))
-    case ">=", "\\geq": return try compileComparison(.geI32, get(0), get(1))
+    case "<": return try compileComparison(.ltIntegers, get(0), get(1))
+    case "<=", "=<", "\\leq": return try compileComparison(.leIntegers, get(0), get(1))
+    case ">": return try compileComparison(.gtIntegers, get(0), get(1))
+    case ">=", "\\geq": return try compileComparison(.geIntegers, get(0), get(1))
     case "~", "=>": return try compileTruth(expression, context)
     case "<=>":
       let left = try compile(arguments[0], context)
@@ -80,6 +80,33 @@ extension TypedCompiler {
         return .constant(.object(try createSet(ValueArray(keys))))
       default: throw TypedDecline("DOMAIN")
       }
+    case "Assert":
+      // A failure hands the search to the interpreter, which reports it.
+      return try materialize { isTaken, jumps in
+        var failures: [Int32] = []
+        let truth = try self.compileJump(arguments[0], context, false, &failures)
+        if !self.isConstant(arguments[1], context.scope) { _ = try get(1) }
+        switch truth {
+        case .constant(true): break
+        case .dynamic:
+          let skip = self.emitJump(.jump)
+          self.patch(failures)
+          _ = self.deopt()
+          self.patch([skip])
+        case .constant(false):
+          _ = self.deopt()
+          return .unreachable
+        case .unreachable: return .unreachable
+        }
+        return .constant(true)
+      }
+    case "TLCGet":
+      guard context.isConstraint, environment.runtime.version != .v174,
+        let counter = arguments[0].stringValue.flatMap(TypedCounter.init)
+      else { throw TypedDecline("TLCGet") }
+      let target = createRegisters(1)
+      emit(TypedInst(.loadCounter, dst: target, imm: counter.rawValue))
+      return .register(target, .int(nil))
     case "Len", "Head", "Tail", "Append", "SubSeq", "\\o", "\\circ":
       return try compileSequence(name, arguments, context, want)
     default: throw TypedDecline("operator \(name)")
@@ -114,21 +141,26 @@ extension TypedCompiler {
   private func getBounds(_ op: TypedOpcode, _ left: [Int64]?, _ right: [Int64]?) throws
     -> TypedUniverse?
   {
-    if op == .modI32, let right, right.allSatisfy({ $0 > 0 && $0 <= 64 }), let high = right.max() {
+    if op == .modIntegers, let right, right.allSatisfy({ $0 > 0 && $0 <= 64 }),
+      let high = right.max()
+    {
       return try getRange(0, Int(high) - 1)
     }
     guard let left, let right, left.count * right.count <= 1024 else { return nil }
     var results: Set<Int> = []
-    for first in left {
-      for second in right {
+    for first in left.map(Int.init) {
+      for second in right.map(Int.init) {
+        let result: (partialValue: Int, overflow: Bool)
         switch op {
-        case .addI32: results.insert(Int(first + second))
-        case .subI32: results.insert(Int(first - second))
-        case .mulI32: results.insert(Int(first) * Int(second))
-        case .divI32 where second > 0:
-          results.insert(Int((first - (first % second + second) % second) / second))
+        case .addIntegers: result = first.addingReportingOverflow(second)
+        case .subIntegers: result = first.subtractingReportingOverflow(second)
+        case .mulIntegers: result = first.multipliedReportingOverflow(by: second)
+        case .divIntegers where second > 0:
+          result = (first / second - (first % second < 0 ? 1 : 0), false)
         default: return nil
         }
+        if result.overflow { return nil }
+        results.insert(result.partialValue)
       }
     }
     guard results.count <= 256, results.allSatisfy(isTlcInteger) else { return nil }
@@ -718,7 +750,7 @@ extension TypedCompiler {
         case .register(let entry, _) = try convert(updated, to: range)
       else { return .unreachable }
       let target = copy(source, result.wordCount)
-      setSlot(target, result, slot, entry)
+      try setSlot(target, result, slot, entry)
       return .register(target, .function(result))
     case .sequence(let sequence):
       guard case .register(let register, _) = base,

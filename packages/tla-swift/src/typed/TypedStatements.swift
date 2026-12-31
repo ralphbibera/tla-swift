@@ -56,7 +56,9 @@ extension TypedCompiler {
       }
       return [TypedStmt(.emit, imm: Int64(bitPattern: isInit ? .max : modified))]
     }
-    guard code.count < 400_000, stmts.count < 100_000 else { throw TypedDecline("too much code") }
+    guard code.count < maximumTypedCode, stmts.count < maximumTypedCode else {
+      throw TypedDecline("too much code")
+    }
     let rest = steps.dropFirst()
     let expression = step.expression
     var context = step.context
