@@ -156,4 +156,38 @@ final class CliOutputTests: XCTestCase {
     XCTAssertTrue(output.contains("@!@!@STARTMSG 1000:1 @!@!@\n@!@!@STARTMSG 2179:0 @!@!@"), output)
   }
 
+  func testAPatternChecksEachSwiftFileOnItsOwn() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())")
+    try FileManager.default.createDirectory(
+      at: folder.appendingPathComponent("rules"), withIntermediateDirectories: true)
+    defer { do { try FileManager.default.removeItem(at: folder) } catch { XCTFail("\(error)") } }
+    func write(_ name: String, _ text: String) throws -> String {
+      let file = folder.appendingPathComponent(name)
+      try text.write(to: file, atomically: true, encoding: .utf8)
+      return file.path
+    }
+    func run(_ specs: [String]) throws -> (status: Int, headings: [String], output: String) {
+      let java = JavaProperties(systemProperties: OrderedMap(), libraries: [])
+      let (status, output) = try captureStdout {
+        try checkSpecs(["-noGenerateSpecTE"] + specs, java)
+      }
+      let headings = output.split(separator: "\n").filter { $0.hasPrefix("Checking ") }
+      return (status, headings.map(String.init), output)
+    }
+    let app = try write(
+      "App.swift", "var n = 0\nfunc up() { if n < 4 { n += 1 } }\n")
+    let low = try write("rules/A.swift", "/// @always\nfunc low() -> Bool { n < 5 }\n")
+    let tight = try write("rules/B.swift", "/// @always\nfunc low() -> Bool { n < 3 }\n")
+    let pattern = folder.appendingPathComponent("rules/*.swift").path
+    let each = try run([app, pattern])
+    XCTAssertEqual(each.status, 12)
+    XCTAssertEqual(each.headings, ["Checking A.swift", "Checking B.swift"])
+    XCTAssertTrue(each.output.contains("No error has been found"))
+    XCTAssertTrue(each.output.contains("Invariant low is violated"))
+    let together = try run([app, low])
+    XCTAssertEqual(together.status, 0)
+    XCTAssertEqual(together.headings, [])
+    XCTAssertEqual(try run([app, low, tight]).status, 255)
+    XCTAssertEqual(try run([app, folder.appendingPathComponent("rules/A*.swift").path]).status, 0)
+  }
 }

@@ -18,8 +18,11 @@ Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and 
 | `Lamp.cfg` | The same as `Lamp.tla`; a `.cfg` suffix is replaced with `.tla` |
 | `Lamp` | The same as `Lamp.tla`; `.tla` is appended when there is no suffix |
 | `Models/` | All `.swift` files inside the directory (recursively, skipping dotfiles and dot-directories) are compiled together as one module, in sorted order |
-| `"models/*.swift"` | Each matching `.swift` file is compiled together as one module, in sorted order |
+| `App.swift Rules.swift` | Files and directories that you name are compiled together as one program |
+| `"models/*.swift"` | Each matching `.swift` file is a program of its own, checked in sorted order after a `Checking` line |
 | `"models/*.tla"` | Each matching `.tla` file with a sibling `.cfg` is checked in sorted order |
+
+Quote a pattern so that `tla` sees it, and not the shell. The files you name next to a pattern are compiled with each of its matches, so `tla App.swift "rules/*.swift"` checks `App.swift` once with each file in `rules`. A matching file without a rule is an error. The command exits with the first status that isn't 0.
 
 For a TLA+ module, a configuration file is required. Without `-config`, the default is the sibling file with the same base name and a `.cfg` extension. A `.swift` file uses its generated configuration; passing `-config` with a `.swift` file is rejected.
 

@@ -128,7 +128,8 @@ A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves 
 ## Other commands
 
 ```sh
-tla Sources/MyCore                   # every Swift file in a folder
+tla Sources/MyCore                   # every Swift file in a folder, as one program
+tla App.swift "rules/*.swift"        # App.swift with each rule file in turn
 tla -checkDeadlock Counter.swift     # also find a state that no call can change
 tla -frame Counter.swift             # print the TLA+ module first
 tla sil -out generated Counter.swift # save the TLA+ module
