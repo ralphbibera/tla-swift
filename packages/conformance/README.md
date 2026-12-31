@@ -32,6 +32,12 @@ except for `exit-only` fixtures. Expression contexts omit model statistics.
 Failures print the first differing line or exit code. Exit status is 0 for
 success, 1 for failed cases, and 2 for setup errors or an empty selection.
 
+With `--compare-tla PATH`, the runner replays each TLC transcript that differs
+from its recording with a second checker, such as `packages/tla-ts/dist/cli.js`
+of a built tla-ts. It prints `SHARED` instead of `FAIL` when both checkers write
+the same bytes. A `SHARED` case still counts as failed. A wrong exit code, a
+wrong output file and a fixture with a `correct:` block are always a `FAIL`.
+
 The reader supports the corpus's simple indented metadata, lists, literal
 blocks and scalar recordings, not arbitrary YAML. Tests with recorded output
 files report a failure; auxiliary modules without fixture headers are ignored.

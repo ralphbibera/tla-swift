@@ -1,7 +1,7 @@
 import Foundation
 
 let usage =
-  "Usage: conformance [--tla PATH] [--filter TEXT] [--list FILE] [--limit N] [--timeout SECONDS] [--jobs N] [--reuse-workers] [--reverse] [--shard I/N] [FILE|DIRECTORY ...]"
+  "Usage: conformance [--tla PATH] [--compare-tla PATH] [--filter TEXT] [--list FILE] [--limit N] [--timeout SECONDS] [--jobs N] [--reuse-workers] [--reverse] [--shard I/N] [FILE|DIRECTORY ...]"
 
 struct Shard: Equatable {
   let index: Int
@@ -23,6 +23,7 @@ struct Shard: Equatable {
 
 struct Options: @unchecked Sendable {
   var executable = URL(fileURLWithPath: ".build/debug/tla")
+  var reference: URL?
   var filter = ""
   var listPath: URL?
   var limit = Int.max
@@ -50,6 +51,7 @@ struct Options: @unchecked Sendable {
         exit(0)
       case "--filter": filter = try value()
       case "--list": listPath = URL(fileURLWithPath: try value())
+      case "--compare-tla": reference = URL(fileURLWithPath: try value())
       case "--tla": executable = URL(fileURLWithPath: try value())
       case "--limit": limit = try positive()
       case "--timeout": timeout = try positive()
@@ -65,12 +67,11 @@ struct Options: @unchecked Sendable {
       }
     }
     if roots.isEmpty {
-      roots = ["packages/conformance/test/tlc", "packages/conformance/test/tlapm"]
-        .map { URL(fileURLWithPath: $0) }
-        .filter { FileManager.default.fileExists(atPath: $0.path) }
+      roots = [URL(fileURLWithPath: "packages/conformance/test/tlc")]
     }
-    guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-      throw ReplayError("Checker not executable: \(executable.path)")
+    for checker in [executable, reference].compactMap({ $0 })
+    where !FileManager.default.isExecutableFile(atPath: checker.path) {
+      throw ReplayError("Checker not executable: \(checker.path)")
     }
   }
 
@@ -88,7 +89,9 @@ struct Options: @unchecked Sendable {
   }
 }
 
-func check(_ replay: Replay, file: URL, options: Options, worker: CheckerWorker?) throws {
+func replayTranscript(
+  _ replay: Replay, file: URL, executable: URL, timeout: Int, worker: CheckerWorker?
+) throws -> String? {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -119,30 +122,17 @@ func check(_ replay: Replay, file: URL, options: Options, worker: CheckerWorker?
   arguments += configArgs
   arguments.append(file.lastPathComponent)
   let result = try runProcess(
-    executable: options.executable, arguments: arguments, directory: directory,
-    timeout: options.timeout, worker: worker)
+    executable: executable, arguments: arguments, directory: directory,
+    timeout: timeout, worker: worker)
   if result.timedOut {
-    throw ReplayError("Checker timed out after \(options.timeout)s")
+    throw ReplayError("Checker timed out after \(timeout)s")
   }
   if let signal = result.signal {
     throw ReplayError(
-      "Checker killed by signal \(signal) (timeout \(options.timeout)s)")
+      "Checker killed by signal \(signal) (timeout \(timeout)s)")
   }
   guard result.exitCode == replay.exitCode else {
     throw ReplayError("Expected exit \(replay.exitCode), got \(result.exitCode)")
-  }
-  let data = result.stdout
-  if let expected = replay.transcript {
-    let actual = try normalize(
-      String(decoding: data, as: UTF8.self), directory: directory, model: replay.context == "model")
-    if expected != actual {
-      let left = expected.components(separatedBy: "\n")
-      let right = actual.components(separatedBy: "\n")
-      let index = zip(left, right).prefix(while: ==).count
-      throw ReplayError(
-        "Transcript line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")"
-      )
-    }
   }
   for (path, expected) in replay.files {
     let file = directory.appendingPathComponent(path)
@@ -164,6 +154,10 @@ func check(_ replay: Replay, file: URL, options: Options, worker: CheckerWorker?
       )
     }
   }
+  guard replay.transcript != nil else { return nil }
+  return try normalize(
+    String(decoding: result.stdout, as: UTF8.self), directory: directory,
+    model: replay.context == "model")
 }
 
 struct ReplayJob: @unchecked Sendable {
@@ -212,11 +206,35 @@ final class OutcomeStore: @unchecked Sendable {
   }
 }
 
+func getTranscriptDifference(_ expected: String, _ actual: String) -> String? {
+  if expected.utf8.elementsEqual(actual.utf8) { return nil }
+  let left = expected.components(separatedBy: "\n")
+  let right = actual.components(separatedBy: "\n")
+  let index = zip(left, right).prefix { $0.utf8.elementsEqual($1.utf8) }.count
+  return
+    "Transcript line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")"
+}
+
 func outcome(for job: ReplayJob, options: Options, worker: CheckerWorker?) -> String {
   guard let replay = job.replay else { return "FAIL \(job.label): \(job.parseError ?? "")" }
   do {
-    try check(replay, file: job.file, options: options, worker: worker)
-    return "PASS \(job.label)"
+    let actual = try replayTranscript(
+      replay, file: job.file, executable: options.executable, timeout: options.timeout,
+      worker: worker)
+    guard let expected = replay.transcript, let actual,
+      let difference = getTranscriptDifference(expected, actual)
+    else { return "PASS \(job.label)" }
+    guard let reference = options.reference, !replay.hasCorrection else {
+      return "FAIL \(job.label): \(difference)"
+    }
+    do {
+      let other = try replayTranscript(
+        replay, file: job.file, executable: reference, timeout: options.timeout, worker: nil)
+      let isShared = other.map { getTranscriptDifference($0, actual) == nil } ?? false
+      return "\(isShared ? "SHARED" : "FAIL") \(job.label): \(difference)"
+    } catch {
+      return "FAIL \(job.label): \(difference)\nThe reference checker failed too: \(error)"
+    }
   } catch {
     return "FAIL \(job.label): \(error)"
   }

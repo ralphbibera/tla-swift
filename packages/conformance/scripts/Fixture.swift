@@ -215,6 +215,7 @@ struct Replay {
   let config: String
   let args: [String]
   let includes: [String]
+  let hasCorrection: Bool
   let isExitOnly: Bool
   let exitCode: Int32
   let transcript: String?
@@ -269,8 +270,9 @@ func replays(in file: URL) throws -> [Replay] {
     : [("model", "", "")]
   guard !contexts.isEmpty else { throw ReplayError("No matching contexts") }
   return try contexts.map { name, body, config in
+    let correction = corrections?.nested(name) ?? corrections?.nested("all")
     guard
-      let expected = corrections?.nested(name) ?? corrections?.nested("all")
+      let expected = correction
         ?? recordings.nested(name) ?? recordings.nested("all"),
       let code = Int32(try expected.scalar("exit"))
     else { throw ReplayError("Missing recorded exit for \(name)") }
@@ -282,7 +284,7 @@ func replays(in file: URL) throws -> [Replay] {
     return try Replay(
       context: name, source: module, config: config + metadata.scalar("config"),
       args: metadata.list("args"), includes: Set(metadata.list("includes")).sorted(),
-      isExitOnly: flags.contains("exit-only"), exitCode: code,
+      hasCorrection: correction != nil, isExitOnly: flags.contains("exit-only"), exitCode: code,
       transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"),
       files: try expected.mapping("files") ?? [])
   }
