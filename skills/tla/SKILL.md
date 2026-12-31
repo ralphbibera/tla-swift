@@ -103,7 +103,7 @@ A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves 
 
 ## Limits
 
-- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, arguments of type `any P`, `AsyncStream`, and locks in a program with async calls.
+- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, arguments of type `any P`, `AsyncStream`, and locks other than `NSLock` in a program with async calls.
 - A `weak` reference never becomes `nil`, because objects aren't freed.
 - `deinit` doesn't run, and a `NOT COVERED` line names each one with code in it.
 - The state of an async check must be a class, an actor or global variables.

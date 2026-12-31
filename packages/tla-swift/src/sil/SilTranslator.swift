@@ -7,6 +7,20 @@ let silEmptyArray = "@_swiftEmptyArrayStorage"
 /// How the names of the storage of empty arrays, sets and dictionaries start.
 private let silEmptyStorage = "@_swiftEmpty"
 private let silNewLock = "@$sSo6NSLockCABycfC"
+private let silLockTake = "@NSLock.lock"
+private let silLockLeave = "@NSLock.unlock"
+
+/// The operation that a method of an NSLock does. `withLock` calls it through NSLocking.
+private func silLockCall(_ text: String) -> String? {
+  for (method, call) in [("lock", silLockTake), ("unlock", silLockLeave)] {
+    let isForeign = ["#NSLock.", "#NSLocking."].contains { text.contains("\($0)\(method)!foreign") }
+    let isOwn =
+      text.contains("#NSLock.\(method) :") && text.contains(": (NSLock) -> () -> (),")
+    if isForeign || isOwn { return call }
+  }
+  return nil
+}
+
 private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
@@ -279,6 +293,8 @@ final class SilTranslator {
           touchesGlobals.insert(symbol)
         }
         if ["alloc_ref", "ref_element_addr"].contains(instruction.name)
+          || (["objc_method", "class_method"].contains(instruction.name)
+            && silLockCall(instruction.text) != nil)
           || (instruction.name == "ref_tail_addr"
             && function.lines.contains { $0.contains("ManagedBuffer<") })
           || instruction.text.contains("Pointer._rawValue")
@@ -1685,13 +1701,9 @@ final class SilTranslator {
         }
         symbols[id] = .constant(literal)
       case "metatype": symbols[id] = .nothing
-      case "objc_method"
-      where text.contains("#NSLock.lock!foreign") || text.contains("#NSLock.unlock!foreign"):
-        symbols[id] = .function("@NSLock.operation")
-      case "class_method"
-      where ["#NSLock.lock :", "#NSLock.unlock :"].contains(where: text.contains)
-        && text.contains(": (NSLock) -> () -> (),"):
-        symbols[id] = .function("@NSLock.operation")
+      case "objc_method" where silLockCall(text) != nil,
+        "class_method" where silLockCall(text) != nil:
+        symbols[id] = .function(silLockCall(text) ?? "")
       case "objc_method":
         guard let method = silBetween(text, "#", " "), silFoundationLibrary["@" + method] != nil
         else {
@@ -2248,12 +2260,22 @@ final class SilTranslator {
         arguments.append(spare)
       }
       if base == silNewLock {
-        write(Place(root: "h"), "Append(\(current["h"] ?? "h"), [cls |-> \"NSLock\"])")
+        write(
+          Place(root: "h"), "Append(\(current["h"] ?? "h"), [cls |-> \"NSLock\", isHeld |-> FALSE])"
+        )
         bind(instruction, "Len(\(current["h"] ?? "h"))")
         return
       }
-      if base == "@NSLock.operation" {
+      if base == silLockTake || base == silLockLeave {
         owner.usesLocks = true
+        guard let lock = arguments.last else { throw fail(text) }
+        let held = Place(root: "h", steps: [.index(try value(lock)), .field("isHeld")])
+        // Another call can hold it only across an await, and then taking it blocks the thread.
+        output +=
+          base == silLockTake
+          ? "IF \(read(held)) THEN Assert(FALSE, \"tla-swift can't model taking a lock that is held, which blocks the thread\") ELSE\n  "
+          : "IF ~\(read(held)) THEN SilTrap(\"a lock is released that nothing holds\") ELSE\n  "
+        write(held, base == silLockTake ? "TRUE" : "FALSE")
         bind(instruction, "0")
         return
       }

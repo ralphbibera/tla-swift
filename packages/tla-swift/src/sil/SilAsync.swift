@@ -111,7 +111,7 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
     "DiscardingTaskGroup", "AsyncStream", "AsyncThrowingStream",
   ]
   let locks = [
-    "NSRecursiveLock", "NSLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
+    "NSRecursiveLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
     "pthread_mutex", "Mutex",
   ]
   let unsupported = tasks + (isConcurrent ? locks : [])

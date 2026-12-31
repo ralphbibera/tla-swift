@@ -497,7 +497,10 @@ final class SilAsyncTests: XCTestCase {
         "DiscardingTaskGroup",
         "await withDiscardingTaskGroup { group in group.addTask { await Task.yield() } }"
       ),
-      ("NSLock", "let lock = NSLock(); lock.withLock { value = 2 }; await Task.yield()"),
+      (
+        "NSRecursiveLock",
+        "let lock = NSRecursiveLock(); lock.lock(); value = 2; await Task.yield()"
+      ),
       ("AsyncStream", "let stream = AsyncStream<Int> { $0.finish() }; for await _ in stream {}"),
     ] {
       let source = """
@@ -1034,6 +1037,49 @@ final class SilAsyncTests: XCTestCase {
     for (limit, status) in [("0", CheckStatus.invariantViolation), ("1", .success)] {
       XCTAssertEqual(
         try check(source.replacingOccurrences(of: "LIMIT", with: limit)).status, status)
+    }
+  }
+
+  func testLocksInAsyncPrograms() throws {
+    try assertFixed(
+      """
+      import Foundation
+      final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private var calls = 0
+        init() {}
+        private func read() -> Int { lock.withLock { count } }
+        private func write(_ value: Int) { lock.lock(); count = value; calls += 1; lock.unlock() }
+        private func bump() { lock.withLock { count += 1; calls += 1 } }
+        func add() async { let old = read(); await Task.yield(); write(old + 1) }
+        /// @always
+        func countsAll() -> Bool { lock.withLock { count == calls } }
+      }
+      """, by: "let old = read(); await Task.yield(); write(old + 1)",
+      "await Task.yield(); bump()", rule: "countsAll")
+  }
+
+  func testLockThatIsHeldIsNotTaken() throws {
+    for body in [
+      "func add() { lock.lock(); lock.withLock { count += 1 }; lock.unlock() }",
+      "func add() async { lock.lock(); await Task.yield(); count += 1; lock.unlock() }",
+    ] {
+      let result = try check(
+        """
+        import Foundation
+        final class Store: @unchecked Sendable {
+          private let lock = NSLock()
+          private var count = 0
+          init() {}
+          \(body)
+          /// @always
+          func valid() -> Bool { count >= 0 }
+        }
+        """)
+      XCTAssertEqual(result.status, .error, body)
+      XCTAssertTrue(
+        result.failure?.message.contains("taking a lock that is held") == true, body)
     }
   }
 }

@@ -2445,7 +2445,9 @@ func makeSilModel(
   }
   if translator.usesLocks {
     notes.append(
-      "NOT COVERED by this result: what goes wrong when calls overlap, such as a lost update. The checker runs one call at a time, so lock and unlock have no effect"
+      isScheduled
+        ? "NOT COVERED by this result: what goes wrong when threads overlap between two awaits, such as a lost update outside a lock"
+        : "NOT COVERED by this result: what goes wrong when calls overlap, such as a lost update. The checker runs one call at a time, so lock and unlock have no effect"
     )
   }
   let parallel = module.parallelFunctions(
