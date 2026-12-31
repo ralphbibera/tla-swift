@@ -238,4 +238,22 @@ final class SilArgumentTests: XCTestCase {
         "go(): hold(_:_:) is given n by address and also uses it directly, which Swift can stop at"
       ])
   }
+
+  func testASampleStructComesFromEachInit() throws {
+    let source = """
+      struct Even {
+        let n: Int
+        init() { n = 0 }
+        init?(_ n: Int) { if n % 2 != 0 { return nil }; self.n = n }
+        init(text: String) { n = text.count + 10 }
+      }
+      func f(_ e: Even) { n = e.n }
+      """
+    for value in [2, 11] {
+      XCTAssertEqual(try check(source, rule: "n != \(value)").result.violation?.name, "ok")
+    }
+    let correct = try check(source, rule: "n != 1 && n != 3")
+    XCTAssertEqual(correct.result.status, .success)
+    XCTAssertEqual(correct.notes, [])
+  }
 }

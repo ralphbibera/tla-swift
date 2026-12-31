@@ -957,42 +957,54 @@ private final class SilValues {
     let known = imported.contains(type) ? [] : starts[type] ?? []
     let own = known.filter { !isMemberwise($0) } + known.filter(isMemberwise)
     guard !own.isEmpty else { return try makeMemberwise(nominal, type, isBeforeCalls) }
-    var failure = SilError(description: "every init of \(type) is private, generic or can fail")
-    var hasFailure = false
-    for start in own where !start.isPrivate && !isGeneric(start) && returnedType(start) == type {
-      do {
-        return try makeByCalling(start, isBeforeCalls)
-      } catch let error as SilError {
-        if !hasFailure { failure = error }
-        hasFailure = true
+    var made: [SilDomain] = []
+    var refused: [String] = []
+    for start in own where !start.isPrivate {
+      do { made.append(try makeByCalling(start, isBeforeCalls)) } catch let error as SilError {
+        refused.append(error.description)
       }
     }
-    throw failure
+    guard let widest = made.indices.max(by: { made[$0].size < made[$1].size }) else {
+      throw SilError(description: refused.first ?? "every init of \(type) is private")
+    }
+    let others = made.indices.filter { $0 != widest }.map { "SilPick(\(made[$0].few), 1)" }
+    let needs =
+      made.contains { $0.needs.isEmpty }
+      ? [] : made.reduce(into: Set<String>()) { $0.formUnion($1.needs) }
+    let isReady = needs.compactMap { pools[$0] }.sorted().map { "\($0) # {}" }
+    // Without a value the search would pass by never calling what takes one.
+    let all =
+      "SilMade((\(made.map(\.all).joined(separator: " \\cup "))), "
+      + (isReady.isEmpty ? "TRUE" : isReady.joined(separator: " /\\ ")) + ", \"\(type)\")"
+    let few = ([made[widest].few] + others).joined(separator: " \\cup ")
+    let fewSize = made[widest].fewSize + others.count
+    return SilDomain(
+      all: all, few: "SilFewMade((\(few)), \(all))", size: made.reduce(0) { $0 + $1.size },
+      fewSize: fewSize,
+      fewText: made.count == 1 ? made[0].fewText : "\(fewSize) samples of \(type)",
+      limits: made.flatMap(\.limits) + refused.map { "no \(type) from another init: \($0)" },
+      needs: needs)
   }
 
   private func makeByCalling(_ start: SilFunction, _ isBeforeCalls: Bool) throws -> SilDomain {
-    let body = findReachable([start.symbol], in: module)
+    if isGeneric(start) { throw SilError(description: "\(start.name) is generic") }
     let types = SilTranslator.parameterTypes(start.type).map { removeAttributes($0).type }
       .dropLast()
     let sets = try types.map { try argument($0, isBeforeCalls) }
-    try checkAlone(start, body)
+    try checkAlone(start, findReachable([start.symbol], in: module))
     let made = try combine(sets, returnedType(start)) { try callAlone(start, $0 + ["0"]) }
-    let value = returnedValue(start, "silMade")
-    let isReady = made.needs.compactMap { pools[$0] }.sorted().map { "\($0) # {}" }
-    // Without a value the search would pass by never calling what takes one.
-    func finished(_ calls: String) -> String {
-      "SilMade({\(value) : silMade \\in {silCall \\in \(calls) : silCall.k = \"ret\"}}, "
-        + (isReady.isEmpty ? "TRUE" : isReady.joined(separator: " /\\ "))
-        + ", \"\(returnedType(start))\")"
-    }
     let calls = named(made)
-    let all = finished(calls.all)
+    let value = returnedValue(start, "silMade")
+    let isOptional = returnedType(start).hasPrefix("Optional<")
+    func finished(_ calls: String) -> String {
+      let isMade = "silCall.k = \"ret\""
+      let set = "{\(value) : silMade \\in {silCall \\in \(calls) : \(isMade)}}"
+      return isOptional
+        ? "{silOne.v : silOne \\in {silTwo \\in \(set) : silTwo.t = \"some\"}}" : set
+    }
     return SilDomain(
-      all: all,
-      few:
-        "SilFewMade({\(value) : silMade \\in {silCall \\in \(calls.few) : silCall.k = \"ret\"}}, \(all))",
-      size: made.size, fewSize: made.fewSize, fewText: made.fewText, limits: made.limits,
-      needs: made.needs, isComplete: false)
+      all: finished(calls.all), few: finished(calls.few), size: made.size, fewSize: made.fewSize,
+      fewText: made.fewText, limits: made.limits, needs: made.needs)
   }
 
   /// The compiler leaves out the memberwise init when nothing calls it.
