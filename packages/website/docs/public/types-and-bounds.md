@@ -21,7 +21,7 @@ A range on an argument does not restrict the values stored in state.
 
 The checker tries fewer values when a type has more than 500 of them, or when a call has more than 2,500 combinations. Each part or argument then takes every value once while the others take a few. Integers keep 0 among those few. For an array, every element is tried on its own, and longer arrays use a few elements.
 
-A search that needs more than 10,000 calls starts again with shorter arrays and with only −1, 0 and 2 for an integer inside another value.
+A search that needs more than 10,000 calls starts again with shorter arrays and with only −1, 0 and 2 for an integer inside another value. If that search needs more than 10,000 calls too, the checker tries a few samples of each argument that is made of parts.
 
 A `NOT COVERED` line names each function that got fewer values. Save this as `Mix.swift`.
 

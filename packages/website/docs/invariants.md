@@ -87,7 +87,7 @@ Model checking completed. No error has been found.
 50 states generated, 50 distinct states found, 0 states left on queue.
 ```
 
-The first state holds no arguments, so 50 states are 49 combinations. When the samples make many combinations, the checker uses two values for some parameters, and the `tried:` line lists the ones it used. If that is still more than 2,500, it tries 2 combinations, and the `tried:` line says so.
+The first state holds no arguments, so 50 states are 49 combinations. The `tried:` line lists every value that each parameter took. When there are more than 2,500 combinations, a `NOT COVERED` line says which ones were tried. Another such line names the functions that make a value of a parameter's type in a way that its inits can't.
 
 A value that a rule returns `true` for right away is not checked. The checker refuses a rule that does this for every value it tries:
 
@@ -224,7 +224,7 @@ state: total, count
 actions: record(_:)
 rules: onlyGrows, recorded
 tried: recorded with value: -3...3
-search: all reachable states, without a call bound
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
 Error: Action property onlyGrows is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
