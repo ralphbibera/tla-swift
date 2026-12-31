@@ -283,7 +283,6 @@ func runTypedParallelIfEligible(
   guard
     try isTypedTierEligible(
       options: options, config: config, search: search,
-      hasPostconditions: !config.postconditions.isEmpty || !config.possible.isEmpty,
       hasLiveness: !search.properties.liveness.isEmpty)
   else {
     return nil

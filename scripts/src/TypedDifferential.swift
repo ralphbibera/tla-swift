@@ -19,7 +19,21 @@ func compareTypedModels(checker: URL, count: Int, seed: Int, start: Int) throws 
     if index < start { continue }
     let typed = try run(model, checker, in: directory, isTyped: true)
     let general = try run(model, checker, in: directory, isTyped: false)
-    if typed.isAccepted { acceptedCount += 1 }
+    if typed.isAccepted {
+      acceptedCount += 1
+      if typed.run.exitCode == 0 {
+        let traced = try run(model, checker, in: directory, isTyped: true, generateTrace: true)
+        let tracedGeneral = try run(
+          model, checker, in: directory, isTyped: false, generateTrace: true)
+        if !traced.isAccepted || traced.run != tracedGeneral.run {
+          differences += 1
+          print(
+            "DIFFERENCE \(index) with trace generation, typed engine used: \(traced.isAccepted)")
+          print(model.source)
+          print("traced \(traced.run)\ngeneral \(tracedGeneral.run)")
+        }
+      }
+    }
     if typed.run != general.run || typed.run.exitCode == nil {
       differences += 1
       if differences <= 5 {
@@ -36,7 +50,9 @@ func compareTypedModels(checker: URL, count: Int, seed: Int, start: Int) throws 
   return differences == 0 && acceptedCount > 0
 }
 
-private func run(_ model: TypedModel, _ checker: URL, in directory: URL, isTyped: Bool) throws -> (
+private func run(
+  _ model: TypedModel, _ checker: URL, in directory: URL, isTyped: Bool, generateTrace: Bool = false
+) throws -> (
   run: ModelRun, isAccepted: Bool
 ) {
   let source = directory.appendingPathComponent("M.tla")
@@ -49,8 +65,8 @@ private func run(_ model: TypedModel, _ checker: URL, in directory: URL, isTyped
     ["env", "-u", "TLA_VERIFY_FAST", "-u", "TLA_VERIFY_FASTPATH", "-u", "TLA_DISABLE_TYPED"]
     + ["TLA_TYPED_DIAGNOSTICS=1"] + (isTyped ? [] : ["TLA_DISABLE_TYPED=1"])
   let result = try runCommand(
-    environment + [
-      checker.path, "-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-config", configuration.path,
+    environment + [checker.path] + (generateTrace ? [] : ["-noGenerateSpecTE"]) + [
+      "-fp", "0", "-seed", "1", "-config", configuration.path,
       "-metadir", states.path, source.path,
     ], in: directory, timeout: 20)
   return (

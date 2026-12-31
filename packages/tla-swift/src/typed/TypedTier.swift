@@ -3940,7 +3940,7 @@ private struct TypedNextSink: TypedSuccessorSink {
 }
 
 func isTypedTierEligible(
-  options: CheckOptions, config: ModelConfig, search: Search, hasPostconditions: Bool,
+  options: CheckOptions, config: ModelConfig, search: Search,
   hasLiveness: Bool
 ) throws -> Bool {
   if options.isTypedTierDisabled
@@ -3950,14 +3950,14 @@ func isTypedTierEligible(
   }
   if options.maxStoredValues != nil || options.maxHeapObjects != nil || options.coverage != nil
     || options.dump != nil || options.stateGraph != nil || options.isContinued == true
-    || options.traceSpec?.traceFile != nil || options.isViewPrinted == true
+    || options.isViewPrinted == true
   {
     return false
   }
   if hasLiveness || !search.properties.liveness.isEmpty
     || !search.properties.initialPredicates.isEmpty
     || !search.properties.actionProperties.isEmpty || search.isSymmetric || search.isViewed
-    || hasPostconditions || search.isFingerprintedLikeTlc || search.isNextReplayed
+    || search.isFingerprintedLikeTlc || search.isNextReplayed
     || search.spec.scope != nil
   {
     return false
@@ -3988,7 +3988,7 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
   guard
     try isTypedTierEligible(
       options: search.options, config: search.config, search: search.search,
-      hasPostconditions: search.hasPostconditions, hasLiveness: search.liveness != nil)
+      hasLiveness: search.liveness != nil)
   else {
     return nil
   }
@@ -4028,6 +4028,9 @@ func executeTypedProgram(_ program: TypedProgram, on search: StateSearch) throws
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, curBuf, nextBuf, vm, &initSink)
   if initStatus == .deopt { return nil }
+  // Replay failures in the interpreter so _TLCTrace sees the original states and actions.
+  let needsBinaryTrace = search.options.traceSpec?.traceFile != nil
+  if needsBinaryTrace && initStatus == .stop { return nil }
   for count in initSink.progressCounts {
     try search.options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
   }
@@ -4069,6 +4072,11 @@ func executeTypedProgram(_ program: TypedProgram, on search: StateSearch) throws
     let status = executeTypedStmts(
       program, program.nextStart, program.nextEnd, curBuf, nextBuf, vm, &nextSink)
     if status == .deopt { return nil }
+    if needsBinaryTrace
+      && (status == .stop || (nextSink.successorCount == 0 && program.isDeadlockChecked))
+    {
+      return nil
+    }
     if case .successorInvariant(let parentIdx, let invIdx, let rawState, let isNew) = nextSink
       .violation
     {
