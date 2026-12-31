@@ -675,7 +675,7 @@ extension TypedCompiler {
     }
     if case .unreachable = key { return key }
     guard case .register = base else {
-      return try compileUpdate(convert(base, to: want ?? shape), path, value, context, want)
+      return try compileUpdate(convert(base, to: shape), path, value, context, want)
     }
     switch shape {
     case .product(let product):
@@ -744,9 +744,16 @@ extension TypedCompiler {
       }
       return .register(target, shape)
     case .element(let universe):
-      return try compileUpdate(
-        convert(base, to: shapes.joinValues(universe.values.filter(isFunctionValue))), path, value,
-        context, want)
+      // Only the values that have the key can take the update.
+      let updated = try universe.values.filter { function in
+        guard isFunctionValue(function) else { return false }
+        guard case .constant(let key) = key else { return true }
+        return try catchTlaError { try applyFunctionValue(function, key) } != nil
+      }
+      if updated.isEmpty { return deopt() }
+      let structure = try shapes.joinValues(updated)
+      if case .element = structure { throw TypedDecline("EXCEPT on values of several shapes") }
+      return try compileUpdate(convert(base, to: structure), path, value, context, want)
     case .int, .bool, .set: return deopt()
     }
   }

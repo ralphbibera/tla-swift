@@ -967,4 +967,70 @@ final class TypedTierTests: XCTestCase {
       XCTAssertEqual(logs[0], logs[1], name)
     }
   }
+
+  func testCountsAfterFallback() throws {
+    // The typed search reports its progress before the interpreter starts over.
+    let source = """
+      ---- MODULE Late ----
+      EXTENDS Integers
+      VARIABLES x, y
+      Init == x = 0 /\\ y = 0
+      Next == \\/ x < 60 /\\ x' = x + 1 /\\ UNCHANGED y
+              \\/ y < 60 /\\ y' = y + 1 /\\ UNCHANGED x
+              \\/ x = 60 /\\ y = 60 /\\ x' = 1 \\div (x - y) /\\ UNCHANGED y
+      Spec == Init /\\ [][Next]_<<x, y>>
+      Never == <>(x = 61)
+      ====
+      """
+    for config in [steps, "SPECIFICATION Spec\nPROPERTY Never\nCHECK_DEADLOCK FALSE"] {
+      _ = try compileTyped(source: source, config: config)
+      let typed = try runCheck(source: source, config: config)
+      let general = try runCheck(source: source, config: config, disableTyped: true)
+      XCTAssertGreaterThan(general.distinctStates, 1024)
+      XCTAssertEqual(try describe(typed), try describe(general))
+    }
+  }
+
+  func testRandomSetsKeepTheirDrawOrder() throws {
+    let source = """
+      ---- MODULE Drawn ----
+      EXTENDS Integers, Randomization
+      VARIABLES x, y
+      Init == x \\in RandomSubset(3, 1..1000) /\\ y \\in RandomSubset(2, (1..50) \\X (1..50))
+      Next == x' = x + 1 /\\ UNCHANGED y
+      Never == x < 0
+      ====
+      """
+    let config = steps + "\nINVARIANT Never"
+    XCTAssertThrowsError(try compileTyped(source: source, config: config))
+    let typed = try runCheck(source: source, config: config)
+    let general = try runCheck(source: source, config: config, disableTyped: true)
+    XCTAssertEqual(typed.status, .invariantViolation)
+    XCTAssertEqual(try describe(typed), try describe(general))
+  }
+
+  func testUpdateOfValuesWithSeveralShapes() throws {
+    try assertTyped(
+      """
+      top == [top |-> "top"]
+      VARIABLES s, n
+      TypeOK == s \\in {top} \\cup [id : {"wait"}, val : 1..2]
+      Init == s = top /\\ n = 0
+      Next == \\/ s = top /\\ n < 3 /\\ n' = n + 1 /\\ s' = [id |-> "wait", val |-> 2]
+              \\/ s # top /\\ UNCHANGED n
+                 /\\ s' = IF s.val = 1 THEN top ELSE [s EXCEPT !.val = @ - 1]
+      """, "INVARIANT TypeOK\n" + steps, violated: "n < 3 \\/ s = top")
+    let source = """
+      ---- MODULE Ragged ----
+      EXTENDS Integers
+      VARIABLE f
+      Init == f = [i \\in 1..3 |-> [j \\in 1..i |-> 0]]
+      Next == \\E i \\in 1..3 : \\E j \\in 1..i : f[i][j] = 0 /\\ f' = [f EXCEPT ![i][j] = 1]
+      ====
+      """
+    let typed = try runCheck(source: source, config: steps)
+    let general = try runCheck(source: source, config: steps, disableTyped: true)
+    XCTAssertEqual(general.distinctStates, 64)
+    XCTAssertEqual(try describe(typed), try describe(general))
+  }
 }

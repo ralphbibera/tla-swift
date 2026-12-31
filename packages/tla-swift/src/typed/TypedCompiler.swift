@@ -160,7 +160,9 @@ final class TypedCompiler {
 
   private func findFreeNames(_ expression: Expression) -> TypedFreeNames {
     let dynamic = TypedFreeNames(isDynamic: true)
-    if isRebound(expression) || isExpressionImpure([expression], environment, .any) {
+    if isRebound(expression) || isExpressionImpure([expression], environment, .any)
+      || isExpressionImpure([expression], environment, .replayed)
+    {
       return dynamic
     }
     var result = TypedFreeNames()

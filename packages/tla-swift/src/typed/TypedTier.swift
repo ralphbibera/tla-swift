@@ -340,12 +340,18 @@ func runTypedTierIfEligible(search: StateSearch) throws -> CheckResult? {
     actions: plan?.actions ?? [], atoms: plan?.atoms ?? [], takers: plan?.takers ?? [])
   guard let program = try compileTypedProgram(compiler) else { return nil }
   if plan != nil && program.usesSeqPool { return nil }
+  let runtime = search.runtime
+  let counts = (
+    runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter
+  )
   do {
-    return try executeTypedProgram(program, on: search, plan)
+    if let result = try executeTypedProgram(program, on: search, plan) { return result }
   } catch  where error is TypedDeopt || error is TlaError {
     // The interpreter reports an error with the state that leads to it.
-    return nil
   }
+  // The interpreter counts from the start.
+  (runtime.generatedStates, runtime.distinctStates, runtime.queueSize, runtime.diameter) = counts
+  return nil
 }
 
 /// Nil when the interpreter has to search.
