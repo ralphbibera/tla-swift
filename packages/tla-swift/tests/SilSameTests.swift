@@ -29,6 +29,8 @@ final class SilSameTests: XCTestCase {
     func crashOrPick(_ x: Int) -> Int { precondition(x >= 0); return x }
     func quit(_ x: Int) -> Int { if x < 0 { exit(1) }; return x }
     func hang(_ x: Int) -> Int { if x < 0 { while true {} }; return x }
+    func stuck() -> Never { while true {} }
+    func hangLater(_ x: Int) -> Int { if x < 0 { stuck() }; return x }
     func say(_ x: Int) -> Int { if x < 0 { print(x); fatalError("no") }; return x }
     func asserted(_ x: Int) -> Int { assert(x >= 0); return x }
     func rare(_ x: Int) -> Int { x > 5000 && x < 5010 && x % 9 == 4 ? 1 : 0 }
@@ -104,7 +106,8 @@ final class SilSameTests: XCTestCase {
   /// A comparison that can't see everything a function does must not call two functions the same.
   func testWhatItCanNotTell() throws {
     for (left, right) in [
-      ("crashOrPick", "quit"), ("crashOrPick", "hang"), ("crashOrPick", "say"),
+      ("crashOrPick", "quit"), ("crashOrPick", "hang"), ("crashOrPick", "hangLater"),
+      ("crashOrPick", "say"),
       ("crashOrPick", "asserted"), ("below", "double"),
     ] {
       XCTAssertEqual(try compare(left, right), 75, "\(left) \(right)")
