@@ -1,10 +1,10 @@
 import Foundation
 
 enum SilRule: Equatable {
-  case always, eventually, alwaysEventually, eventuallyAlways, constraint
+  case always, eventually, alwaysEventually, eventuallyAlways, constraint, view
   case leadsTo(String)
 
-  var isTemporal: Bool { self != .always && self != .constraint }
+  var isTemporal: Bool { self != .always && self != .constraint && self != .view }
 }
 
 enum SilBound {
@@ -77,7 +77,9 @@ struct SilTags {
   mutating func read(_ source: String) throws {
     // Other tags mean something else in a file without rules, such as the code under test.
     let hasRules =
-      ["always", "eventually", "leadsTo", "constraint"].contains { source.contains("@\($0)") }
+      ["always", "eventually", "leadsTo", "constraint", "view"].contains {
+        source.contains("@\($0)")
+      }
       || ["fair", "strongFair", "range", "values", "maxLength"].contains {
         source.contains("/// @\($0)")
       }
@@ -143,6 +145,11 @@ struct SilTags {
           else { throw error }
           bounds[name, default: []].append((index, bound))
           continue
+        case "view":
+          guard !properties.values.contains(.view) else {
+            throw SilError(description: "only one @view function can define state equality")
+          }
+          rule = .view
         case "always": rule = .always
         case "eventually": rule = .eventually
         case "alwaysEventually": rule = .alwaysEventually

@@ -25,6 +25,34 @@ final class SilTests: XCTestCase {
     return try parallelCheck(options)
   }
 
+  func testViewMergesEquivalentStatesAndChecksNewKeys() throws {
+    let source = """
+      struct Meter {
+        var timestamp = 0
+        var on = false
+        mutating func tick() { timestamp += 1; on.toggle() }
+      }
+      /// @view
+      func active(_ meter: Meter) -> Bool { meter.on }
+      /// @always
+      func valid(_ meter: Meter) -> Bool { meter.on || !meter.on }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 2)
+    let bad = source.replacingOccurrences(of: "meter.on || !meter.on", with: "!meter.on")
+    XCTAssertEqual(try check(bad).violation?.name, "valid")
+    let duplicate = source + "\n/// @view\nfunc second(_ m: Meter) -> Bool { m.on }"
+    XCTAssertThrowsError(try check(duplicate)) { error in
+      XCTAssertTrue(String(describing: error).contains("only one @view"))
+    }
+    let mutating = source.replacingOccurrences(
+      of: "active(_ meter: Meter)", with: "active(_ meter: inout Meter)")
+    XCTAssertThrowsError(try check(mutating)) { error in
+      XCTAssertTrue(String(describing: error).contains("inout"))
+    }
+  }
+
   func testTraceFollowsCompiledSwiftActions() throws {
     let source = directory.appendingPathComponent("Counter.swift")
     try """

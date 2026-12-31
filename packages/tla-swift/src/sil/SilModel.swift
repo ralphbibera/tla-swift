@@ -828,12 +828,23 @@ func makeSilModel(
     }
     return rule
   }
-  guard !rules.isEmpty || !tags.initial.isEmpty else {
+  let checks = ruleNames.filter { tags.properties[$0] != .view }
+  guard !checks.isEmpty || !tags.initial.isEmpty else {
     throw SilError(
       description: "no rule to check: put /// @always above a function that returns Bool")
   }
   var targets: [String: SilFunction] = [:]
   for rule in rules {
+    if tags.properties[shortName(rule)] == .view {
+      guard !resultTypes(rule).isEmpty, !rule.isAsync, !rule.type.contains("@error"),
+        !rule.type.contains("@inout")
+      else {
+        throw SilError(
+          description:
+            "@view must return a value synchronously without throwing or taking inout arguments")
+      }
+      continue
+    }
     guard returnedType(rule) == "Bool" else {
       throw SilError(description: "\(rule.name) must return Bool")
     }
@@ -1412,6 +1423,20 @@ func makeSilModel(
       : "\\A " + zip(names, sets).map { "\($0) \\in \($1.all)" }.joined(separator: ", ") + " : "
     let expression: String
     switch property {
+    case .view:
+      guard names.isEmpty, !isScheduled, !hasHeap else {
+        throw SilError(
+          description: "@view needs synchronous value state without heap objects or extra arguments"
+        )
+      }
+      let projection = returnedValue(rule, "projected")
+      let others = variables.filter { $0 != (stateType == nil ? "G" : "state") }
+      let key = ([projection] + others).joined(separator: ", ")
+      body.append(
+        "\(name) == LET projected == \(try call(rule, arguments)) IN IF projected.k = \"ret\" THEN <<\(key)>> ELSE Assert(FALSE, \"@view did not return a value\")"
+      )
+      config += "VIEW \(name)\n"
+      continue
     case .always, .constraint: expression = predicate
     case .eventually: expression = "<>(\(predicate))"
     case .alwaysEventually: expression = "[]<>(\(predicate))"
@@ -1480,7 +1505,12 @@ func makeSilModel(
   if isPublicOnly {
     notes.append("only public functions are called, as the rule file asks with @public")
   }
-  notes.append("rules: \(ruleNames.joined(separator: ", "))")
+  notes.append("rules: \(checks.joined(separator: ", "))")
+  if let view = ruleNames.first(where: { tags.properties[$0] == .view }) {
+    notes.append(
+      "view: \(view) merges states with the same result. Keep every field that affects later calls or rules."
+    )
+  }
   let guarded = actions.map(\.function).filter { translator.guarded.contains($0.symbol) }.map(
     \.name)
   if !guarded.isEmpty {
