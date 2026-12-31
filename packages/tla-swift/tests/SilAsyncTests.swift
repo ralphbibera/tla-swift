@@ -1279,4 +1279,45 @@ final class SilAsyncTests: XCTestCase {
       XCTAssertTrue(result.failure?.message.contains(message) == true, policy)
     }
   }
+
+  func testReaderCanWaitBetweenTwoValuesOfOneStep() throws {
+    // The sender sends the last value and finishes in one step, on another thread. Two overlapping
+    // calls reach 11 in compiled Swift, once in 400,000 rounds.
+    let source = """
+      actor Hub {
+        private var got = 0
+        func run() async {
+          got = 0
+          let (stream, sender) = AsyncStream.makeStream(of: Int.self)
+          let task = Task { sender.yield(1); await Task.yield(); sender.yield(2); sender.finish() }
+          for await n in stream { got += n }
+          got += 10
+          await task.value
+        }
+        /// @always
+        func rule() -> Bool { got != 11 }
+      }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "rule")
+    XCTAssertEqual(try check(source, calls: 1).status, .success)
+  }
+
+  func testMixedSendersAreNotCovered() throws {
+    let source = """
+      actor Hub {
+        private let sender: AsyncStream<Int>.Continuation
+        private let stream: AsyncStream<Int>
+        private var sum = 0
+        init() { (stream, sender) = AsyncStream.makeStream(of: Int.self) }
+        func send() { sender.yield(1); sender.yield(2) }
+        /// @always
+        func valid() -> Bool { sum == 0 }
+      }
+      """
+    let note =
+      "NOT COVERED by this result: values of two senders that mix within one step of Hub.send()"
+    XCTAssertTrue(try compile(source).notes.contains(note))
+    let once = source.replacingOccurrences(of: "sender.yield(1); ", with: "")
+    XCTAssertFalse(try compile(once).notes.contains(note))
+  }
 }

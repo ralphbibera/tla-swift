@@ -1542,14 +1542,17 @@ final class SilTranslator {
           versions += 1
           let read = "read\(versions)"
           output += "LET \(read) == \(before).streams[\(stream)] IN\n  "
-          write(kids, "IF SilCanRead(\(read)) THEN SilAdvance(\(before), \(stream)) ELSE \(before)")
+          write(
+            kids,
+            "IF SilReadsAtOnce(\(read), \(before).on) THEN SilAdvance(\(before), \(stream)) ELSE \(before)"
+          )
           if instruction.name == "await" {
             output +=
-              "IF SilCanRead(\(read)) THEN \(jump(try resumption(instruction), ["SilRead(\(read))"])) ELSE\n  "
+              "IF SilReadsAtOnce(\(read), \(before).on) THEN \(jump(try resumption(instruction), ["SilRead(\(read))"])) ELSE\n  "
           } else {
             let (normal, failure) = try outcomes(instruction)
             output +=
-              "IF SilHasError(\(read)) THEN \(jump(failure, ["\(read).error[1]"])) ELSE IF SilCanRead(\(read)) THEN \(jump(normal, ["SilRead(\(read))"])) ELSE\n  "
+              "IF SilHasError(\(read)) /\\ SilReadsAtOnce(\(read), \(before).on) THEN \(jump(failure, ["\(read).error[1]"])) ELSE IF SilReadsAtOnce(\(read), \(before).on) THEN \(jump(normal, ["SilRead(\(read))"])) ELSE\n  "
           }
         }
         try leave("await", awaiting: instruction, waiting: "stream |-> \(stream)")

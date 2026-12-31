@@ -2487,6 +2487,13 @@ func makeSilModel(
   }
   let repeated = module.repeatedCancellationChecks(
     findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) })
+  let senders = module.repeatedYields(
+    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) })
+  if !senders.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: values of two senders that mix within one step of \(senders.joined(separator: ", "))"
+    )
+  }
   if !repeated.isEmpty {
     notes.append(
       "NOT COVERED by this result: a cancellation that arrives between two checks without an await between them in \(repeated.joined(separator: ", "))"

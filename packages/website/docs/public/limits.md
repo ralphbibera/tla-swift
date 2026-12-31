@@ -26,6 +26,7 @@ The checker supports actors, `@MainActor` classes, functions and variables, `asy
 - `next()` of a task group can return any finished child. A group whose body changes a variable from outside the group is refused, and so is a discarding group.
 - Resuming a continuation twice counts as a crash. The rule `ContinuationsAreResumed` fails when a call waits for a continuation that the program has dropped. It doesn't report one that the program still holds and never resumes.
 - A stream keeps up to 10 values that wait, and the check stops at the next one. A stream that drops values with `bufferingNewest` or `bufferingOldest`, `onTermination` and `AsyncStream(unfolding:)` are refused.
+- When two senders on different actors each send several values to one stream without an `await` between them, the values can mix in more ways than the checker tries. A `NOT COVERED` line names the functions.
 - Recursive async functions are refused.
 
 Rules about the future work with async calls when the state is finite. A call or a task that has started goes on when it can. Nothing makes a call start, unless its function has `@fair`. The search has no call bound, so a counter that only grows is refused.

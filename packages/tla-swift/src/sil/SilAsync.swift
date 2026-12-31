@@ -171,11 +171,20 @@ extension SilModule {
 
   /// The functions that can ask twice whether they are cancelled before other code can run.
   func repeatedCancellationChecks(_ functions: [SilFunction]) -> [String] {
+    repeats(functions) {
+      [SilCancellation.isCurrentCancelled, SilCancellation.check].contains($0)
+    }
+  }
+
+  /// The functions that can send two values to a stream before other code can run.
+  func repeatedYields(_ functions: [SilFunction]) -> [String] {
+    repeats(functions) { SilStreamCall($0) == .yield }
+  }
+
+  private func repeats(_ functions: [SilFunction], _ isCall: (String) -> Bool) -> [String] {
     var known: [String: Bool] = [:]
     func reads(_ symbol: String) -> Bool {
-      if [SilCancellation.isCurrentCancelled, SilCancellation.check].contains(symbol) {
-        return true
-      }
+      if isCall(symbol) { return true }
       if let answer = known[symbol] { return answer }
       known[symbol] = false
       guard let function = self.functions[symbol], !function.isAsync, !function.isLibrary else {
@@ -613,6 +622,9 @@ let silTaskModule = #"""
   SilCancelled(silHeld, silIds) ==
     TLCEval([silOther \in DOMAIN silHeld |->
       IF silOther \in silIds /\ silHeld[silOther].stack # <<>> THEN [silHeld[silOther] EXCEPT !.cancel = "yes", !.avoid = 0] ELSE silHeld[silOther]])
+  SilIsActor(silOn) == silOn > 0 \/ silOn = -1
+  SilFrom(silKids, silStream) ==
+    [silKids EXCEPT !.streams[silStream].from = IF @ \in {0, silKids.on} /\ SilIsActor(silKids.on) THEN silKids.on ELSE -9]
   SilStopReading(silKids, silIds) ==
     LET read == {silS \in 1..Len(silKids.streams) : \E silId \in silIds :
           LET stack == silKids.held[silId].stack IN
@@ -653,16 +665,17 @@ let silTaskModule = #"""
     ELSE IF silFrame.pc = "SilGroupFail"
     THEN SilLeaveGroup("throw", silFrame.live[1], silReply, SilCancelGroup(silKids, silFrame.live[1]))
     ELSE [k |-> silFrame.live[1], r |-> silFrame.live[3], kids |-> SilCloseGroup(silKids, silFrame.live[2])]
-  SilOpenStream(silKids) == [silKids EXCEPT !.streams = Append(@, [items |-> <<>>, isOpen |-> TRUE, error |-> <<>>])]
+  SilOpenStream(silKids) == [silKids EXCEPT !.streams = Append(@, [items |-> <<>>, isOpen |-> TRUE, error |-> <<>>, from |-> 0])]
   SilYield(silKids, silStream, silValue) ==
     IF ~silKids.streams[silStream].isOpen THEN silKids
     ELSE IF Len(silKids.streams[silStream].items) >= 10
     THEN Assert(FALSE, "tla-swift can't model more than 10 values that wait in an AsyncStream")
-    ELSE [silKids EXCEPT !.streams[silStream].items = Append(@, silValue)]
+    ELSE SilFrom([silKids EXCEPT !.streams[silStream].items = Append(@, silValue)], silStream)
   SilFinish(silKids, silStream, silError) ==
     IF silKids.streams[silStream].isOpen
-    THEN [silKids EXCEPT !.streams[silStream].isOpen = FALSE, !.streams[silStream].error = silError] ELSE silKids
+    THEN SilFrom([silKids EXCEPT !.streams[silStream].isOpen = FALSE, !.streams[silStream].error = silError], silStream) ELSE silKids
   SilCanRead(silStream) == silStream.items # <<>> \/ ~silStream.isOpen
+  SilReadsAtOnce(silStream, silOn) == SilCanRead(silStream) /\ silStream.from \in {0, silOn}
   SilHasError(silStream) == silStream.items = <<>> /\ silStream.error # <<>>
   SilRead(silStream) == IF silStream.items = <<>> THEN [t |-> "none"] ELSE [t |-> "some", v |-> Head(silStream.items)]
   SilAdvance(silKids, silStream) ==
