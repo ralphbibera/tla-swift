@@ -5,7 +5,7 @@ let silDefaultCalls = 6
 
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
 /// Swift package is compiled with the rest of its module.
-func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
+func compileSil(_ paths: [String], calls: Int, sourceDirectory: URL? = nil) throws -> SilModel {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -28,7 +28,10 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   }
   let texts = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
   var tags = SilTags()
-  for text in texts { try tags.read(text) }
+  for (path, text) in zip(paths, texts) {
+    try tags.read(
+      text, directory: sourceDirectory ?? URL(fileURLWithPath: path).deletingLastPathComponent())
+  }
   if build.sources == paths {
     var files = paths
     for (index, text) in texts.enumerated() {
@@ -197,8 +200,7 @@ func write(_ model: SilModel, to directory: String) throws {
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
   for (name, text) in [
     ("Program.tla", model.module), ("Program.cfg", model.config),
-    ("\(silLibraryModuleName).tla", silLibraryModule),
-  ] {
+  ] + model.modules.sorted(by: { $0.key < $1.key }).map({ ("\($0.key).tla", $0.value) }) {
     try Data(text.utf8).write(to: folder.appendingPathComponent(name))
   }
 }

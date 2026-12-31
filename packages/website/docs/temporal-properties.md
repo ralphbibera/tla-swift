@@ -69,3 +69,11 @@ Model checking completed. No error has been found.
 | `@leadsTo other` | Whenever this rule holds, `other` holds then or later. Both functions take the same parameters. |
 
 These checks need a finite state graph. A call cutoff could hide a cycle, so the checker ignores `-calls` for liveness and refuses a search that exceeds 10,000 distinct states. See [Limits](/limits).
+
+## Check Swift against a TLA+ specification
+
+Place `/// @refines Abstract.tla` above a synchronous, nonthrowing Swift function. The path is relative to the Swift file. The function takes the concrete value state and returns a struct with one stored field per abstract variable, with matching names. For example, a function mapping a bank account to a specification with `VARIABLE n` can return a struct with an integer field `n` containing the balance.
+
+The initial mapping must satisfy the abstract initial predicate. Each call must follow the abstract next-state relation or leave the mapped state unchanged. The checker uses `Init` and `Next` by default and reads constants and either `INIT` and `NEXT` or `SPECIFICATION` from an adjacent `.cfg` file. Separate invariants listed in that config are outside this check.
+
+Use a finite state graph and a self-contained TLA+ module with standard library imports. Swift targets, heap objects and scheduled async calls are unsupported.

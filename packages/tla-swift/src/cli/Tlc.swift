@@ -592,14 +592,17 @@ private func checkSwift(
   try printStartupBanner(printer, args)
   return try runSwiftModule(
     "Program", (model.module, model.config), notes: model.notes,
-    modules: [silLibraryModuleName: silLibraryModule],
+    modules: model.modules,
     tlcDirname(paths[0]), args, dump, printer
   ) { options, clock in
     try checkSilSearch(options, check: { try parallelCheckWithClock($0, clock) }) { config in
       writeStdout(
         "search: \(silSearchLimit), checking up to \(args.calls ?? silDefaultCalls) calls\n")
       if let directory {
-        try write(SilModel(module: model.module, config: config, notes: model.notes), to: directory)
+        try write(
+          SilModel(
+            module: model.module, config: config, notes: model.notes, modules: model.modules),
+          to: directory)
       }
     }
   }

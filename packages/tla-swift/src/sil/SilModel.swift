@@ -15,6 +15,7 @@ struct SilModel {
   let config: String
   let notes: [String]
   var actionLabels: [String: String] = [:]
+  var modules = [silLibraryModuleName: silLibraryModule]
 }
 
 /// The compiler leaves out an init that it makes itself and that nothing calls.
@@ -838,13 +839,20 @@ func makeSilModel(
   }
   var targets: [String: SilFunction] = [:]
   for rule in rules {
-    if tags.properties[shortName(rule)] == .view {
+    let mapping: String?
+    switch tags.properties[shortName(rule)] {
+    case .refines: mapping = "@refines"
+    case .view: mapping = "@view"
+    default: mapping = nil
+    }
+    if let mapping {
       guard !resultTypes(rule).isEmpty, !rule.isAsync, !rule.type.contains("@error"),
         !rule.type.contains("@inout")
       else {
         throw SilError(
           description:
-            "@view must return a value synchronously without throwing or taking inout arguments")
+            "\(mapping) must return a value synchronously without throwing or taking inout arguments"
+        )
       }
       continue
     }
@@ -1224,6 +1232,8 @@ func makeSilModel(
   }
 
   var body: [String] = []
+  var modules = [silLibraryModuleName: silLibraryModule]
+  var abstractConstants: [String] = []
   var firstGlobals =
     globals.isEmpty
     ? "<<>>" : "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
@@ -1454,6 +1464,41 @@ func makeSilModel(
       : "\\A " + zip(names, sets).map { "\($0) \\in \($1.all)" }.joined(separator: ", ") + " : "
     let expression: String
     switch property {
+    case .refines(let path):
+      let target = try SilRefinement(path)
+      let fields = target.module.variables.map(\.name)
+      guard names.isEmpty, !isScheduled, !hasHeap,
+        let record = module.nominals[returnedType(rule)], record.kind == .structure,
+        Set(record.fields.map(\.name)) == Set(fields)
+      else {
+        throw SilError(
+          description:
+            "@refines needs a synchronous value mapping returning a struct with fields: \(fields.joined(separator: ", "))"
+        )
+      }
+      let abstract = target.module.name
+      guard modules[abstract] == nil else {
+        throw SilError(description: "duplicate @refines module: \(abstract)")
+      }
+      modules[abstract] = target.source
+      let map = "SilMapped\(name)"
+      let instance = "SilAbstract\(name)"
+      let projection = returnedValue(rule, "projected")
+      body.append(
+        "\(map) == LET projected == \(try call(rule, arguments)) IN IF projected.k = \"ret\" THEN \(projection) ELSE Assert(FALSE, \"@refines did not return a value\")"
+      )
+      let substitutions = fields.map { "\($0) <- \(map).\($0)" }.joined(separator: ", ")
+      body.append("\(instance) == INSTANCE \(abstract) WITH \(substitutions)")
+      if let spec = target.config.specification {
+        expression = "\(instance)!\(spec)"
+      } else {
+        let initial = target.config.`init` ?? "Init"
+        let next = target.config.next ?? "Next"
+        let tuple = fields.map { "\(map).\($0)" }.joined(separator: ", ")
+        expression = "\(instance)!\(initial) /\\ [][\(instance)!\(next)]_<<\(tuple)>>"
+      }
+      abstractConstants += target.module.constants.map(\.name)
+      for line in target.config.rawConstants { config += "CONSTANT \(line)\n" }
     case .view:
       guard names.isEmpty, !isScheduled, !hasHeap else {
         throw SilError(
@@ -1503,6 +1548,8 @@ func makeSilModel(
   let text =
     "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
     + symmetry
+    + (abstractConstants.isEmpty
+      ? "" : "CONSTANTS " + abstractConstants.joined(separator: ", ") + "\n")
     + "SilTrap(message) == "
     + (areCrashesSkipped
       ? "[k |-> \"skip\"]\n" : "Assert(FALSE, \"Swift traps: \" \\o message)\n")
@@ -1592,5 +1639,6 @@ func makeSilModel(
       ? "search: every order of up to \(calls) calls"
       : "search: all reachable states, without a call bound")
   if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
-  return SilModel(module: text, config: config, notes: notes, actionLabels: schedule.labels)
+  return SilModel(
+    module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules)
 }

@@ -216,13 +216,14 @@ public enum TLA {
     if ext == "swift" {
       do {
         let model = try withSwiftFile(source, url) { file in
-          try compileSil([file.path], calls: silDefaultCalls)
+          try compileSil(
+            [file.path], calls: silDefaultCalls, sourceDirectory: url.deletingLastPathComponent())
         }
         if let config { _ = try parseConfig(config) }
         return CompiledSpec(
           name: "Program", source: model.module, config: config ?? model.config,
           fileName: fileName, swiftSource: source,
-          externalModules: [silLibraryModuleName: silLibraryModule])
+          externalModules: model.modules)
       } catch let error as SilError {
         throw ApiError.general(error.description)
       } catch let error as ApiError {

@@ -21,8 +21,56 @@ final class SilTests: XCTestCase {
     let model = try compileSil([file.path], calls: calls)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
-    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    options.loadModule = { model.modules[$0] }
     return try parallelCheck(options)
+  }
+
+  func testRefinementChecksInitialStateAndStepsAndAllowsStuttering() throws {
+    let spec = directory.appendingPathComponent("Abstract.tla")
+    try """
+    ---- MODULE Abstract ----
+    EXTENDS Naturals
+    VARIABLE n
+    Init == n = 0
+    Next == n' = n + 1
+    ====
+    """.write(to: spec, atomically: true, encoding: .utf8)
+    let source = """
+      struct Bank {
+        var balance = 0
+        var flag = false
+        mutating func toggle() { flag.toggle() }
+        mutating func add() { if balance < 4 { balance += 1 } }
+      }
+      struct Snapshot { let n: Int }
+      /// @refines Abstract.tla
+      func conforms(_ bank: Bank) -> Snapshot { Snapshot(n: bank.balance) }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 10)
+    let wrongStep = source.replacingOccurrences(of: "+= 1", with: "+= 2")
+    XCTAssertEqual(try check(wrongStep).violation?.trace.count, 2)
+    let wrongStart = source.replacingOccurrences(of: "balance = 0", with: "balance = 1")
+    XCTAssertEqual(try check(wrongStart).violation?.trace.count, 1)
+    try """
+    ---- MODULE Abstract ----
+    EXTENDS Naturals
+    VARIABLE n
+    CONSTANT Step
+    Begin == n = 0
+    Move == n' = n + Step
+    Spec == Begin /\\ [][Move]_n
+    ====
+    """.write(to: spec, atomically: true, encoding: .utf8)
+    try "SPECIFICATION Spec\nCONSTANT Step = 2\n".write(
+      to: directory.appendingPathComponent("Abstract.cfg"), atomically: true, encoding: .utf8)
+    XCTAssertEqual(try check(wrongStep).status, .success)
+    XCTAssertEqual(try check(source).violation?.trace.count, 2)
+    let missing = source.replacingOccurrences(of: "n:", with: "other:")
+    XCTAssertThrowsError(try check(missing)) { error in
+      XCTAssertTrue(String(describing: error).contains("fields: n"))
+    }
   }
 
   func testSymmetricEnumWorksWithAndWithoutView() throws {

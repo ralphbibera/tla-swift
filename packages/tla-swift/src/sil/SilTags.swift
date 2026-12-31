@@ -3,6 +3,7 @@ import Foundation
 enum SilRule: Equatable {
   case always, eventually, alwaysEventually, eventuallyAlways, constraint, view
   case leadsTo(String)
+  case refines(String)
 
   var isTemporal: Bool { self != .always && self != .constraint && self != .view }
 }
@@ -75,13 +76,13 @@ struct SilTags {
   var initial: [String: String] = [:]
   var previous: [String: String] = [:]
 
-  mutating func read(_ source: String) throws {
+  mutating func read(_ source: String, directory: URL = URL(fileURLWithPath: ".")) throws {
     // Other tags mean something else in a file without rules, such as the code under test.
     let hasRules =
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
         source.contains("@\($0)")
       }
-      || ["symmetric", "fair", "strongFair", "range", "values", "maxLength"].contains {
+      || ["refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength"].contains {
         source.contains("/// @\($0)")
       }
     var pending: [String] = []
@@ -115,7 +116,8 @@ struct SilTags {
         let tag = String(rawTag.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
         let rest = rawTag.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)
         let error = SilError(description: "invalid @\(rawTag) on \(name)")
-        guard rest.isEmpty || ["leadsTo", "range", "values", "maxLength"].contains(tag) else {
+        guard rest.isEmpty || ["refines", "leadsTo", "range", "values", "maxLength"].contains(tag)
+        else {
           throw error
         }
         let rule: SilRule
@@ -155,6 +157,10 @@ struct SilTags {
           else { throw error }
           bounds[name, default: []].append((index, bound))
           continue
+        case "refines":
+          guard !rest.isEmpty else { throw error }
+          rule = .refines(
+            URL(fileURLWithPath: rest, relativeTo: directory).standardizedFileURL.path)
         case "view":
           guard !properties.values.contains(.view) else {
             throw SilError(description: "only one @view function can define state equality")
