@@ -546,7 +546,7 @@ final class SilTranslator {
         }
       }
       let last = block.instructions.last?.name ?? ""
-      if !["await", "try_await", "hop", "join"].contains(last) {
+      if !["await", "try_await", "hop", "join", "pause"].contains(last) {
         pending += function.targets(block, in: blocks)
       }
     }
@@ -1315,7 +1315,7 @@ final class SilTranslator {
           return
         }
         let normal = try outcomes(instruction).normal
-        let takes = function.blocks.first { $0.label == normal }?.parameters.isEmpty == false
+        let takes = blocks.first { $0.label == normal }?.parameters.isEmpty == false
         output += jump(normal, takes ? ["0"] : [])
         return
       }
@@ -1332,7 +1332,7 @@ final class SilTranslator {
         guard instruction.name == "try_apply" else { throw fail(instruction.text) }
         let (normal, failure) = try outcomes(instruction)
         func passed(_ label: String, _ value: String) -> [String] {
-          function.blocks.first { $0.label == label }?.parameters.isEmpty == false ? [value] : []
+          blocks.first { $0.label == label }?.parameters.isEmpty == false ? [value] : []
         }
         output +=
           "IF \(currentTasks()).now THEN \(jump(failure, passed(failure, "SilCancellationError"))) ELSE \(jump(normal, passed(normal, "0")))"
@@ -1369,10 +1369,7 @@ final class SilTranslator {
 
     func waitForChild(_ instruction: SilInstruction) throws {
       let index = try childIndex(instruction.operands[0])
-      let label = try resumption(instruction)
-      output +=
-        "IF \(current["kids"] ?? "kids").held[\(index)].stack = <<>> THEN \(jump(label, [])) ELSE\n  "
-      try leave("await", to: label, on: SilPlace.same, wait: index)
+      try leave("await", to: resumption(instruction), on: SilPlace.same, wait: index)
     }
 
     /// Goes on with what a finished child task returned or threw.
@@ -1391,7 +1388,7 @@ final class SilTranslator {
       }
       let (normal, failure) = try outcomes(instruction)
       func passed(_ label: String, _ value: String) -> [String] {
-        function.blocks.first { $0.label == label }?.parameters.isEmpty == false ? [value] : []
+        blocks.first { $0.label == label }?.parameters.isEmpty == false ? [value] : []
       }
       output +=
         "IF ~\(child).didReturn THEN \(jump(failure, passed(failure, "\(child).reply"))) ELSE\n  "
@@ -1476,24 +1473,9 @@ final class SilTranslator {
         write(kids, "IF \(isCancelled) THEN \(before) ELSE \(currentTasks())")
         bind(instruction, "~\(isCancelled)")
       case .next:
-        let group = try value(last)
-        let isTry = instruction.name == "try_await"
-        let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
-        output +=
-          inheritsActor(instruction)
-          ? "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, ["[t |-> \"none\"]"])) ELSE\n  "
-          : ""
-        try leave("await", awaiting: instruction, waiting: "group |-> \(group)")
+        try leave("await", awaiting: instruction, waiting: "group |-> \(value(last))")
       case .wait:
-        let group = try value(last)
-        let isTry = instruction.name == "try_await"
-        let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
-        let takes = blocks.first { $0.label == label }?.parameters.isEmpty == false
-        output +=
-          inheritsActor(instruction)
-          ? "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, takes ? ["0"] : [])) ELSE\n  "
-          : ""
-        try leave("await", awaiting: instruction, waiting: "all |-> \(group)")
+        try leave("await", awaiting: instruction, waiting: "all |-> \(value(last))")
       case .cancelAll:
         write(kids, "SilCancelGroup(\(currentTasks()), \(try value(last)))")
         symbols[instruction.results.first ?? -1] = .constant("0")
@@ -1570,11 +1552,6 @@ final class SilTranslator {
       try leave("await", awaiting: instruction, waiting: "continuation |-> \(wait)")
     }
 
-    /// Whether a library function runs on its caller's actor, so that it can answer without a hop.
-    private func inheritsActor(_ instruction: SilInstruction) -> Bool {
-      instruction.text.contains("(@sil_isolated ")
-    }
-
     private func useStream(
       _ call: SilStreamCall, _ symbol: String, _ arguments: [Int], _ instruction: SilInstruction
     ) throws {
@@ -1644,24 +1621,6 @@ final class SilTranslator {
           kids,
           "IF \(currentTasks()).now THEN SilFinish(\(currentTasks()), \(stream), <<>>) ELSE \(currentTasks())"
         )
-        if inheritsActor(instruction) {
-          let before = currentTasks()
-          versions += 1
-          let read = "read\(versions)"
-          output += "LET \(read) == \(before).streams[\(stream)] IN\n  "
-          write(
-            kids,
-            "IF SilReadsAtOnce(\(read), \(before).on) THEN SilAdvance(\(before), \(stream)) ELSE \(before)"
-          )
-          if instruction.name == "await" {
-            output +=
-              "IF SilReadsAtOnce(\(read), \(before).on) THEN \(jump(try resumption(instruction), ["SilRead(\(read))"])) ELSE\n  "
-          } else {
-            let (normal, failure) = try outcomes(instruction)
-            output +=
-              "IF SilHasError(\(read)) /\\ SilReadsAtOnce(\(read), \(before).on) THEN \(jump(failure, ["\(read).error[1]"])) ELSE IF SilReadsAtOnce(\(read), \(before).on) THEN \(jump(normal, ["SilRead(\(read))"])) ELSE\n  "
-          }
-        }
         try leave("await", awaiting: instruction, waiting: "stream |-> \(stream)")
       }
     }
@@ -2449,7 +2408,7 @@ final class SilTranslator {
         }
         let value = try value(object)
         func go(_ label: String) -> String {
-          let takes = function.blocks.first { $0.label == label }?.parameters.isEmpty == false
+          let takes = blocks.first { $0.label == label }?.parameters.isEmpty == false
           return jump(label, takes ? [value] : [])
         }
         output +=
@@ -2458,6 +2417,7 @@ final class SilTranslator {
       case "apply", "try_apply", "await", "try_await": try translateCall(instruction)
       case "main_run": try runOnMain(instruction)
       case "hop": try hop(instruction)
+      case "pause": try leave("await", to: resumption(instruction), on: SilPlace.same)
       case "join": try waitForChild(instruction)
       case "joined": symbols[id] = .nothing
       case "cancel_child":
@@ -2539,7 +2499,7 @@ final class SilTranslator {
         }
         let label = String(part[colon.upperBound...])
         let takesPayload =
-          !isAddress && function.blocks.first { $0.label == label }?.parameters.isEmpty == false
+          !isAddress && blocks.first { $0.label == label }?.parameters.isEmpty == false
         text =
           "IF \(subject).t = \(caseTag(part)) THEN \(jump(label, takesPayload ? ["\(subject).v"] : [])) ELSE \(text)"
       }
@@ -3226,7 +3186,7 @@ final class SilTranslator {
         let failure = silBetween(text + ",", ", error ", ",")
       else { throw fail(text) }
       func takes(_ label: String) -> Bool {
-        function.blocks.first { $0.label == label }?.parameters.isEmpty == false
+        blocks.first { $0.label == label }?.parameters.isEmpty == false
       }
       let result = normalValue ?? "\(answer).r"
       output +=
@@ -4040,7 +4000,7 @@ final class SilTranslator {
       guard let normal = silBetween(instruction.text + ",", "normal ", ",") else {
         throw fail(instruction.text)
       }
-      let takes = function.blocks.first { $0.label == normal }?.parameters.isEmpty == false
+      let takes = blocks.first { $0.label == normal }?.parameters.isEmpty == false
       output += jump(normal, takes ? [value] : [])
     }
 
@@ -4413,7 +4373,7 @@ extension SilFunction {
     guard let last = block.instructions.last,
       [
         "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
-        "checked_cast_br", "checked_cast_addr_br", "await", "hop", "join", "try_await",
+        "checked_cast_br", "checked_cast_addr_br", "await", "hop", "join", "pause", "try_await",
         "child_branch", "main_run",
       ]
       .contains(last.name)
@@ -4421,7 +4381,7 @@ extension SilFunction {
     if last.name == "yield" {
       return ["resume ", "unwind "].compactMap { silBetween(last.text + ",", $0, ",") }
     }
-    if ["await", "hop", "join"].contains(last.name) {
+    if ["await", "hop", "join", "pause"].contains(last.name) {
       return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
     }
     var found: [String] = []

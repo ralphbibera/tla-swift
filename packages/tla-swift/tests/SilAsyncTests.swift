@@ -92,6 +92,91 @@ final class SilAsyncTests: XCTestCase {
     }
   }
 
+  /// Compiled Swift sold the last one twice with each of these waits, on an actor and on the main
+  /// actor.
+  private func assertLetsOthersIn(_ waits: [String]) throws {
+    for wait in waits {
+      for head in ["actor Shop", "@MainActor final class Shop"] {
+        try assertFixed(
+          """
+          \(head) {
+            private var left = 1
+            private var sold = 0
+            init() {}
+            func buy() async {
+              if left == 0 { return }
+              \(wait)
+              if left >= 0 { left -= 1; sold += 1 }
+            }
+            /// @always
+            func once() -> Bool { sold <= 1 }
+          }
+          """, by: "if left >= 0", "if left > 0", rule: "once", calls: 2)
+      }
+    }
+  }
+
+  func testLibraryAwaitLetsOtherCallsIn() throws {
+    try assertLetsOthersIn([
+      "await MainActor.run {}",
+      "_ = await MainActor.run { 1 }",
+      "await withTaskGroup(of: Void.self) { _ in }",
+      "await withTaskGroup(of: Void.self) { g in _ = await g.next() }",
+      "let task = Task {}; await task.value",
+      "async let one = 1; _ = await one",
+    ])
+  }
+
+  func testReadOfAStreamLetsOtherCallsIn() throws {
+    let stream = "let (stream, c) = AsyncStream<Int>.makeStream()"
+    try assertLetsOthersIn([
+      "\(stream); c.yield(1); for await _ in stream { break }",
+      "\(stream); c.finish(); for await _ in stream {}",
+      "\(stream); c.yield(1); c.finish(); for await _ in stream {}",
+      "let stream = AsyncStream<Int> { c in c.yield(1); c.finish() }; for await _ in stream {}",
+      "let (stream, c) = AsyncThrowingStream<Int, any Error>.makeStream(); c.finish(); do { for try await _ in stream {} } catch {}",
+    ])
+  }
+
+  func testMainActorRunLetsOtherCallsInAfterItsClosure() throws {
+    try assertFixed(
+      """
+      @MainActor final class Shop {
+        private var left = 1
+        private var sold = 0
+        init() {}
+        func buy() async {
+          let hasOne = await MainActor.run { left > 0 }
+          if hasOne { left -= 1; sold += 1 }
+        }
+        /// @always
+        func once() -> Bool { sold <= 1 }
+      }
+      """, by: "if hasOne {", "if hasOne, left > 0 {", rule: "once", calls: 2)
+  }
+
+  /// Compiled Swift never let another call in here.
+  func testContinuationResumedAtOnceGoesOnInTheSameStep() throws {
+    for head in ["actor Shop", "@MainActor final class Shop"] {
+      try assertFixed(
+        """
+        \(head) {
+          private var left = 1
+          private var sold = 0
+          init() {}
+          func buy() async {
+            if left == 0 { return }
+            await withCheckedContinuation { c in Task { c.resume() } }
+            left -= 1
+            sold += 1
+          }
+          /// @always
+          func once() -> Bool { sold <= 1 }
+        }
+        """, by: "Task { c.resume() }", "c.resume()", rule: "once", calls: 2)
+    }
+  }
+
   func testAwaitOnAnotherActorLetsOtherCallsIn() throws {
     try assertFixed(
       """
@@ -589,6 +674,73 @@ final class SilAsyncTests: XCTestCase {
     let actor = counter.replacingOccurrences(
       of: "final class Counter: @unchecked Sendable", with: "actor Counter")
     XCTAssertFalse(try compile(actor).notes.contains { $0.hasPrefix(note) })
+  }
+
+  func testVariablesSharedBetweenActorsAreNotCovered() throws {
+    let note =
+      "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in "
+    func parallel(_ source: String) throws -> [String] {
+      try compile(source).notes.filter { $0.hasPrefix(note) }.map {
+        String($0.dropFirst(note.count))
+      }
+    }
+    let shop = """
+      final class Stock: @unchecked Sendable { var left = 1; var sold = 0 }
+      actor Shop {
+        private let stock: Stock
+        init(_ stock: Stock) { self.stock = stock }
+        func buy() { if stock.left > 0 { stock.left -= 1; stock.sold += 1 } }
+      }
+      """
+    let market = """
+      @MainActor final class Market {
+        private let stock: Stock
+        private let first: Shop
+        private let second: Shop
+        init() { let stock = Stock(); self.stock = stock; first = Shop(stock); second = Shop(stock) }
+        func buyFirst() async { await first.buy() }
+        func buySecond() async { await second.buy() }
+        /// @always
+        func neverOversold() -> Bool { stock.sold <= 1 }
+      }
+      """
+    XCTAssertEqual(try parallel(shop + "\n" + market), ["Shop.buy()"])
+    let copied = shop.replacingOccurrences(
+      of: "final class Stock: @unchecked Sendable { var left = 1; var sold = 0 }",
+      with: "final class Stock: Sendable { let left = 1; let sold = 0 }"
+    ).replacingOccurrences(
+      of: "if stock.left > 0 { stock.left -= 1; stock.sold += 1 }", with: "count += stock.left"
+    ).replacingOccurrences(
+      of: "private let stock", with: "private var count = 0; private let stock")
+    XCTAssertEqual(try parallel(copied + "\n" + market), [])
+
+    let global = """
+      nonisolated(unsafe) var sold = 0
+      actor Shop { func buy() { sold += 1 } }
+      @MainActor final class Market {
+        private let shop = Shop()
+        init() {}
+        func buy() async { sold += 1; await shop.buy() }
+        /// @always
+        func valid() -> Bool { sold >= 0 }
+      }
+      """
+    XCTAssertEqual(try parallel(global), ["Market.buy(), Shop.buy()"])
+
+    let alone = """
+      final class Node { var value = 0 }
+      actor Cache {
+        private let node = Node()
+        func add() async { node.value += 1; await Task.yield() }
+        /// @always
+        func valid() -> Bool { node.value >= 0 }
+      }
+      """
+    XCTAssertEqual(try parallel(alone), [])
+    XCTAssertEqual(
+      try parallel(
+        alone.replacingOccurrences(of: "class Node", with: "class Node: @unchecked Sendable")),
+      ["Cache.add()"])
   }
 
   func testLockedCallsAreNotCovered() throws {
