@@ -136,7 +136,9 @@ final class SilProofMaker {
   var loopFunctions: Set<String> = []
   var definitions: [String] = []
   var goals: [String] = []
-  var notes: [String] = []
+  var notes = [
+    "Note: Swift proofs cover completed calls. They do not prove that calls never trap."
+  ]
   var usedAssumptions: Set<Int> = []
   /// What the theorems of a function assume, to find values that meet it.
   var examples: [(function: String, formula: String)] = []

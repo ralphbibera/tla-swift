@@ -895,8 +895,6 @@ func runTlapm(_ args: [String]) async throws -> Int {
     compiled = try compilePrograms(files)
   }
   if let notes = compiled.notes {
-    printStderr(
-      "Note: Swift proofs cover completed calls. They do not prove that calls never trap.")
     for note in notes { printStderr(note) }
   }
   let readModule = createModuleReader(files, parsed, compiled.programs)

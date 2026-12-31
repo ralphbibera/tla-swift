@@ -200,7 +200,7 @@ for obligation in result.obligations {
 | `isCacheDisabled` | Set to `true` to skip reading and writing the proof cache. Defaults to `false` |
 | `onObligation` | `@Sendable` callback receiving each `ProofObligation` as soon as it is decided |
 
-A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omittedProofCount`. Each `ProofObligation` has `id`, `location`, `text`, `status`, `prover: String?`, and `reason: String?`.
+A `ProveResult` has four fields: `obligations`, `missingProofCount`, `omittedProofCount` and `notes`. For Swift code, `notes` holds the lines that `tla tlapm` prints about what the proof leaves out (`NOT COVERED`) and takes for granted (`assumed:`). Show them with the result, because the proof holds only with them. Each `ProofObligation` has `id`, `location`, `text`, `status`, `prover: String?`, and `reason: String?`.
 
 | `status` | Populated optional field |
 | --- | --- |

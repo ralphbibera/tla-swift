@@ -206,6 +206,8 @@ public enum TLA {
     public let obligations: [ProofObligation]
     public let missingProofCount: Int
     public let omittedProofCount: Int
+    /// What a proof of Swift code leaves out and assumes. Empty for a TLA+ module.
+    public let notes: [String]
   }
 
   /// A program that decides obligations.
@@ -424,10 +426,13 @@ public enum TLA {
     _ spec: CompiledSpec, options: ProveOptions = ProveOptions()
   ) async throws -> ProveResult {
     var engineOptions = engineMakeProveOptions(spec, options)
+    var notes: [String] = []
     if let source = spec.swiftSource {
       do {
         engineOptions.source = try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
-          try makeSilProof([$0.path], name: spec.name).source
+          let proof = try makeSilProof([$0.path], name: spec.name)
+          notes = proof.notes
+          return proof.source
         }
       } catch {
         throw ApiError.unsupported(String(describing: error))
@@ -449,7 +454,8 @@ public enum TLA {
       return ProveResult(
         obligations: result.obligations.map(convertObligation),
         missingProofCount: result.missingProofCount,
-        omittedProofCount: result.omittedProofCount
+        omittedProofCount: result.omittedProofCount,
+        notes: notes
       )
     } catch {
       try Task.checkCancellation()

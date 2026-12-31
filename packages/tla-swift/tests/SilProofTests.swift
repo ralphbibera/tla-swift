@@ -57,6 +57,12 @@ final class SilProofTests: XCTestCase {
     let spec = try TLA.compile(source: source + solvent, fileName: "Ledger.swift")
     let result = try await TLA.prove(spec, options: options)
     XCTAssertTrue(result.obligations.contains { $0.status == .proved })
+    XCTAssertEqual(
+      result.notes,
+      [
+        "Note: Swift proofs cover completed calls. They do not prove that calls never trap.",
+        "NOT COVERED by this result: code outside that sets balance directly",
+      ])
     XCTAssertTrue(result.obligations.allSatisfy { $0.status == .proved || $0.status == .trivial })
     try await assertNotProved(source.replacingOccurrences(of: "+=", with: "-=") + solvent)
     try await assertNotProved(source.replacingOccurrences(of: "= 0", with: "= -1") + solvent)
@@ -223,9 +229,9 @@ final class SilProofTests: XCTestCase {
   func testStateThatOtherCodeCanSetIsNamed() throws {
     let rule = "\nfunc add() { balance += 1 }" + solvent
     XCTAssertEqual(
-      try makeProof("var balance = 0" + rule).notes,
+      try makeProof("var balance = 0" + rule).notes.dropFirst(),
       ["NOT COVERED by this result: code outside that sets balance directly"])
-    XCTAssertEqual(try makeProof("private(set) var balance = 0" + rule).notes, [])
+    XCTAssertEqual(try makeProof("private(set) var balance = 0" + rule).notes.dropFirst(), [])
   }
 
   func testRefusesArrayState() throws {
@@ -376,7 +382,7 @@ final class SilProofTests: XCTestCase {
   func testSettablePropertyIsNamed() throws {
     let source = "struct Account { var balance: Int; let id: Int; init() { balance = 0; id = 1 } }"
     XCTAssertEqual(
-      try makeProof(source + solventAccount).notes,
+      try makeProof(source + solventAccount).notes.dropFirst(),
       [
         "Note: other code can set balance of Account directly, so the rules must hold after any value",
         "NOT COVERED by this result: an init that another file adds to Account, which can set id",
@@ -671,7 +677,7 @@ final class SilProofTests: XCTestCase {
       """
     let positive = "\n/// @assume add\nfunc positive(amount: Int) -> Bool { amount > 0 }"
     XCTAssertEqual(
-      try makeProof(source + positive + solvent).notes,
+      try makeProof(source + positive + solvent).notes.dropFirst(),
       ["assumed: positive(amount:) holds at each call of add(_:)"])
     try await assertProved(source + positive + solvent)
     try await assertNotProved(source + solvent)
