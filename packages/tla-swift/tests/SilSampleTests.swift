@@ -103,4 +103,43 @@ final class SilSampleTests: XCTestCase {
     XCTAssertEqual(try check(source, rule: "out != 3").result.violation?.name, "ok")
     XCTAssertEqual(try check(source).result.status, .success)
   }
+
+  func testALongSearchStartsAgainWithFewerValues() throws {
+    let source = """
+      struct List {
+        private(set) var items: [Int] = []
+        init() {}
+        mutating func replace(_ all: [Int]) { items = all }
+        mutating func append(_ x: Int) { if items.count < 3 { items.append(x) } }
+      }
+      /// @always
+      func ok(_ list: List) -> Bool { RULE }
+      """
+    func search(_ rule: String) throws -> (result: CheckResult, narrowed: SilModel?) {
+      let text = source.replacingOccurrences(of: "RULE", with: rule)
+      let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+      try text.write(to: file, atomically: true, encoding: .utf8)
+      defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+      let model = try compileSil([file.path], calls: 4)
+      var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+      options.allowsWideIntegers = true
+      options.loadModule = { model.modules[$0] }
+      var narrowed: SilModel?
+      let result = try checkSilSearch(
+        options, narrowed: model.narrowed.first, check: parallelCheck,
+        isNarrowing: { narrowed = $0 }, bounded: { _ in })
+      return (result, narrowed)
+    }
+    let long = try search("list.items.count < 4")
+    XCTAssertEqual(long.result.status, .success)
+    XCTAssertEqual(
+      long.narrowed?.notes.filter { $0.hasPrefix("NOT COVERED") },
+      [
+        "NOT COVERED by this result: other values of List.replace(_:), tried with Int inside another value only from -1, 0 and 2; Array<Int> of up to 2 elements"
+      ])
+    // The first search still finds what the second one can't.
+    let broken = try search("list.items != [3, 3, 3]")
+    XCTAssertEqual(broken.result.violation?.trace.count, 2)
+    XCTAssertNil(broken.narrowed)
+  }
 }
