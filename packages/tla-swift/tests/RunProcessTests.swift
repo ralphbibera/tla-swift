@@ -90,9 +90,9 @@ final class RunProcessTests: XCTestCase {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let solver = directory.appendingPathComponent("z3")
-    let started = directory.appendingPathComponent("started")
-    try
-      "#!/bin/sh\necho $$ > '\(started.path).new'\nmv '\(started.path).new' '\(started.path)'\nexec sleep 60\n"
+    let beats = directory.appendingPathComponent("beats")
+    // A stopped program can stay listed until its parent collects it, so this one shows that it runs.
+    try "#!/bin/sh\nwhile :; do echo beat >> '\(beats.path)'; sleep 0.05; done\n"
       .write(to: solver, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o755], ofItemAtPath: solver.path)
@@ -101,7 +101,7 @@ final class RunProcessTests: XCTestCase {
       .write(to: spec, atomically: true, encoding: .utf8)
 
     for (number, name) in [(SIGTERM, "SIGTERM"), (SIGINT, "SIGINT")] {
-      try? FileManager.default.removeItem(at: started)
+      try? FileManager.default.removeItem(at: beats)
       let process = Process()
       process.executableURL = try findBuiltTla()
       process.arguments = ["tlapm", spec.path]
@@ -110,18 +110,17 @@ final class RunProcessTests: XCTestCase {
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       try process.run()
-      while process.isRunning, !FileManager.default.fileExists(atPath: started.path) {
+      while process.isRunning, !FileManager.default.fileExists(atPath: beats.path) {
         usleep(10_000)
       }
-      let text = try String(contentsOf: started, encoding: .utf8)
-      let solverId = try XCTUnwrap(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
       kill(process.processIdentifier, number)
       process.waitUntilExit()
       XCTAssertEqual(process.terminationReason, .uncaughtSignal, name)
       XCTAssertEqual(process.terminationStatus, number, name)
       usleep(200_000)
-      XCTAssertEqual(kill(solverId, 0), -1, "\(name): the solver still runs")
-      kill(solverId, SIGKILL)
+      let count = try Data(contentsOf: beats).count
+      usleep(300_000)
+      XCTAssertEqual(try Data(contentsOf: beats).count, count, "\(name): the solver still runs")
     }
   }
 
