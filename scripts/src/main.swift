@@ -15,7 +15,7 @@ let usage = """
     compare-swift          compare random programs with the code swiftc makes
                            [--count N] [--start ID]
     compare-typed          compare the typed engine with the general engine
-                           [--tla CMD] [--count N] [--seed N] [--start INDEX]
+                           [--tla CMD] [--count N] [--seed N] [--start INDEX] [--jobs N]
     format                 format the Swift files, or only check them with --check
     summarize-conformance  summarize the logs of a sharded replay
   """
@@ -65,12 +65,13 @@ do {
       start: try options.integer("--start") ?? 400_000)
     exit(isEqual ? 0 : 1)
   case "compare-typed":
-    let options = try ScriptOptions(arguments, allowed: ["--tla", "--count", "--seed", "--start"])
+    let options = try ScriptOptions(
+      arguments, allowed: ["--tla", "--count", "--seed", "--start", "--jobs"])
     let isEqual = try compareTypedModels(
       checker: try splitCommandLine(options["--tla"] ?? debugChecker.path),
       count: try options.integer("--count") ?? 2000,
       seed: try options.integer("--seed") ?? 20_261_227,
-      start: try options.integer("--start") ?? 0)
+      start: try options.integer("--start") ?? 0, jobs: try options.integer("--jobs") ?? 4)
     exit(isEqual ? 0 : 1)
   case "format":
     guard arguments.isEmpty || arguments == ["--check"] else { throw ScriptError(usage) }
