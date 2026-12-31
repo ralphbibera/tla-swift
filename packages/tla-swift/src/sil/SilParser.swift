@@ -155,6 +155,8 @@ struct SilModule {
   var copies: [String: SilCopy] = [:]
   /// The names of library functions whose symbols differ between compilers and systems.
   var libraryNames: [String: String] = [:]
+  /// Finds calls that Swift can stop because two accesses overlap.
+  var exclusivity: SilExclusivity?
   /// The functions that `@Observable` added, such as `Model.access`.
   var observationFunctions: Set<String> = []
   /// The protocols that the program declares.

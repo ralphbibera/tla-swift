@@ -191,8 +191,10 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
   var program = SilBuild(
     module: build.module, sources: build.sources, flags: build.flags + ["-enable-testing"])
   program.cache = build.cache
-  var module = try parseSil(
-    try compileModule(program, to: directory.appendingPathComponent("program.sil")))
+  let compiled = try compileModule(
+    program, to: directory.appendingPathComponent("program.sil"), showsAccesses: true)
+  var module = try parseSil(compiled.text)
+  var early = try parseSil(compiled.early)
   for dependency in build.dependencies {
     guard let cache = build.cache else { continue }
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -206,11 +208,12 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
     let isCurrent =
       try FileManager.default.fileExists(atPath: kept.path)
       && dependency.sources.allSatisfy { try changed($0) < (try changed(kept.path)) }
-    module.add(
-      try parseSil(
-        isCurrent
-          ? try String(contentsOf: kept, encoding: .utf8) : try compileModule(dependency, to: kept))
-    )
+    let part = try parseSil(
+      isCurrent
+        ? try String(contentsOf: kept, encoding: .utf8)
+        : try compileModule(dependency, to: kept).text)
+    module.add(part)
+    early.add(part)
   }
   let modules = Set(
     module.imports + build.dependencies.map(\.module) + [
@@ -219,20 +222,36 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
   let copies = Set(module.order + module.externalNames.keys).filter(isSilCopy).sorted()
   module.copies = try readCopies(copies, modules: modules)
   try module.readLibraryNames()
+  module.exclusivity = SilExclusivity(early: early, final: module)
   return module
 }
 
-private func compileModule(_ build: SilBuild, to output: URL) throws -> String {
-  let compiled = try runSwiftTool(
-    [
+/// `early` is the program after `silAccessPass`, if it is wanted.
+private func compileModule(
+  _ build: SilBuild, to output: URL, showsAccesses: Bool = false
+) throws -> (text: String, early: String) {
+  let arguments =
+    try [
       "swiftc", "-emit-sil", "-wmo", "-parse-as-library", "-module-name", build.module,
       "-suppress-warnings", "-o", output.path,
     ] + readSpecializingOptions(in: output.deletingLastPathComponent()) + build.flags
-      + build.sources)
+    + build.sources
+  let shown = showsAccesses ? ["-Xllvm", "-sil-print-after=\(silAccessPass)"] : []
+  let compiled = try runSwiftTool(arguments + shown)
   guard compiled.status == 0 else {
-    throw SilCompileError(errors: compiled.errors)
+    // The errors come after a listing of the whole program.
+    throw SilCompileError(
+      errors: shown.isEmpty ? compiled.errors : try runSwiftTool(arguments).errors)
   }
-  return try String(contentsOf: output, encoding: .utf8)
+  let mark = "*** SIL module after "
+  guard !showsAccesses || compiled.errors.contains(mark) else {
+    throw SilError(description: "the Swift compiler doesn't show the accesses of a program")
+  }
+  let text = try String(contentsOf: output, encoding: .utf8)
+  // The listing after a pass leaves out the declarations of types.
+  let declarations = text[..<(text.range(of: "\nsil")?.lowerBound ?? text.endIndex)]
+  let listing = compiled.errors.components(separatedBy: mark).last ?? ""
+  return (text, declarations + "\n" + listing)
 }
 
 /// Asks to read Swift files as compiled, whatever their rules look like.
