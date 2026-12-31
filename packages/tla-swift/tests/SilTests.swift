@@ -551,4 +551,28 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(try check(source.replacingOccurrences(of: "LIMIT", with: "0")).status, .success)
     try checkRefusal(source.replacingOccurrences(of: "LIMIT", with: "5"), "Swift traps")
   }
+
+  func testCaughtErrorKeepsItsType() throws {
+    let source = """
+      enum Declined: Error { case low(Int) }
+      struct Broken: Error { let code: Int }
+      var seen = 0
+      private func risky(_ amount: Int) throws {
+        if amount > 0 { throw Declined.low(amount) }
+        if amount < 0 { throw Broken(code: amount) }
+      }
+      func attempt(_ amount: Int) {
+        do { try risky(amount) } catch Declined.low(let n) { seen = n } catch let error as Broken {
+          seen = error.code
+        } catch { seen = 100 }
+      }
+      /// @always
+      func known() -> Bool { seen != 100 }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 7)
+    let wrong = source.replacingOccurrences(of: "seen != 100", with: "seen != 3")
+    XCTAssertEqual(try check(wrong).violation?.name, "known")
+  }
 }

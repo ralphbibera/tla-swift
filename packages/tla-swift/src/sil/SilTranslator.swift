@@ -1465,14 +1465,17 @@ final class SilTranslator {
         }
         write(
           target, "[t |-> \(caseTag(text))\(nominalHasPayload ? ", v |-> \(read(target)).v" : "")]")
-      case "alloc_stack", "alloc_existential_box":
+      case "alloc_stack":
         let root = "c\(id)"
-        var type = text[(text.firstIndex(of: "$") ?? text.startIndex)...].dropFirst()
-        if instruction.name == "alloc_existential_box", let last = silSplit(text).last {
-          type = last.dropFirst()
-        }
+        let type = text[(text.firstIndex(of: "$") ?? text.startIndex)...].dropFirst()
         let name = silSplit(String(type)).first ?? ""
         current[root] = owner.initialValue(concrete(name))
+        symbols[id] = .address(Place(root: root))
+      case "alloc_existential_box":
+        guard let raw = silSplit(text).last, raw.hasPrefix("$") else { throw fail(text) }
+        let type = concrete(String(raw.dropFirst()))
+        let root = "c\(id)"
+        current[root] = "[t |-> \(try existentialTag(type)), v |-> \(owner.initialValue(type))]"
         symbols[id] = .address(Place(root: root))
       case "alloc_box":
         guard let dollar = text.firstIndex(of: "$"),
@@ -1488,7 +1491,7 @@ final class SilTranslator {
         symbols[id] = .address(place)
       case "project_existential_box":
         guard let box = ids.first else { throw fail(text) }
-        symbols[id] = try symbol(box)
+        symbols[id] = .address(try place(box).adding(.payload))
       case "load":
         let source = try place(ids[0])
         if source.isIndexBits {
