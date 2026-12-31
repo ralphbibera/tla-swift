@@ -62,7 +62,8 @@ const getCoverage = (lines) => {
     lists: LISTS.map(({ prefix }) =>
       splitList(notes.find((note) => note.startsWith(prefix))?.slice(prefix.length)),
     ),
-    gaps: notes
+    // A search that starts again with fewer values names them later.
+    gaps: lines
       .filter((note) => note.startsWith(NOT_COVERED))
       .map((note) => note.slice(NOT_COVERED.length)),
     notes: notes.filter(
@@ -121,7 +122,7 @@ const readRun = (directory, side) => {
 };
 
 const getSearchReach = (search) => {
-  if (search === "search: all reachable states, without a call bound") return Infinity;
+  if (search.startsWith("search: all reachable states")) return Infinity;
   return Number(/up to (\d+) calls/.exec(search)?.[1] ?? 0);
 };
 

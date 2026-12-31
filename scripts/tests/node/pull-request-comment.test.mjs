@@ -48,6 +48,20 @@ test("reports a gap that closes without calling it worse", (context) => {
   assert.doesNotMatch(comment, /got worse|covers less/);
 });
 
+test("compares the search and the gaps of a run that started again", (context) => {
+  const folder = makeFolder(context);
+  const before = "search: all reachable states, or every order of up to 6 calls if there are more than 10000";
+  const again = "search: global search exceeded 10000 distinct states, checking up to 6 calls";
+  const gap = "NOT COVERED by this result: other values of set(_:), tried with only 3 samples of Row";
+  const start = `state: n\nactions: set(_:)\nrules: ok\n${before}\nStarting... (now)\n`;
+  const end = "Model checking completed. No error has been found.\n";
+  for (const side of ["base", "head"]) writeFileSync(join(folder, `${side}.status`), "0\n");
+  writeFileSync(join(folder, "base.txt"), start + end);
+  writeFileSync(join(folder, "head.txt"), `${start}${gap}\n${again}\n${end}`);
+  assert.match(getComment(folder, ""), /Smaller search/);
+  assert.match(getComment(folder, ""), /other values of set\(_:\)/);
+});
+
 test("never calls a failure fixed when the head can't be checked", (context) => {
   const folder = makeFolder(context);
   swapSides(folder, "base-not-compiled");
