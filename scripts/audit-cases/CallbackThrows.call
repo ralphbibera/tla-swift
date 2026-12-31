@@ -1,0 +1,3 @@
+struct Stop: Error {}
+do { try run { throw Stop() } } catch {}
+print(ok())

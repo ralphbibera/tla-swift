@@ -189,8 +189,8 @@ final class SilContractTests: XCTestCase {
     assertRefused(
       """
       /// @always
-      func fine(_ change: (Int) -> Int, _ n: Int) -> Bool { change(n) < 9 }
-      """, "fine(_:_:) takes a (Int) -> Int")
+      func fine(_ all: [(Int) -> Int], _ n: Int) -> Bool { all.count < 9 }
+      """, "fine(_:_:) takes a Array<(Int) -> Int>")
   }
 
   private let bank = """

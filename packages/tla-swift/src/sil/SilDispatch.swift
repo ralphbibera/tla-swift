@@ -22,6 +22,17 @@ struct SilDispatch {
     }
   }
 
+  /// The tables that a stored closure can be when the call that it goes to doesn't keep it. Empty
+  /// when it can also be a closure of the program.
+  func passedTables(_ instruction: SilInstruction) -> [SilTarget] {
+    let kept = SilInstruction(
+      results: [], name: instruction.name,
+      text: instruction.text.replacingOccurrences(of: ") : $@noescape ", with: ") : $"),
+      isTupleResult: false)
+    let found = targets(kept)
+    return found.allSatisfy { $0.tag.hasPrefix("callback ") } ? found : []
+  }
+
   func targets(_ instruction: SilInstruction) -> [SilTarget] {
     switch instruction.name {
     case "witness_method":

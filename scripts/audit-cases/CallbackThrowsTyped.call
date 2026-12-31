@@ -1,0 +1,2 @@
+do { try load { () throws(Failure) -> Int in throw .late(2) } } catch {}
+print(ok())

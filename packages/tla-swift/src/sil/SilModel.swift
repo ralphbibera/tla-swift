@@ -6,7 +6,8 @@ let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
   silGeometryModule,
-  silSortingModule, silUnorderedModule, silFoundationModule, silValueModule, "\n====\n",
+  silSortingModule, silUnorderedModule, silFoundationModule, silValueModule,
+  silCallbackModule, "\n====\n",
 ].joined(separator: "\n")
 
 struct SilModel {
@@ -41,15 +42,17 @@ private let wholeNumberTypes: Set<String> = ["Double", "Float", "CGFloat", "Time
 func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {
   var text = type
   var isInout = false
+  var isAsync = false
   while text.hasPrefix("@"), let space = text.firstIndex(of: " ") {
     if text.hasPrefix("@inout") { isInout = true }
+    if text.hasPrefix("@async ") { isAsync = true }
     if text.hasPrefix("@convention("), let close = text.range(of: ") ") {
       text = String(text[close.upperBound...])
     } else {
       text = String(text[text.index(after: space)...])
     }
   }
-  return (text, isInout)
+  return (isAsync ? "@async " + text : text, isInout)
 }
 
 /// The first place outside brackets where the text continues with `mark`.
@@ -339,7 +342,7 @@ private final class SilValues {
   }
 
   func parameter(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
-    do { return reduce(try domain(type, isBeforeCalls: isBeforeCalls), type) } catch let error
+    do { return reduce(try argument(type, isBeforeCalls), type) } catch let error
       as SilError
     {
       let reason = error.description == unknown(type).description ? "" : ": \(error.description)"
@@ -457,6 +460,46 @@ private final class SilValues {
     return made
   }
 
+  /// A closure given to a call is a table, and one inside another value also names its type.
+  private func argument(_ type: String, _ isBeforeCalls: Bool) throws -> SilDomain {
+    guard let callback = module.callback(type) else {
+      return try domain(type, isBeforeCalls: isBeforeCalls)
+    }
+    return try tables(callback, isBeforeCalls)
+  }
+
+  private func tables(_ callback: SilCallback, _ isBeforeCalls: Bool) throws -> SilDomain {
+    if let refusal = callback.refusal { throw SilError(description: refusal) }
+    depth += 1
+    defer { depth -= 1 }
+    let values: SilDomain
+    if callback.results.isEmpty, !callback.isChanging {
+      values = basic("{0}", size: 1)
+    } else {
+      let type = callback.isChanging ? callback.parameters[0] : callback.result
+      values = try domain(removeAttributes(type).type, isBeforeCalls: isBeforeCalls)
+    }
+    var errors: SilDomain?
+    if let error = callback.error {
+      errors =
+        error == "any Error"
+        ? basic("{[t |-> \"another error\", v |-> 0]}", size: 1)
+        : try domain(error, isBeforeCalls: isBeforeCalls)
+    }
+    return named(
+      silCallbackTables(callback, keys: try tableKeys(callback), values: values, errors: errors))
+  }
+
+  /// The values of the first argument of a closure, unless a table can't list them.
+  private func tableKeys(_ callback: SilCallback) throws -> SilDomain? {
+    guard let first = callback.parameters.first else { return nil }
+    let type = canonicalType(first)
+    guard type != "Any", !type.hasPrefix("any "), !type.contains(" -> "),
+      !module.nominals.canHoldObjects(type)
+    else { return nil }
+    do { return try domain(type, isBeforeCalls: true) } catch is SilError { return nil }
+  }
+
   /// Before the first call there are no values from earlier calls.
   private func domain(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
     depth += 1
@@ -532,6 +575,15 @@ private final class SilValues {
       return basic("{-1024, 0, 512, 1024}", few: "{0, 1024}", size: 4, fewSize: 2, "0 and 1")
     default: break
     }
+    if let callback = module.callback(type) {
+      let made = try tables(callback, isBeforeCalls)
+      func name(_ set: String) -> String {
+        "{[t |-> \"\(callback.symbol)\", v |-> <<silTable>>] : silTable \\in \(set)}"
+      }
+      return SilDomain(
+        all: name(made.all), few: name(made.few), size: made.size, fewSize: made.fewSize,
+        fewText: made.fewText, limits: made.limits, needs: made.needs)
+    }
     if type.hasPrefix("("), findOutsideBrackets(" -> ", in: type) == nil {
       let parts = try tupleTypes(String(type.dropFirst().dropLast())).map {
         try domain($0, isBeforeCalls: isBeforeCalls)
@@ -542,6 +594,9 @@ private final class SilValues {
     if let open = type.firstIndex(of: "<"), type.hasSuffix(">") {
       let arguments = silSplit(String(type[type.index(after: open)...].dropLast()))
       let kind = "\(type[..<open]) \(arguments.count)"
+      if kind != "Optional 1", arguments.contains(where: { $0.contains(" -> ") }) {
+        throw SilError(description: "a closure inside \(type[..<open]) is not translated yet")
+      }
       if kind == "KeyPath 2", let root = module.nominals[arguments[0]], root.kind == .structure {
         let paths = root.fields.filter { canonicalType($0.type) == arguments[1] }
           .map { "<<\"\($0.name)\">>" }
@@ -717,7 +772,7 @@ private final class SilValues {
     let body = findReachable([start.symbol], in: module)
     let types = SilTranslator.parameterTypes(start.type).map { removeAttributes($0).type }
       .dropLast()
-    let sets = try types.map { try domain($0, isBeforeCalls: isBeforeCalls) }
+    let sets = try types.map { try argument($0, isBeforeCalls) }
     try checkAlone(start, body)
     let made = try combine(sets, returnedType(start)) { try callAlone(start, $0 + ["0"]) }
     let value = returnedValue(start, "silMade")
@@ -783,7 +838,8 @@ private final class SilValues {
 
   private func callAlone(_ function: SilFunction, _ arguments: [String]) throws -> String {
     let values =
-      try resultAddresses(function, translator) + arguments
+      translator.operatorArguments(
+        function.symbol, try resultAddresses(function, translator) + arguments)
       + (translator.usesGlobals(function.symbol) ? ["SilFirst.g"] : [])
     let name = translator.operatorName(function.symbol)
     return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
@@ -993,6 +1049,7 @@ func makeSilModel(
   addStaticStarts(to: &module)
   module.findTaskStarts()
   module.collectClosures()
+  module.addCallbacks()
   var imported: Set<String> = []
   for (name, fields) in [
     ("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"]), ("CGVector", ["dx", "dy"]),
@@ -1354,7 +1411,15 @@ func makeSilModel(
       starts = written
     }
   }
+  func refusedCallback(_ function: SilFunction) -> String? {
+    for (type, _) in silParameters(function) {
+      guard let callback = module.callback(type), let refusal = callback.refusal else { continue }
+      return "\(function.name) takes a closure of type \(callback.name), and \(refusal)"
+    }
+    return nil
+  }
   func untranslated(_ function: SilFunction) -> String? {
+    if let reason = refusedCallback(function) { return reason }
     let probe = SilTranslator(
       module, allowsOrder: allowsOrder, isDeferring: isDeferring, probed: function.symbol)
     _ = probe.operatorName(function.symbol)
@@ -1367,6 +1432,7 @@ func makeSilModel(
   func reasonNotToCall(_ function: SilFunction) -> String? {
     if function.isAsync { return "\(function.name) is async" }
     if function.startsChildren { return "\(function.name) starts a task" }
+    if let reason = refusedCallback(function) { return reason }
     let body = findReachable([function.symbol], in: module)
     do {
       try checkSilConcurrency(body)
@@ -1743,7 +1809,8 @@ func makeSilModel(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H",
     children: String = "SilChildren"
   ) throws -> String {
-    var values = try resultAddresses(function, translator) + arguments
+    var values = translator.operatorArguments(
+      function.symbol, try resultAddresses(function, translator) + arguments)
     if translator.usesTasks(function.symbol) { values.append(children) }
     if translator.usesGlobals(function.symbol) { values.append(globals) }
     if translator.usesHeap(function.symbol) { values.append(heap) }

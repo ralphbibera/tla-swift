@@ -17,6 +17,8 @@ struct SilBlock {
   let label: String
   let parameters: [(id: Int, type: String)]
   var instructions: [SilInstruction] = []
+
+  var isThrowing: Bool { ["throw", "throw_addr"].contains(instructions.last?.name ?? "") }
 }
 
 /// A module holds thousands of functions and a check needs a few, so bodies are parsed when used.
@@ -149,6 +151,8 @@ struct SilModule {
   var copies: [String: SilCopy] = [:]
   /// The names of library functions whose symbols differ between compilers and systems.
   var libraryNames: [String: String] = [:]
+  /// The function types that code outside can pass closures of.
+  var callbacks: [String: SilCallback] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
   /// Global variables that code outside the file can't set.

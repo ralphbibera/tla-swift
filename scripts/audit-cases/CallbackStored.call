@@ -1,0 +1,1 @@
+button.onTap = { _ in 0 }; watch { $0 + 1 }; tap(); print(ok())

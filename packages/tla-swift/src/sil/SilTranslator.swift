@@ -576,9 +576,34 @@ final class SilTranslator {
     return Self.identifier(symbol)
   }
 
+  /// The operator for a call from outside, where the closures it passes are tables.
   func operatorName(_ symbol: String) -> String {
     tasksKept.insert(symbol)
-    return operatorName(symbol, Version())
+    var version = Version()
+    for (index, callback) in callbacks(of: symbol) {
+      guard let id = module.functions[symbol]?.blocks.first?.parameters[index].id else { continue }
+      version.closures[id] = Version.Closure(target: callback.symbol, captured: [.value])
+    }
+    return operatorName(symbol, version)
+  }
+
+  private func callbacks(of symbol: String) -> [(index: Int, callback: SilCallback)] {
+    guard let function = module.functions[symbol], function.type.contains("@callee_guaranteed "),
+      let entry = function.blocks.first
+    else { return [] }
+    let types = SilTranslator.parameterTypes(function.type)
+    let results = entry.parameters.count - types.count
+    return types.enumerated().compactMap { index, type in
+      module.callback(type).map { (results + index, $0) }
+    }
+  }
+
+  /// The operator takes what a closure captured after its other arguments.
+  func operatorArguments(_ symbol: String, _ arguments: [String]) -> [String] {
+    let places = Set(callbacks(of: symbol).map(\.index))
+    guard !places.isEmpty else { return arguments }
+    return arguments.indices.filter { !places.contains($0) }.map { arguments[$0] }
+      + arguments.indices.filter(places.contains).map { arguments[$0] }
   }
 
   private func operatorName(_ symbol: String, _ version: Version, indirect: Bool = false) -> String
@@ -2289,6 +2314,9 @@ final class SilTranslator {
             "IF \(subject).t = \(caseTag(part)) THEN \(try value(chosen)) ELSE \(expression)"
         }
         bind(instruction, expression)
+      case "callback":
+        let table = try value(ids[0])
+        bind(instruction, "SilAnswer(\(table), \(try ids.dropFirst().first.map(value) ?? "0"))")
       case "cond_fail":
         let message = silBetween(text, "\"", "\"") ?? "a failed check"
         output += "IF \(try value(ids[0])) THEN SilTrap(\"\(message)\") ELSE\n  "
@@ -2444,7 +2472,8 @@ final class SilTranslator {
         try dispatch(instruction, tag: tag, targets: targets)
         return
       case .value(let closure):
-        let targets = owner.module.dispatch.targets(instruction)
+        let known = owner.module.dispatch.targets(instruction)
+        let targets = known.isEmpty ? owner.module.dispatch.passedTables(instruction) : known
         guard !targets.isEmpty else {
           throw fail(
             "a stored closure of type \(text.components(separatedBy: " : $").last ?? text) has no known implementation"
@@ -3348,18 +3377,36 @@ final class SilTranslator {
         case .function(let name), .closure(let name, _): target = name
         default: target = nil
         }
-        let canThrow = target.flatMap { owner.module.functions[$0] }?.blocks.contains {
-          ["throw", "throw_addr"].contains($0.instructions.last?.name ?? "")
-        }
+        let canThrow = target.flatMap { owner.module.functions[$0] }?.blocks.contains(
+          where: \.isThrowing)
         if loop.shouldWriteSource, canThrow == true { return false }
         guard case .closure(_, let captured) = argument else { return true }
         return captured.allSatisfy { item in
           switch item {
-          case .closure, .function: return false
+          case .closure, .function: return valueClosure(item) != nil
           default: return true
           }
         }
       }
+    }
+
+    /// A closure that captured nothing but values, and the values.
+    private func valueClosure(_ item: Symbol) -> (closure: Version.Closure, values: [String])? {
+      guard let (target, captured) = closureParts(item) else { return nil }
+      var kinds: [Version.Capture] = []
+      var values: [String] = []
+      for item in captured {
+        switch item {
+        case .value(let text), .constant(let text):
+          kinds.append(.value)
+          values.append(text)
+        default:
+          guard let inside = valueClosure(item) else { return nil }
+          kinds.append(.closure(inside.closure))
+          values += inside.values
+        }
+      }
+      return (Version.Closure(target: target, captured: kinds), values)
     }
 
     /// A library function that calls a closure for each element becomes a recursive operator.
@@ -3545,10 +3592,16 @@ final class SilTranslator {
     ) throws -> SilCaptures {
       var found = SilCaptures()
       var capturedBoxes: Set<String> = []
+      var inside: [String] = []
       let parameters = entry.parameters.suffix(captured.count)
       for (index, (item, parameter)) in zip(captured, parameters).enumerated() {
         if case .keyPath(let parts) = item {
           called.keyPaths[parameter.id] = parts
+          continue
+        }
+        if let (closure, values) = valueClosure(item) {
+          called.closures[parameter.id] = closure
+          inside += values
           continue
         }
         let name = "silGiven\(index)"
@@ -3573,6 +3626,11 @@ final class SilTranslator {
         default: throw fail("a closure that captures another closure is not translated yet")
         }
         found.later.append(name)
+      }
+      for (index, value) in inside.enumerated() {
+        found.names.append("silInside\(index)")
+        found.given.append(value)
+        found.later.append("silInside\(index)")
       }
       for (root, isUsed) in [
         ("g", owner.usesGlobals(target, called)), ("h", owner.usesHeap(target, called)),
@@ -3671,6 +3729,9 @@ final class SilTranslator {
       }
       guard let closure = owner.module.functions[target], let entry = closure.blocks.first else {
         throw fail("a closure that is not written here is not translated yet")
+      }
+      if closure.name == "callback", closure.blocks.contains(where: \.isThrowing) {
+        throw fail("a closure from outside that throws in this call is not translated yet")
       }
       var called = Version()
       let captures = try readCaptures(target, captured, entry, &called)
@@ -3772,6 +3833,12 @@ final class SilTranslator {
       }
       switch kind {
       case .sorted, .sort, .first:
+        if let closureIndex,
+          case .closure(let target, _) = withoutThunk(try symbol(arguments[closureIndex])),
+          owner.module.functions[target]?.name == "callback"
+        {
+          throw fail("an order that code outside passes in is not translated yet")
+        }
         guard let element = silElementType(type),
           let elements = silAnySequence(type) ?? silElements(type),
           kind != .sort || elements == "$0"
