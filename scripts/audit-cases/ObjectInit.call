@@ -1,0 +1,1 @@
+let log = Log(); log.add(); var s = Service(log: log); s.call(); print(ok(s))

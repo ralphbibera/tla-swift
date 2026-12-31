@@ -232,7 +232,7 @@ private func addHeldObjects(
 }
 
 /// A class of the program whose objects a value of the type can hold.
-private func findObject(
+func findObject(
   in type: String, _ nominals: SilNominals, within: Set<String> = []
 ) -> String? {
   let words = type.split(whereSeparator: {

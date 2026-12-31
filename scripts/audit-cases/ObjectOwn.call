@@ -1,0 +1,1 @@
+var s = Shop(); s.buy(Item()); print(ok(s))

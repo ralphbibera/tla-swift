@@ -1,11 +1,11 @@
 /// The values to try for a type, as TLA+ sets.
 struct SilDomain {
-  let all: String
+  private(set) var all: String
   /// A few values that differ as much as possible. Integers keep 0, because many bugs need it.
-  let few: String
+  private(set) var few: String
   /// Roughly how many values `all` and `few` have.
-  let size: Int
-  let fewSize: Int
+  private(set) var size: Int
+  private(set) var fewSize: Int
   /// What `few` holds, in words.
   let fewText: String
   /// Collections of any one element, but of more elements only from a few.
@@ -18,6 +18,22 @@ struct SilDomain {
   var isComplete = false
   /// Whether a tag chose the values, so that none may be left out.
   var isPinned = false
+  /// The operator that makes the value that each member stands for, when that needs memory.
+  var maker: String?
+  /// The earlier arguments whose object this argument can be too.
+  private(set) var repeats: [Int] = []
+  /// Limits that also hold for `few`.
+  var keptLimits: [String] = []
+
+  /// Also takes what an earlier argument is, so that two arguments can be one object.
+  mutating func repeatArguments(_ places: [Int]) {
+    guard !places.isEmpty else { return }
+    let set = "{\(places.map { "[argument |-> \($0 + 1)]" }.joined(separator: ", "))}"
+    (all, few) = ("(\(all) \\cup \(set))", "(\(few) \\cup \(set))")
+    size += places.count
+    fewSize += places.count
+    repeats = places
+  }
 }
 
 let silValueModule = #"""

@@ -7,7 +7,7 @@ let silLibraryModule = [
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
   silGeometryModule,
   silSortingModule, silUnorderedModule, silFoundationModule, silValueModule,
-  silCallbackModule, "\n====\n",
+  silCallbackModule, silObjectModule, "\n====\n",
 ].joined(separator: "\n")
 
 struct SilModel {
@@ -300,6 +300,7 @@ private final class SilValues {
   private var sets = 0
   private var visiting: Set<String> = []
   private var binders = 0
+  private var operators = 0
   private let functions: [String: SilFunction]
   private let starts: [String: [SilFunction]]
   private let lowered: Set<String>
@@ -308,14 +309,22 @@ private final class SilValues {
   private let rung: SilRung
   /// Whether plain values take only a few samples too on the last rung.
   private let reducesPlainValues: Bool
+  /// Objects that code outside can read, or nil when calls can't take objects.
+  let readable: SilReadableObjects?
+  /// Classes whose objects some call can take from the start.
+  private(set) var objects: Set<String> = []
+  /// The inits that make objects for calls.
+  private(set) var makers: [SilFunction] = []
   private(set) var canNarrow = false
   /// How many types the values are being chosen inside of.
   private var depth = 0
 
   init(
     _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
-    imported: Set<String>, strings: Int, rung: SilRung, reducesPlainValues: Bool
+    imported: Set<String>, strings: Int, rung: SilRung, reducesPlainValues: Bool,
+    readable: SilReadableObjects?
   ) {
+    self.readable = readable
     self.rung = rung
     self.reducesPlainValues = reducesPlainValues
     self.strings = strings
@@ -341,8 +350,19 @@ private final class SilValues {
     self.lowered = lowered
   }
 
-  func parameter(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
-    do { return reduce(try argument(type, isBeforeCalls), type) } catch let error
+  func parameter(
+    _ type: String, isBeforeCalls: Bool, takesObjects: Bool = false
+  ) throws -> SilDomain {
+    do {
+      if takesObjects, readable == nil, findObject(in: type, module.nominals) != nil {
+        throw SilError(
+          description:
+            "passing an object is not translated yet together with async calls, @refines, @view or a rule that compares objects"
+        )
+      }
+      let made = takesObjects ? try prepared(type, isBeforeCalls) : nil
+      return reduce(try made ?? argument(type, isBeforeCalls), type)
+    } catch let error
       as SilError
     {
       let reason = error.description == unknown(type).description ? "" : ": \(error.description)"
@@ -361,7 +381,8 @@ private final class SilValues {
     else { return made }
     return SilDomain(
       all: made.few, few: made.few, size: made.fewSize, fewSize: made.fewSize,
-      fewText: made.fewText, limits: ["only \(made.fewText)"], needs: made.needs)
+      fewText: made.fewText, limits: made.keptLimits + ["only \(made.fewText)"],
+      needs: made.needs, maker: made.maker)
   }
 
   private func isLeaf(_ type: String) -> Bool {
@@ -398,7 +419,8 @@ private final class SilValues {
     var result = SilDomain(
       all: all, few: made.few == made.all ? all : name(made.few), size: made.size,
       fewSize: made.fewSize, fewText: made.fewText, some: made.some, limits: made.limits,
-      needs: made.needs, isComplete: made.isComplete, isPinned: made.isPinned)
+      needs: made.needs, isComplete: made.isComplete, isPinned: made.isPinned, maker: made.maker,
+      keptLimits: made.keptLimits)
     if let some = made.some, some.size < made.size {
       result.some = (name(some.set), some.size, some.limit)
     }
@@ -498,6 +520,186 @@ private final class SilValues {
       !module.nominals.canHoldObjects(type)
     else { return nil }
     do { return try domain(type, isBeforeCalls: true) } catch is SilError { return nil }
+  }
+
+  /// Recipes for a value that is an object or holds one, or nil for any other type. The operator in
+  /// `maker` carries a recipe out when the call is made.
+  private func prepared(_ type: String, _ isBeforeCalls: Bool) throws -> SilDomain? {
+    let type = canonicalType(type)
+    guard module.callback(type) == nil, let object = findObject(in: type, module.nominals) else {
+      return nil
+    }
+    if type.hasPrefix("Optional<") {
+      guard let part = try prepared(silArguments(type)[0], isBeforeCalls), let maker = part.maker
+      else { return nil }
+      return SilDomain(
+        all: "SilOptionals(\(part.all))", few: "SilOptionals(\(part.few))", size: part.size + 1,
+        fewSize: part.fewSize + 1, fewText: "nil, \(part.fewText)", limits: part.limits,
+        needs: part.needs, maker: try define("SilNew", silOptionalRecipeOperator(maker)))
+    }
+    guard let nominal = module.nominals[type], !nominal.isForeign, nominal.kind != .enumeration
+    else { throw SilError(description: "it holds a \(object), and only a struct can do that yet") }
+    let key = "\(isBeforeCalls ? "before calls " : "")object \(type)"
+    if let known = samples[key] { return known }
+    let isObject = nominal.kind == .object
+    let isInside = visiting.contains(type)
+    if isInside, !isObject || isBeforeCalls {
+      throw SilError(description: "\(type) contains itself")
+    }
+    if isObject { try checkClass(nominal, type) }
+    let places = isObject && !isBeforeCalls ? readable?.places[type] ?? [] : []
+    let limit = rung == .all ? silObjectLimit : 2
+    var pool: String?
+    if isObject, !isBeforeCalls {
+      pool = pools[type] ?? "made\(pools.count + 1)"
+      pools[type] = pool
+    }
+    let known = pool.map { "(\(([$0] + places.map(\.set)).joined(separator: " \\cup ")))" }
+    let old = "{[known |-> silOne] : silOne \\in 1..\(limit + 1)}"
+    if isInside, let known {
+      return SilDomain(
+        all: old, few: old, size: limit + 1, fewSize: limit + 1, fewText: "objects of \(type)",
+        maker: try define("SilOld") {
+          "\($0)(recipe, g, h) == SilKnown(recipe.known, \(known), g, h)"
+        })
+    }
+    visiting.insert(type)
+    defer { visiting.remove(type) }
+    canNarrow = canNarrow || isObject
+    var recipes: [SilRecipe] = []
+    var parts: [SilDomain] = []
+    var refused: [String] = []
+    for start in inits(of: type, nominal) {
+      do {
+        let (recipe, values) = try makeRecipe(start, isBeforeCalls)
+        recipes.append(recipe)
+        parts.append(values)
+        makers.append(start)
+      } catch let error as SilError {
+        let (reason, name) = (error.description, publicName(start))
+        refused.append(reason.hasPrefix(name) ? reason : "\(name): \(reason)")
+      }
+    }
+    if isObject, !recipes.isEmpty || !places.isEmpty { objects.insert(type) }
+    guard !recipes.isEmpty || !places.isEmpty || (pool != nil && returned.contains(type)) else {
+      throw SilError(
+        description: refused.isEmpty
+          ? "every init of \(type) is private or generic" : refused.joined(separator: "; "))
+    }
+    let name = try define("SilNew") {
+      try silRecipeOperator(
+        $0, recipes, isObject: isObject, known: known,
+        isFull: pool.map { "Cardinality(\($0)) >= \(limit)" })
+    }
+    func collect(_ sets: [String]) -> String {
+      "(\((sets + (pool == nil ? [] : [old])).joined(separator: " \\cup ")))"
+    }
+    let oldSize = pool == nil ? 0 : limit + 1
+    var made = SilDomain(
+      all: collect(parts.map(\.all)), few: collect(parts.map(\.few)),
+      size: parts.reduce(oldSize) { $0 + $1.size },
+      fewSize: parts.reduce(oldSize) { $0 + $1.fewSize },
+      fewText: isObject ? "a few objects of \(type)" : "a few samples of \(type)",
+      limits: parts.flatMap(\.limits),
+      needs: isObject && !objects.contains(type)
+        ? [type] : parts.reduce(into: []) { $0.formUnion($1.needs) },
+      maker: name)
+    made.limits += refused.map { "no \(type) from \($0)" }
+    if isObject {
+      let paths = places.map { $0.path.isEmpty ? "the state itself" : $0.path }
+      made.keptLimits = [
+        describeObjects(
+          type, paths, new: recipes.isEmpty ? nil : limit, old: pool == nil ? nil : limit + 1)
+      ]
+      made.limits += made.keptLimits
+    }
+    let sample = named(made)
+    samples[key] = sample
+    return sample
+  }
+
+  private func describeObjects(
+    _ type: String, _ paths: [String], new: Int?, old: Int?
+  ) -> String {
+    var sources: [String] = []
+    if let new { sources.append(old == nil ? "a new object" : "one of up to \(new) new objects") }
+    if let old {
+      let inside =
+        paths.isEmpty ? "" : ", or that code outside reads from \(paths.joined(separator: ", "))"
+      sources.append("one of the first \(old) that earlier calls took or returned\(inside)")
+    }
+    return "\(type) as \(sources.joined(separator: ", or ")), which only these calls change"
+  }
+
+  private func checkClass(_ nominal: SilNominal, _ type: String) throws {
+    if nominal.isActor { throw SilError(description: "\(type) is an actor") }
+    if type.contains("<") { throw SilError(description: "\(type) is a generic class") }
+    let isInherited =
+      nominal.superclass.flatMap { module.nominals[$0] }?.kind == .object
+      || module.nominals.declared.contains { $0.value.superclass == type }
+    if isInherited { throw SilError(description: "\(type) has a superclass or subclasses") }
+  }
+
+  /// The inits that code outside can call. SIL keeps those of a class apart from the code that
+  /// sets up an object.
+  private func inits(of type: String, _ nominal: SilNominal) -> [SilFunction] {
+    let all =
+      nominal.kind == .object
+      ? module.order.compactMap { module.functions[$0] }.filter {
+        $0.name.hasPrefix(type + ".__allocating_init(")
+      } : starts[type] ?? []
+    return all.filter { start in
+      !start.isPrivate && !isGeneric(start) && !start.isAsync
+        && [type, "Optional<\(type)>"].contains(returnedType(start))
+    }
+  }
+
+  private func publicName(_ start: SilFunction) -> String {
+    start.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+  }
+
+  private func makeRecipe(
+    _ start: SilFunction, _ isBeforeCalls: Bool
+  ) throws -> (SilRecipe, SilDomain) {
+    let body = findReachable([start.symbol], in: module)
+    try checkSilConcurrency(body)
+    if let type = openedTypes(body).intersection(standIns).min() {
+      throw SilError(
+        description: "\(start.name) uses the contents of \(type), which is from another module")
+    }
+    let parts = try SilTranslator.parameterTypes(start.type).dropLast().map {
+      let type = removeAttributes($0).type
+      return try prepared(type, isBeforeCalls) ?? argument(type, isBeforeCalls)
+    }
+    let probe = SilTranslator(module)
+    _ = probe.operatorName(start.symbol)
+    try probe.translateReachable()
+    let name = publicName(start)
+    let isOptional = returnedType(start).hasPrefix("Optional<")
+    let values = combine(parts, name) {
+      "[made |-> \"\(name)\", of |-> <<\($0.joined(separator: ", "))>>]"
+    }
+    let recipe = SilRecipe(name: name, makers: parts.map(\.maker)) { [translator] in
+      let usesGlobals = translator.usesGlobals(start.symbol)
+      let usesHeap = translator.usesHeap(start.symbol)
+      let given =
+        translator.operatorArguments(
+          start.symbol, try resultAddresses(start, translator) + $0 + ["0"])
+        + (usesGlobals ? [$1] : []) + (usesHeap ? [$2] : [])
+      return SilRecipe.SilMade(
+        text: "\(translator.operatorName(start.symbol))(\(given.joined(separator: ", ")))",
+        value: returnedValue(start, "call"), isOptional: isOptional, usesGlobals: usesGlobals,
+        usesHeap: usesHeap)
+    }
+    return (recipe, values)
+  }
+
+  /// Names an operator, once for each text.
+  private func define(_ name: String, _ make: (String) throws -> String) throws -> String {
+    operators += 1
+    let name = "\(name)\(operators)"
+    definitions.append(try make(name))
+    return name
   }
 
   /// Before the first call there are no values from earlier calls.
@@ -1514,8 +1716,32 @@ func makeSilModel(
   var translator = SilTranslator(module, allowsOrder: allowsOrder, isDeferring: isDeferring)
   var values = SilValues(
     module, translator, returned: [], opened: opened, imported: imported,
-    strings: stringCount, rung: rung, reducesPlainValues: overlaps)
+    strings: stringCount, rung: rung, reducesPlainValues: overlaps, readable: nil)
   var domains: [[SilDomain]] = []
+  /// Whether a call can take an object, which only the heap and the state after it can show.
+  let canTakeObjects =
+    abstract == nil && !overlaps && !starts.contains(where: module.canOverlap)
+    && !rules.contains { rule in
+      switch tags.properties[shortName(rule)] {
+      case .refines, .view: return true
+      default: return comparesStates(rule) && memory.usesHeap(rule.symbol)
+      }
+    }
+  var readableObjects: SilReadableObjects?
+  if canTakeObjects {
+    var found = SilReadableObjects(module) { function in
+      !isPublicOnly || module.publicNames.contains(function.name)
+    }
+    if let stateType {
+      found.add(stateType, "state", path: "")
+    } else {
+      for global in module.globals where !global.isPrivate && !global.type.hasPrefix("Builtin.") {
+        let field = memory.globalField(global.symbol)
+        found.add(global.type, "G.\(field)", path: field)
+      }
+    }
+    readableObjects = found
+  }
   while true {
     translator = SilTranslator(module, allowsOrder: allowsOrder, isDeferring: isDeferring)
     translator.symmetricCases = symmetricCases
@@ -1525,13 +1751,17 @@ func makeSilModel(
         .subtracting(unmade) : []
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported,
-      strings: stringCount, rung: rung, reducesPlainValues: overlaps)
+      strings: stringCount, rung: rung, reducesPlainValues: overlaps, readable: readableObjects)
     domains = []
     var kept: [SilAction] = []
     for action in actions {
       do {
-        let sets = try action.parameters.map {
-          try values.parameter($0.type, isBeforeCalls: false)
+        let types = action.parameters.map { canonicalType($0.type) }
+        var sets = try types.map {
+          try values.parameter($0, isBeforeCalls: false, takesObjects: true)
+        }
+        for (index, type) in types.enumerated() where sets[index].maker != nil {
+          sets[index].repeatArguments(types[..<index].indices.filter { types[$0] == type })
         }
         kept.append(action)
         domains.append(sets)
@@ -1551,7 +1781,7 @@ func makeSilModel(
         made.insert(returnedType(action.function))
       }
     }
-    let empty = Set(values.pools.keys).subtracting(made)
+    let empty = Set(values.pools.keys).subtracting(made).subtracting(values.objects)
     if empty.isEmpty { break }
     unmade.formUnion(empty)
   }
@@ -1666,6 +1896,11 @@ func makeSilModel(
     if let index = actions.firstIndex(where: {
       $0.function.symbol == contract.target.symbol && $0.parameters.count == count
     }) {
+      guard domains[index].allSatisfy({ $0.maker == nil }) else {
+        throw SilError(
+          description:
+            "\(contract.target.name) has a contract and takes objects, which is not translated yet")
+      }
       return domains[index]
     }
     let isAction =
@@ -1697,7 +1932,9 @@ func makeSilModel(
     do {
       startDomains.append(
         try startParameters(start).map { parameter in
-          do { return try values.parameter(parameter.type, isBeforeCalls: true) } catch let error
+          do {
+            return try values.parameter(parameter.type, isBeforeCalls: true, takesObjects: true)
+          } catch let error
             as SilError
           {
             guard let empty = values.emptyParameter(parameter.type) else { throw error }
@@ -1738,7 +1975,7 @@ func makeSilModel(
     try checkAbstract(abstract.state, calls: calls, leftOut: missing)
   }
 
-  let called = actions.map(\.function) + predicates + targeted + usedStarts
+  let called = actions.map(\.function) + predicates + targeted + usedStarts + values.makers
   if stateType == nil, !isStateless {
     for function in findUncalledMethods(own, called: called, in: module) {
       try leaveOut(function, "is a method that no called function uses")
@@ -1900,27 +2137,36 @@ func makeSilModel(
     }
     return choice
   }
+  let noObjects = pools.filter { values.objects.contains($0.key) }.map { " /\\ \($0.value) = {}" }
+    .joined()
   for (start, sets) in zip(usedStarts, startDomains) {
     let names = sets.indices.map { "p\($0 + 1)" }
     let prefix = choose(start.name, sets).quantify("\\E", names)
     let metatype = silParameters(start).contains { isSilMetatype($0.type) } ? ["0"] : []
-    let made = try call(start, names + metatype, globals: firstGlobals, heap: firstHeap)
+    let ready = SilPreparedCall(
+      names, sets, globals: hasGlobals ? firstGlobals : "0", heap: firstHeap, indent: " ")
+    let made = try call(
+      start, ready.arguments + metatype, globals: ready.globals, heap: ready.heap)
     let value = returnedValue(start, "made")
     let isOptional = returnedType(start) != stateType
     let isMade = "made.k = \"ret\"" + (isOptional ? " /\\ \(value).t = \"some\"" : "")
     var updates = [isMade, "state = \(value)\(isOptional ? ".v" : "")"]
     if hasGlobals {
-      updates.append("G = \(translator.usesGlobals(start.symbol) ? "made.g" : firstGlobals)")
+      updates.append("G = \(translator.usesGlobals(start.symbol) ? "made.g" : ready.globals)")
     }
     if hasHeap {
       updates.append(
-        "H = \(keepsObjects && translator.usesHeap(start.symbol) ? "made.h" : firstHeap)")
+        "H = \(keepsObjects && translator.usesHeap(start.symbol) ? "made.h" : keepsObjects ? ready.heap : firstHeap)"
+      )
+    }
+    updates += pools.filter { values.objects.contains($0.key) }.map {
+      "\($0.value) = \(ready.pool("{}", $0.key))"
     }
     initial.append(
-      "(\(prefix)LET made == \(made) IN \(updates.joined(separator: " /\\ ")))"
+      "(\(prefix)\(ready.text)LET made == \(made) IN \(updates.joined(separator: " /\\ ")))"
     )
     refused.append(
-      "~\(prefix)LET made == \(made) IN \(isMade)")
+      "~\(prefix)\(ready.text)LET made == \(made) IN \(isMade)")
   }
   let canAllFail =
     translator.skipsMemoryPressure
@@ -1931,7 +2177,7 @@ func makeSilModel(
   if let enumStart {
     initial.append(
       "(state \\in \(enumStart.all)" + (hasGlobals ? " /\\ G = \(firstGlobals)" : "")
-        + (hasHeap ? " /\\ H = \(firstHeap)" : "") + ")")
+        + (hasHeap ? " /\\ H = \(firstHeap)" : "") + noObjects + ")")
   }
   if let stateType, canAllFail, enumStart == nil {
     initial.append(
@@ -1941,7 +2187,8 @@ func makeSilModel(
   if isStateless { initial.append("TRUE") }
   if stateType == nil, !isStateless {
     let prefix = bindings.isEmpty ? "" : "\\E " + bindings.joined(separator: ", ") + " : "
-    initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
+    initial.append(
+      prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : "") + noObjects)
   }
   let scheduled = (hasGlobals ? "G" : "0") + ", " + (hasHeap ? "H" : "0")
   let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
@@ -1959,7 +2206,9 @@ func makeSilModel(
   var steps: [String] = []
   var usedNames = Set(tagged.map(shortName))
   /// What is true in the state after a call.
-  func updates(_ function: SilFunction, _ change: SilAction.Change) throws -> [String] {
+  func updates(
+    _ function: SilFunction, _ change: SilAction.Change, globals: String = "G", heap: String = "H"
+  ) throws -> [String] {
     let isTask = isScheduled && function.isAsync
     var updates = isTask ? [] : [#"done.k \in {"ret", "throw"}"#]
     switch change {
@@ -1990,11 +2239,11 @@ func makeSilModel(
       if hasHeap { updates.append(#"H' = IF "h" \in DOMAIN done THEN done.h ELSE H"#) }
     } else {
       if hasGlobals {
-        updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
+        updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = \(globals)")
       }
       if hasHeap {
         updates.append(
-          keepsObjects && translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H")
+          keepsObjects && translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = \(heap)")
       }
     }
     if translator.usesOrder { updates.append("\(silOrderVariable)' \\in \(silOrders)") }
@@ -2019,12 +2268,16 @@ func makeSilModel(
     let arguments = names.isEmpty ? "" : "(\(names.joined(separator: ", ")))"
     let head = name + arguments
     let isTask = isScheduled && function.isAsync
-    var updates = try updates(function, action.change)
+    let ready = SilPreparedCall(
+      names, sets, globals: hasGlobals ? "G" : "0", heap: "H", indent: "\n  ")
+    var updates = try updates(
+      function, action.change, globals: ready.globals, heap: ready.heap)
     for (type, pool) in pools {
+      let known = ready.pool(pool, type)
       updates.append(
         returnedType(function) == type && !action.isReturningState
-          ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
-          : "\(pool)' = \(pool)")
+          ? "\(pool)' = IF done.k = \"ret\" THEN \(known) \\cup {\(returnedValue(function, "done"))} ELSE \(known)"
+          : "\(pool)' = \(known)")
     }
     if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
     if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
@@ -2038,7 +2291,8 @@ func makeSilModel(
     }
     let place = try isolate(action.values(names))
     let invocation = try call(
-      function, action.values(names), children: "SilActive(SilChildren, 0, FALSE, \(place), 0)")
+      function, action.values(ready.arguments), globals: ready.globals, heap: ready.heap,
+      children: "SilActive(SilChildren, 0, FALSE, \(place), 0)")
     if isScheduled {
       guard pools.isEmpty else {
         throw SilError(
@@ -2061,12 +2315,12 @@ func makeSilModel(
       }
     } else {
       body.append(
-        "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
+        "\(head) ==\n  \(ready.text)LET done == \(invocation) IN\n  /\\ "
           + updates.joined(separator: "\n  /\\ "))
       steps.append(prefix + head)
     }
     if let kind {
-      guard sets.allSatisfy({ $0.needs.isEmpty }) else {
+      guard sets.allSatisfy({ $0.needs.isEmpty && $0.maker == nil }) else {
         throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
       }
       let start = isTask ? schedule.starts(name, arguments) : head
@@ -2084,7 +2338,9 @@ func makeSilModel(
       unchanged: (isObject ? ["state"] : []) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
         + (apart.isEmpty ? [] : [silTried]))
   }
-  var starting = ["(\(initial.joined(separator: " \\/ ")))"] + pools.map { "\($0.value) = {}" }
+  var starting =
+    ["(\(initial.joined(separator: " \\/ ")))"]
+    + pools.filter { !values.objects.contains($0.key) }.map { "\($0.value) = {}" }
   if translator.usesOrder { starting.insert("\(silOrderVariable) \\in \(silOrders)", at: 0) }
   if !apart.isEmpty { starting.append("\(silTried) = <<>>") }
   if isScheduled { starting += ["SilStarted = 0", "SilTasks = \(schedule.initialTasks)"] }

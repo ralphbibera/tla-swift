@@ -83,7 +83,7 @@ final class SilPathTests: XCTestCase {
         "swap<A>(_:_:) is generic"
       ),
       (
-        "final class Clerk { func drain(_ a: inout Account) { a = Account(balance: -5) } }",
+        "final class Clerk { private init() {}; func drain(_ a: inout Account) { a = Account(balance: -5) } }",
         "Clerk.drain(_:) takes a Clerk"
       ),
       (

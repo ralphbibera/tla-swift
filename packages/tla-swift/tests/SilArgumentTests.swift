@@ -14,7 +14,9 @@ final class SilArgumentTests: XCTestCase {
     options.loadModule = { model.modules[$0] }
     let start = "NOT COVERED by this result: "
     return (
-      try parallelCheck(options),
+      try checkSilSearch(
+        options, narrowed: model.narrowed.first, check: parallelCheck, isNarrowing: { _ in },
+        bounded: { _ in }),
       model.notes.filter { $0.hasPrefix(start) }.map { String($0.dropFirst(start.count)) }
     )
   }
@@ -105,5 +107,135 @@ final class SilArgumentTests: XCTestCase {
       of: "START", with: "isTapping = true; defer { isTapping = false }")
     XCTAssertEqual(try check(broken).result.violation?.trace.count, 3)
     XCTAssertEqual(try check(correct).result.status, .success)
+  }
+
+  private let counter = """
+    final class Counter {
+      private(set) var n: Int
+      init(n: Int) { self.n = n }
+      init?(text: String) { if text.isEmpty { return nil }; n = 9 }
+      func up() { n += 1 }
+    }
+
+    """
+
+  func testObjectsAreMadeByEachInit() throws {
+    for (parameter, body) in [
+      ("Counter", "n = c.n"), ("Counter?", "n = c?.n ?? 0"),
+      ("Pair", "if c.isOn { n = c.counter.n }"),
+    ] {
+      let source =
+        counter + "struct Pair { let counter: Counter; var isOn = false }\n"
+        + "func f(_ c: \(parameter)) { \(body) }"
+      for value in [3, 9] {
+        let found = try check(source, rule: "n != \(value)")
+        XCTAssertEqual(found.result.violation?.name, "ok", "\(parameter) \(value)")
+      }
+      XCTAssertEqual(try check(source, rule: "n < 10").result.status, .success, parameter)
+    }
+  }
+
+  func testOneObjectIsTwoArguments() throws {
+    let source = counter + "func f(_ a: Counter, _ b: Counter) { a.up(); if a.n == b.n { n = 1 } }"
+    XCTAssertEqual(
+      try check(source, rule: "n == 0").result.violation?.trace.last?.action, "f")
+    let distinct =
+      counter + "func f(_ a: Counter, _ b: Counter) { if a !== b { n = a === b ? 1 : 0 } }"
+    XCTAssertEqual(try check(distinct, rule: "n == 0").result.status, .success)
+  }
+
+  func testAnObjectOfAnEarlierCallIsPassedAgain() throws {
+    let source = counter + "func f(_ c: Counter) { if c.n < 5 { c.up() }; n = c.n }"
+    XCTAssertEqual(try check(source, rule: "n != 5").result.violation?.trace.count, 3)
+    XCTAssertEqual(try check(source, rule: "n < 10").result.status, .success)
+  }
+
+  func testAnObjectThatOnlyTheProgramHasIsNotPassed() throws {
+    let source = """
+      final class Item { init() {} }
+      final class Shop {
+        ACCESS let own = Item()
+        private(set) var isOwn = false
+        init() {}
+        func buy(_ item: Item) { isOwn = item === own }
+        func trade(_ other: Shop) { if other === self { isOwn = true } }
+      }
+      /// @always
+      func ok(_ shop: Shop) -> Bool { !shop.isOwn }
+      """
+    let hidden = source.replacingOccurrences(of: "ACCESS", with: "private")
+      .replacingOccurrences(of: "if other === self { isOwn = true }", with: "")
+    XCTAssertEqual(try check(hidden).result.status, .success)
+    let readable = hidden.replacingOccurrences(of: "private let", with: "let")
+    XCTAssertEqual(try check(readable).result.violation?.trace.count, 2)
+    let itself = source.replacingOccurrences(of: "ACCESS", with: "private")
+    XCTAssertEqual(try check(itself).result.violation?.trace.count, 2)
+  }
+
+  func testTheObjectsThatAreTriedAreNamed() throws {
+    let result = try check(
+      """
+      final class Item { init() {} }
+      var last: Item?
+      func keep(_ item: Item) { last = item }
+      """, rule: "true")
+    XCTAssertEqual(
+      result.notes,
+      [
+        "other values of keep(_:), tried with Item as one of up to 3 new objects, or one of the first 4 that earlier calls took or returned, or that code outside reads from last, which only these calls change"
+      ])
+  }
+
+  func testObjectsThatCannotBeMadeAreRefusedByName() throws {
+    let result = try check(
+      """
+      class Animal { var n = 0; init() {} }
+      final class Dog: Animal {}
+      final class Hidden { private init() {} }
+      final class Item { var n = 1; init() {} }
+      actor Clerk { init() {} }
+      enum Slot { case empty, full(Item) }
+      func step() { n = 1 }
+      func a(_ x: Dog) { n = 2 }
+      func b(_ x: Hidden) { n = 2 }
+      func c(_ x: [Item]) { n = 2 }
+      func d(_ x: Slot) { n = 2 }
+      func e(_ x: Clerk) { n = 2 }
+      """, rule: "n < 2")
+    XCTAssertEqual(result.result.status, .success)
+    let unknown = "and tla-swift doesn't know which values to try:"
+    XCTAssertEqual(
+      result.notes,
+      [
+        "a(_:) takes a Dog, \(unknown) Dog has a superclass or subclasses",
+        "b(_:) takes a Hidden, \(unknown) every init of Hidden is private or generic",
+        "c(_:) takes a Array<Item>, \(unknown) it holds a Item, and only a struct can do that yet",
+        "d(_:) takes a Slot, \(unknown) it holds a Item, and only a struct can do that yet",
+        "e(_:) takes a Clerk, \(unknown) Clerk is an actor",
+      ])
+  }
+
+  func testOverlappingAccessesStopTheProgram() throws {
+    let source = """
+      final class Box { var v = 0; init() {} }
+      func flip(_ a: Box, _ b: Box) { GUARD swap(&a.v, &b.v) }
+      """
+    let broken = try check(source.replacingOccurrences(of: "GUARD", with: ""), rule: "true")
+    XCTAssertEqual(
+      broken.result.failure?.message.contains("Swift traps: overlapping accesses to v"), true)
+    let correct = try check(
+      source.replacingOccurrences(of: "GUARD", with: "if a !== b {") + "}", rule: "true")
+    XCTAssertEqual(correct.result.status, .success)
+    let closure = try check(
+      """
+      func step() { n = 1 }
+      private func hold(_ x: inout Int, _ body: () -> Void) { body(); x = 1 }
+      func go() { hold(&n) { n = 5 } }
+      """, rule: "true")
+    XCTAssertEqual(
+      closure.notes,
+      [
+        "go(): hold(_:_:) is given n by address and also uses it directly, which Swift can stop at"
+      ])
   }
 }

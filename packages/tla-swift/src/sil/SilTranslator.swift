@@ -741,6 +741,12 @@ final class SilTranslator {
     var made = 10_000_000
     /// For each block that lends a value, how the function goes on afterwards.
     var resumptions: [(label: String, text: String)] = []
+    /// The accesses that Swift checks when the program runs, by the number of each.
+    private var accesses: [(id: Int, place: Place, isChanging: Bool)] = []
+    /// The values from other blocks that this block knows.
+    private var namesOutside: Set<String> = []
+    private var openedHere: Set<Int> = []
+    private var accessesBefore: [String: [(id: Int, place: Place, isChanging: Bool)]] = [:]
 
     let version: Version
 
@@ -950,6 +956,9 @@ final class SilTranslator {
           return false
         }
         output = ""
+        accesses = accessesBefore[block.label] ?? []
+        openedHere = []
+        namesOutside = isEntry ? [] : Set(inputs(block.label))
         do {
           try translate(block)
         } catch let error as SilError
@@ -962,6 +971,9 @@ final class SilTranslator {
           if !isExpected { owner.didDefer = true }
           output =
             "Assert(FALSE, \"\(isExpected ? "tla-swift can't model " : silReachedMessage)\(message)\")"
+        }
+        for target in targets(block) where accessesBefore[target] == nil {
+          accessesBefore[target] = accesses
         }
         let parameters = isEntry ? head : block.parameters.map { "v\($0.id)" } + inputs(block.label)
         let name = isEntry ? prefix : "\(prefix)_\(block.label)"
@@ -1845,6 +1857,10 @@ final class SilTranslator {
       let text = instruction.text
       let ids = instruction.operands
       let id = instruction.results.first ?? -1
+      if instruction.name == "end_access" { accesses.removeAll { $0.id == ids[0] } }
+      if instruction.name == "begin_access", text.contains("[dynamic]") {
+        try open(id, try place(ids[0]), isChanging: !text.hasPrefix("[read]"))
+      }
       if SilTranslator.ignored.contains(instruction.name) { return }
       if instruction.name.hasPrefix("struct"),
         text.contains("#Substring.") || text.hasPrefix("$Substring ")
@@ -2409,6 +2425,32 @@ final class SilTranslator {
       return .constant("\"\(type)\"")
     }
 
+    /// Swift stops when two accesses to one variable or property overlap and one of them changes it.
+    private func open(_ id: Int, _ place: Place, isChanging: Bool) throws {
+      for other in accesses where isChanging || other.isChanging {
+        guard other.place.root == place.root,
+          let (name, object) = checkedStorage(place),
+          let (otherName, otherObject) = checkedStorage(other.place), name == otherName
+        else { continue }
+        guard object == otherObject || openedHere.contains(other.id)
+          || namesOutside.contains(otherObject)
+        else { throw fail("overlapping accesses to \(name) are not translated yet") }
+        let isSame = object == otherObject ? "TRUE" : "\(object) = \(otherObject)"
+        output += "IF \(isSame) THEN SilTrap(\"overlapping accesses to \(name)\") ELSE\n  "
+      }
+      accesses.append((id, place, isChanging))
+      openedHere.insert(id)
+    }
+
+    /// The global variable, or the stored property and its object, that an access is checked for.
+    private func checkedStorage(_ place: Place) -> (name: String, object: String)? {
+      switch (place.root, place.steps.first, place.steps.dropFirst().first) {
+      case ("g", .field(let name), _): return (name, "")
+      case ("h", .index(let object), .field(let name)): return (name, object)
+      default: return nil
+      }
+    }
+
     func existentialTag(_ type: String) throws -> String {
       guard !type.contains("@opened"), !type.contains("\""), !type.hasPrefix("Optional<"),
         owner.module.nominals[type]?.kind != .object
@@ -2859,17 +2901,29 @@ final class SilTranslator {
       let used = called.getters.reduce(into: owner.globalsUsed(symbol)) {
         $0.formUnion(owner.globalsUsed($1))
       }
-      for argument in arguments {
+      let inside = called.closures.values.flatMap(\.all).map(\.target)
+      let parameterTypes = SilTranslator.parameterTypes(target.type)
+      let resultAddresses = entry.parameters.count - parameterTypes.count
+      for (index, argument) in arguments.enumerated() {
+        // A closure can read what its caller only reads.
+        let isReadOnly =
+          parameterTypes.indices.contains(index - resultAddresses)
+          && parameterTypes[index - resultAddresses].contains("@in_guaranteed")
+        let closures = inside.filter { !isReadOnly || owner.canChangeState($0) }
         guard case .address(let place) = try self.symbol(argument), place.root == "g",
-          case .field(let name) = place.steps.first, used.contains(name)
+          case .field(let name) = place.steps.first,
+          used.contains(name)
+            || closures.contains(where: { owner.globalsUsed($0).contains(name) })
         else { continue }
         throw fail(
           "\(target.name) is given \(name) by address and also uses it directly, which Swift can stop at"
         )
       }
-      let parameterTypes = SilTranslator.parameterTypes(target.type)
-      let resultAddresses = entry.parameters.count - parameterTypes.count
-      let usedFields = usesHeap ? owner.objectFieldsUsed(symbol) : []
+      let usedFields =
+        usesHeap
+        ? inside.reduce(into: owner.objectFieldsUsed(symbol)) {
+          $0.formUnion(owner.objectFieldsUsed($1))
+        } : []
       for (index, argument) in arguments.enumerated() where index >= resultAddresses {
         guard index < entry.parameters.count,
           parameterTypes[index - resultAddresses].contains("@inout"),
@@ -4272,6 +4326,7 @@ final class SilTranslator {
     "strong_retain",
     "strong_release", "end_access", "dealloc_stack", "destroy_addr", "destroy_value", "end_borrow",
     "alloc_global", "fix_lifetime", "dealloc_existential_box", "dealloc_box", "set_deallocating",
+    "dealloc_partial_ref",
   ]
 }
 

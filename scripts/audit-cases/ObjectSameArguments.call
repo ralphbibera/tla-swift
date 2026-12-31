@@ -1,0 +1,1 @@
+let a = Account(); move(a, a); print(ok())
