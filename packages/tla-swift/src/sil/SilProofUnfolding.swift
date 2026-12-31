@@ -1,3 +1,5 @@
+import Foundation
+
 /// A value during a call, split into parts that the prover can compare by themselves.
 indirect enum UnfoldedValue {
   case bool(Bool)
@@ -10,6 +12,20 @@ indirect enum UnfoldedValue {
   /// A field that a trapped call doesn't have. Nothing can use it, only pass it on.
   case missing
   case array(UnfoldedArray)
+}
+
+/// Loops that are followed turn by turn. A path that takes more turns ends without an answer.
+struct UnrolledLoops {
+  let names: Set<String>
+  let most: Int
+}
+
+/// A path on which a goal may not hold, with the values that it is about.
+struct UnfoldedFailure {
+  let arguments: [UnfoldedValue]
+  let bounds: [(name: String, set: String)]
+  let path: UnfoldedPath
+  let ending: String
 }
 
 typealias UnfoldedOutcome = (value: UnfoldedValue, path: UnfoldedPath)
@@ -30,6 +46,13 @@ struct UnfoldedPath {
   var reads: [Int: [(position: UnfoldedValue, value: UnfoldedValue)]] = [:]
   var elementFacts: [UnfoldedElementFact] = []
   var equalArrays: [(UnfoldedArray, UnfoldedArray)] = []
+  /// The loop whose next turn starts here, with the values it starts with.
+  var ended: (loop: String, values: [String: UnfoldedValue])?
+  /// The loops that the first of two compared functions ran, and how many have a partner.
+  var loopRuns: [UnfoldedLoopRun] = []
+  var pairedRuns = 0
+  /// How many turns of loops that are followed one by one the path has taken.
+  var turns = 0
 
   func formula(ending: String) -> String {
     var facts: [String] = []
@@ -68,18 +91,31 @@ final class SilProofUnfolder {
   private let objects: [String: Set<String>]
   /// For each loop that the current path is in, the values that its turns end with.
   private var turns: [String: [[String: UnfoldedValue]]] = [:]
-  private var required: [String] = []
+  var required: [String] = []
   private var quotients: [String: (dividend: String, divisor: String)] = [:]
   /// The values that each loop on the current path started with.
   private var entries: [String: Values] = [:]
   var bases: [UnfoldedBase] = []
   private var isInRange = false
+  /// The names that each name for one of a few can stand for.
+  private var members: [String: Set<String>] = [:]
+  /// The parts of each text that is made of others.
+  private var texts: [String: [String]] = [:]
+  private let lockstep: SilLockstep?
+  private let unrolled: UnrolledLoops?
+  /// What `unfold` puts before its formula.
+  private var bounds: [String] = []
+  /// How many elements an array has at most, if they are values of their own.
+  private var mostElements: Int?
   /// Each sum as a constant and how often it holds each other term.
   private var sums: [String: (constant: Int, terms: [(text: String, count: Int)])] = [:]
 
   init(
-    _ definitions: [Definition], loops: [String: String], objects: [String: Set<String>]
+    _ definitions: [Definition], loops: [String: String], objects: [String: Set<String>],
+    lockstep: SilLockstep? = nil, unrolled: UnrolledLoops? = nil
   ) {
+    self.lockstep = lockstep
+    self.unrolled = unrolled
     self.loops = loops
     self.objects = objects
     operators = Dictionary(definitions.map { ($0.name, $0) }) { first, _ in first }
@@ -88,7 +124,7 @@ final class SilProofUnfolder {
   /// Each integer that a theorem is about is an `Int` of Swift. `isInRange` says so, which a rule
   /// with sums of its own needs and which makes other theorems harder for Z3.
   func unfold(_ goal: Expression, isInRange: Bool) throws -> String {
-    usedNames = []
+    (usedNames, members, texts) = ([], [:], [:])
     splits = 0
     required = []
     bases = []
@@ -117,9 +153,54 @@ final class SilProofUnfolder {
       }
     }
     formulas = required + formulas
-    if formulas.isEmpty { return "TRUE" }
-    let formula = formulas.joined(separator: "\n  /\\ ")
-    return bounds.isEmpty ? formula : "\\A \(bounds.joined(separator: ", ")) :\n  \(formula)"
+    self.bounds = bounds
+    return formulas.isEmpty ? "TRUE" : bounded(formulas.joined(separator: "\n  /\\ "))
+  }
+
+  /// A formula about the same values as the last goal.
+  func bounded(_ formula: String) -> String {
+    bounds.isEmpty ? formula : "\\A \(bounds.joined(separator: ", ")) :\n  \(formula)"
+  }
+
+  /// The paths on which the goal may not hold.
+  func findFailures(_ goal: Expression, mostElements: Int) throws -> [UnfoldedFailure] {
+    isInRange = true
+    self.mostElements = mostElements
+    var starts: [(Values, UnfoldedPath)] = [([:], UnfoldedPath())]
+    var bounds: [String] = []
+    if goal.kind == .forall { starts = try makeStart(goal, UnfoldedPath(), &bounds) }
+    let limited = bounds.filter { $0.hasSuffix(" \\in Int") }.flatMap {
+      limits(String($0.dropLast(" \\in Int".count)))
+    }
+    let known = bounds.map { bound in
+      let parts = bound.components(separatedBy: " \\in ")
+      return (name: parts[0], set: parts[1])
+    }
+    let body = goal.kind == .forall ? goal.body ?? goal : goal
+    var found: [UnfoldedFailure] = []
+    for (values, path) in starts {
+      var path = path
+      path.steps += limited
+      let arguments = goal.bounds.compactMap { $0.pattern.name.flatMap { values[$0] } }
+      for (value, path) in try evaluate(body, values, path) {
+        if case .bool(true) = value { continue }
+        found.append(
+          UnfoldedFailure(
+            arguments: arguments, bounds: known, path: path, ending: try text(value)))
+      }
+    }
+    return found
+  }
+
+  /// What the goal says about the given values. Nil when that takes too many turns to tell.
+  func compute(_ goal: Expression, _ arguments: [UnfoldedValue]) throws -> Bool? {
+    let names = goal.bounds.compactMap(\.pattern.name)
+    let values = Dictionary(zip(names, arguments)) { first, _ in first }
+    splits = 0
+    let body = goal.kind == .forall ? goal.body ?? goal : goal
+    let outcomes = try evaluate(body, values, UnfoldedPath())
+    guard outcomes.count == 1, case .bool(let isTrue) = outcomes[0].value else { return nil }
+    return isTrue
   }
 
   private func refuse(_ expression: Expression) -> SilError {
@@ -149,6 +230,10 @@ final class SilProofUnfolder {
       let made = fresh(name)
       bounds.append("\(made) \\in BOOLEAN")
       return [(.truth(made, isNegated: false), path)]
+    case .identifier where set.name == "STRING":
+      let made = fresh(name)
+      bounds.append("\(made) \\in STRING")
+      return [(.atom(made, isInteger: false), path)]
     case .recordSet:
       let parts = set.fields.map { ("\(name)_\($0.name)", $0.value) }
       return try makeParts(parts, path, &bounds).map { items, path in
@@ -166,11 +251,20 @@ final class SilProofUnfolder {
         path.steps.append(.assume("(\(form) = \"form\(index)\")"))
         return try makeValues(name, of: part, path, &bounds)
       }
+    case .apply where set.operatorName == "Array" && mostElements != nil:
+      return try (0...(mostElements ?? 0)).flatMap { count -> [Outcome] in
+        let parts = (0..<count).map { (name: "\(name)_\(count)_\($0)", set: set.args[0]) }
+        return try makeParts(parts, path, &bounds).map { (.tuple($0), $1) }
+      }
     case .apply where set.operatorName == "Array" && set.args.count == 1:
       let end = fresh("\(name)_count")
       bounds.append("\(end) \\in Int")
       var path = path
       path.steps.append(.assume("(0 <= \(end))"))
+      if isInRange {
+        // Each element takes at least a byte, and no memory holds this many.
+        path.steps.append(.assume("(\(end) < 4294967296 * 1073741824)"))
+      }
       let base = addBase(.any(name: name, set: set.args[0]))
       let array = UnfoldedArray(
         base: base, start: zero(), end: .atom(end, isInteger: true))
@@ -191,6 +285,7 @@ final class SilProofUnfolder {
         let made = fresh(name)
         bounds.append("\(made) \\in {\(tags.joined(separator: ", "))}")
         value = .atom(made, isInteger: false)
+        members[made] = Set(tags)
       }
       return [(isRecord ? .record([("t", value)]) : value, path)]
     default: throw refuse(set)
@@ -271,7 +366,13 @@ final class SilProofUnfolder {
         guard let definition = operators[name], definition.params.isEmpty else {
           throw refuse(expression)
         }
-        if loops[name] != nil {
+        if let unrolled, unrolled.names.contains(name) {
+          var path = path
+          path.turns += 1
+          if path.turns <= unrolled.most { pending.append((definition.body, [:], path)) }
+        } else if let lockstep, lockstep.loops[name] != nil {
+          found += try runCompared(definition, [:], path, lockstep)
+        } else if loops[name] != nil {
           found += try runLoop(definition, [:], path)
         } else {
           pending.append((definition.body, [:], path))
@@ -315,7 +416,13 @@ final class SilProofUnfolder {
           }
         }
         for (given, path) in known {
-          if Self.isElementLoop(definition.name) {
+          if let unrolled, unrolled.names.contains(definition.name) {
+            var path = path
+            path.turns += 1
+            if path.turns <= unrolled.most { pending.append((definition.body, given, path)) }
+          } else if let lockstep, lockstep.loops[definition.name] != nil {
+            found += try runCompared(definition, given, path, lockstep)
+          } else if Self.isElementLoop(definition.name) {
             found += try runElements(definition, given, path)
           } else if loops[definition.name] != nil {
             found += try runLoop(definition, given, path)
@@ -353,7 +460,9 @@ final class SilProofUnfolder {
       let text = expression.text ?? "\(Int(expression.value))"
       return [(.atom(text, isInteger: true), path)]
     case .string:
-      let text = printerFormatString(expression.stringValue ?? "")
+      // Swift calls strings equal that write the same characters with other codes.
+      let text = printerFormatString(
+        (expression.stringValue ?? "").precomposedStringWithCanonicalMapping)
       return [(.atom(text, isInteger: false), path)]
     case .identifier:
       guard let known = values[expression.name ?? ""] else { throw refuse(expression) }
@@ -405,7 +514,10 @@ final class SilProofUnfolder {
     var known: [([UnfoldedValue], UnfoldedPath)] = [([], path)]
     for expression in expressions {
       known = try known.flatMap { items, path in
-        try evaluate(expression, values, path).map { (items + [$0], $1) }
+        try evaluate(expression, values, path).map { value, path in
+          try requireValue(path)
+          return (items + [value], path)
+        }
       }
     }
     return known
@@ -431,6 +543,8 @@ final class SilProofUnfolder {
       }
     }
     return try evaluateAll(args, values, path).flatMap { items, path -> [Outcome] in
+      if name == "\\o", let joined = joinTexts(items, path) { return [joined] }
+      if name == "SilStringLess", items.count == 2 { return [try compareTexts(items, path)] }
       if ["Len", "Head", "Tail", "Append", "SubSeq", "\\o"].contains(name) {
         return try evaluateSequence(name, items, path)
       }
@@ -442,6 +556,60 @@ final class SilProofUnfolder {
       guard let made = try combine(name, items) else { throw refuse(expression) }
       return [(made, path)]
     }
+  }
+
+  /// Texts one after the other. The prover knows only that equal parts make equal texts.
+  private func joinTexts(_ items: [UnfoldedValue], _ path: UnfoldedPath) -> Outcome? {
+    var parts: [String] = []
+    for item in items {
+      guard case .atom(let text, false) = item else { return nil }
+      for part in texts[text] ?? [text] where part != "\"\"" {
+        if part.hasPrefix("\""), let last = parts.last, last.hasPrefix("\"") {
+          parts[parts.count - 1] =
+            (last.dropLast() + part.dropFirst())
+            .precomposedStringWithCanonicalMapping
+        } else {
+          parts.append(part)
+        }
+      }
+    }
+    if parts.count < 2 { return (.atom(parts.first ?? "\"\"", isInteger: false), path) }
+    let key = parts.joined(separator: " \\o ")
+    var path = path
+    let name = path.names[key] ?? fresh("text")
+    if path.names[key] == nil {
+      path.names[key] = name
+      texts[name] = parts
+      path.steps.append(.any(name, set: nil))
+    }
+    return (.atom(name, isInteger: false), path)
+  }
+
+  /// Whether one text comes before another. Exactly one of `a < b`, `b < a` and `a = b` holds.
+  private func compareTexts(_ items: [UnfoldedValue], _ path: UnfoldedPath) throws -> Outcome {
+    guard case .atom(let left, false) = items[0], case .atom(let right, false) = items[1] else {
+      throw refuseArray()
+    }
+    if left == right { return (.bool(false), path) }
+    if left.hasPrefix("\""), right.hasPrefix("\"") {
+      throw SilError(description: "a proof can't order two texts of the code yet")
+    }
+    var path = path
+    func order(_ first: String, _ second: String) -> String {
+      let key = "\(first) before \(second)"
+      if let known = path.names[key] { return known }
+      let name = fresh("before")
+      path.names[key] = name
+      path.steps.append(.any(name, set: "BOOLEAN"))
+      return name
+    }
+    let isKnown = path.names["\(left) before \(right)"] != nil
+    let (one, other) = (order(left, right), order(right, left))
+    if !isKnown {
+      path.steps.append(.assume("(\(one) => ~\(other))"))
+      path.steps.append(.assume("((~\(one) /\\ ~\(other)) <=> \(left) = \(right))"))
+    }
+    return (.truth(one, isNegated: false), path)
   }
 
   /// The later operands count only on the paths where the earlier ones don't settle the answer.
@@ -554,6 +722,7 @@ final class SilProofUnfolder {
 
   /// The path where the condition is true and the one where it is false.
   func split(_ outcome: Outcome) throws -> [(Bool, UnfoldedPath)] {
+    try requireValue(outcome.path)
     switch outcome.value {
     case .bool(let isTrue): return [(isTrue, outcome.path)]
     case .truth(let text, let isNegated):
@@ -572,8 +741,16 @@ final class SilProofUnfolder {
     }
   }
 
+  /// The next turn of a loop must be the last thing that a turn does.
+  private func requireValue(_ path: UnfoldedPath) throws {
+    guard path.ended == nil else {
+      throw SilError(description: "a loop is used in a way that proofs can't follow yet")
+    }
+  }
+
   /// Gives a long number a name, so that using it twice doesn't copy it.
   private func share(_ outcome: Outcome) throws -> [Outcome] {
+    try requireValue(outcome.path)
     var path = outcome.path
     switch outcome.value {
     case .bool, .missing: return [outcome]
@@ -682,7 +859,7 @@ final class SilProofUnfolder {
   }
 
   /// Proves what `forgetArray` takes for granted: an array never moves back or ends before it starts.
-  private func requireOrder(
+  func requireOrder(
     _ entry: UnfoldedValue?, _ end: UnfoldedValue, _ path: UnfoldedPath
   ) throws {
     switch end {
@@ -714,9 +891,9 @@ final class SilProofUnfolder {
 
   /// Any values in place of those that a turn can change, or in place of all of them. A value that
   /// changes its form, such as an optional, gets a path for each form.
-  private func forget(
+  func forget(
     _ given: Values, _ definition: Definition, _ changed: Set<String>?, _ unbounded: Set<String>,
-    _ forms: [String: [UnfoldedValue]], _ path: UnfoldedPath
+    _ forms: [String: [UnfoldedValue]], _ path: UnfoldedPath, known: [String: UnfoldedValue] = [:]
   ) throws -> [(Values, UnfoldedPath)] {
     func forgetAll(
       _ parts: [(place: String, value: UnfoldedValue)], _ isGone: Bool, _ path: UnfoldedPath
@@ -735,6 +912,7 @@ final class SilProofUnfolder {
     func forget(
       _ value: UnfoldedValue, _ place: String, _ isGone: Bool, _ path: UnfoldedPath
     ) throws -> [Outcome] {
+      if let value = known[place] { return [(value, path)] }
       let isGone = isGone || changed?.contains(place) != false
       let others = forms[place] ?? []
       return try ([value] + others).flatMap { value -> [Outcome] in
@@ -765,7 +943,7 @@ final class SilProofUnfolder {
           path.steps.append(.any(name, set: "BOOLEAN"))
           return [(.truth(name, isNegated: false), path)]
         case .array(let array):
-          return [try forgetArray(array, place, isGone, changed, path)]
+          return [try forgetArray(array, place, isGone, changed, path, known)]
         }
       }
     }
@@ -781,14 +959,16 @@ final class SilProofUnfolder {
   /// The same stretch of the same base when a turn only moves its ends, or any array.
   private func forgetArray(
     _ array: UnfoldedArray, _ place: String, _ isGone: Bool, _ changed: Set<String>?,
-    _ path: UnfoldedPath
+    _ path: UnfoldedPath, _ known: [String: UnfoldedValue]
   ) throws -> Outcome {
     let isStartGone = isGone || changed?.contains("\(place).start") != false
     let isEndGone = isGone || changed?.contains("\(place).end") != false
     guard isStartGone || isEndGone else { return (.array(array), path) }
     var path = path
     var made = array
-    if isEndGone {
+    if let end = known["\(place).end"] {
+      made.end = end
+    } else if isEndGone {
       let end = fresh("any")
       path.steps.append(.any(end, set: "Int"))
       made.end = .atom(end, isInteger: true)
@@ -796,6 +976,8 @@ final class SilProofUnfolder {
     if isGone {
       made = UnfoldedArray(
         base: addBase(try forgetBase(array)), start: zero(), end: made.end)
+    } else if let start = known["\(place).start"] {
+      made.start = start
     } else if isStartGone {
       let start = fresh("any")
       path.steps.append(.any(start, set: "Int"))
@@ -866,7 +1048,7 @@ final class SilProofUnfolder {
   }
 
   /// Notes the parts that differ at the end of a turn, and the numbers that may not be integers.
-  private func compareTurn(
+  func compareTurn(
     _ place: String, _ before: UnfoldedValue, _ after: UnfoldedValue,
     _ changed: inout Set<String>, _ unbounded: inout Set<String>,
     _ forms: inout [String: [UnfoldedValue]]
@@ -942,7 +1124,7 @@ final class SilProofUnfolder {
     guard formula.kind == .forall, let body = formula.body else {
       return try isTrue(formula, [:], isPossible)
     }
-    usedNames = []
+    (usedNames, members, texts) = ([], [:], [:])
     var bounds: [String] = []
     let starts = try makeStart(formula, UnfoldedPath(), &bounds)
     var choices = bounds.map { bound -> (name: String, values: [UnfoldedValue]) in
@@ -953,6 +1135,9 @@ final class SilProofUnfolder {
           parts[0],
           [0, 1, 2, -1, 3, 10, 100, 1000].map { .atom(silInteger($0), isInteger: true) }
         )
+      }
+      if parts[1] == "STRING" {
+        return (parts[0], ["", "a", "b"].map { .atom("\"\($0)\"", isInteger: false) })
       }
       let tags = parts[1].dropFirst().dropLast().components(separatedBy: ", ")
       return (parts[0], tags.map { .atom($0, isInteger: false) })
@@ -1070,11 +1255,22 @@ final class SilProofUnfolder {
     case "+", "-", "*": return .atom("(\(left) \(name) \(right))", isInteger: isInteger)
     case "%", "\\div":
       let isPositive = number(items[1]).map { $0 > 0 } ?? false
+      if isPositive, let a = number(items[0]), let b = number(items[1]) {
+        // TLA+ rounds down.
+        let rest = (a % b + b) % b
+        return .atom(silInteger(name == "%" ? rest : (a - rest) / b), isInteger: true)
+      }
       let text = "(\(left) \(name) \(right))"
       if name == "\\div", isInteger, isPositive { quotients[text] = (left, right) }
       return .atom(text, isInteger: isInteger && isPositive)
     case "^": return .atom("(\(left) \(name) \(right))", isInteger: false)
     case "<", "<=", ">", ">=":
+      if isPlain(items[0]), let sign = Self.limitSign(right) {
+        return .bool(name.hasPrefix("<") == (sign > 0))
+      }
+      if isPlain(items[1]), let sign = Self.limitSign(left) {
+        return .bool(name.hasPrefix("<") == (sign < 0))
+      }
       guard isInteger, let difference = number(addTerms(left, right, -1)) else {
         return .truth("\(left) \(name) \(right)", isNegated: false)
       }
@@ -1083,6 +1279,20 @@ final class SilProofUnfolder {
         ? difference < 0
         : name == "<=" ? difference <= 0 : name == ">" ? difference > 0 : difference >= 0
       return .bool(isTrue)
+    default: return nil
+    }
+  }
+
+  /// Whether a number is written out and far from the limits of `Int`.
+  private func isPlain(_ value: UnfoldedValue) -> Bool {
+    number(value).map { $0.magnitude < 1 << 53 } ?? false
+  }
+
+  /// Whether the text is the upper or the lower limit of `Int`.
+  private static func limitSign(_ text: String) -> Int? {
+    switch text.filter({ !"() ".contains($0) }) {
+    case "4294967296*2147483648": return 1
+    case "0-4294967296*2147483648", "-4294967296*2147483648", "-2147483648*4294967296": return -1
     default: return nil
     }
   }
@@ -1160,6 +1370,16 @@ final class SilProofUnfolder {
       let areStrings =
         !isInteger && !isOtherInteger && text.hasPrefix("\"") && other.hasPrefix("\"")
       if areNumbers || areStrings { return .bool(areNumbers && number(left) == number(right)) }
+      if members[text]?.contains(other) == false && other.hasPrefix("\"")
+        || members[other]?.contains(text) == false && text.hasPrefix("\"")
+      {
+        return .bool(false)
+      }
+      if (isPlain(left) && Self.limitSign(other) != nil)
+        || (isPlain(right) && Self.limitSign(text) != nil)
+      {
+        return .bool(false)
+      }
       if isInteger, isOtherInteger, let difference = number(addTerms(text, other, -1)) {
         return .bool(difference == 0)
       }

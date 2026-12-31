@@ -429,6 +429,9 @@ extension SilProofUnfolder {
   func evaluateEquality(
     _ left: UnfoldedValue, _ right: UnfoldedValue, _ path: UnfoldedPath
   ) throws -> [(Bool, UnfoldedPath)] {
+    // Nothing is known about an element outside an array, so the path must be impossible.
+    if case .missing = left { return [(false, path)] }
+    if case .missing = right { return [(false, path)] }
     guard containsArray(left) || containsArray(right) else {
       return try split((try compare(left, right), path))
     }
@@ -446,6 +449,21 @@ extension SilProofUnfolder {
     let first = try makeArray(left)
     let second = try makeArray(right)
     if try isSameArray(first, second) { return [(true, path)] }
+    if let size = number(try count(first)), size <= 8, number(try count(second)) == size {
+      var known: [(Bool, UnfoldedPath)] = [(true, path)]
+      for index in 0..<max(size, 0) {
+        known = try known.flatMap { isEqual, path -> [(Bool, UnfoldedPath)] in
+          guard isEqual else { return [(false, path)] }
+          return try read(first, at: try add(first.start, integer(index)), path).flatMap {
+            value, path in
+            try read(second, at: try add(second.start, integer(index)), path).flatMap {
+              try evaluateEquality(value, $0, $1)
+            }
+          }
+        }
+      }
+      return known
+    }
     let isSameSize = try compare(try count(first), try count(second))
     return try split((isSameSize, path)).flatMap {
       isSameSize, path -> [(Bool, UnfoldedPath)] in

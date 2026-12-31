@@ -26,6 +26,7 @@ func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws ->
   let type = canonicalType(type)
   if type == "Int" { return "Int" }
   if type == "Bool" { return "BOOLEAN" }
+  if type == "String" { return "STRING" }
   let refused = SilError(description: "a proof for \(type) is not translated yet")
   guard depth < 64 else { throw refused }
   func domain(_ part: String) throws -> String {
@@ -90,7 +91,7 @@ struct ProofOperators {
     }
     for name in names {
       for word in (words[name] ?? []).sorted() where word.hasPrefix("Sil") || word == "Assert" {
-        guard bodies[word] == nil else { continue }
+        guard bodies[word] == nil, word != "SilStringLess" else { continue }
         let place = name.drop { $0 != "_" }.dropFirst().prefix { $0 != "_" }
         let reason = bodies[name].flatMap { silBetween($0, "can't model ", "\")") }
         throw SilError(
@@ -119,6 +120,25 @@ struct ProofOperators {
 
   private func uses(of name: String) -> Set<String> {
     (words[name] ?? []).filter { bodies[$0] != nil }
+  }
+
+  /// The operators that each loop goes through, by the one that starts a turn.
+  static func findLoops(_ definitions: [String]) throws -> [String: Set<String>] {
+    let names = try definitions.map(readNames)
+    let heads = names.compactMap(\.first)
+    let known = Set(heads)
+    let next = Dictionary(
+      names.compactMap { list in
+        list.first.map { ($0, list.dropFirst().filter(known.contains)) }
+      }
+    ) { $1 }
+    let loops = try findLoopSteps(heads, next, start: nil, in: "the code")
+    for (head, loop) in loops {
+      let function = head.components(separatedBy: "_bb")[0]
+      guard loop.count == 1 || loop.allSatisfy({ $0.components(separatedBy: "_bb")[0] == function })
+      else { throw SilError(description: "recursive calls are not translated for proofs yet") }
+    }
+    return loops
   }
 
   private static func readNames(_ body: String) throws -> [String] {
@@ -696,11 +716,12 @@ final class SilProofMaker {
   /// Refuses what the translation leaves out or only approximates.
   @discardableResult
   func checkBodies(
-    of root: SilFunction, allowsObject: Bool = false, allowsLoops: Bool = false
+    of root: SilFunction, allowsObject: Bool = false, allowsLoops: Bool = false,
+    needsInvariants: Bool = true
   ) throws -> [SilFunction] {
     let bodies = try completedBodies(of: root)
     try requireNoRecursion(bodies)
-    if allowsLoops { try addLoops(of: bodies.filter { !$0.isGlobalAccessor }) }
+    if allowsLoops, needsInvariants { try addLoops(of: bodies.filter { !$0.isGlobalAccessor }) }
     try checkSilConcurrency(bodies)
     for function in bodies {
       func refuse(_ reason: String) -> SilError {

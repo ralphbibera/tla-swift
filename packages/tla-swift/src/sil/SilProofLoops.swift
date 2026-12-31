@@ -1,49 +1,60 @@
+/// The steps that each loop goes through, by the one that starts a turn.
+func findLoopSteps(
+  _ labels: [String], _ next: [String: [String]], start: String?, in name: String
+) throws -> [String: Set<String>] {
+  var loops: [String: Set<String>] = [:]
+  var pending = [Set(labels)]
+  while let region = pending.popLast() {
+    for loop in findCycles(labels, region, next) {
+      let entries = labels.filter { label in
+        loop.contains(label)
+          && (label == start
+            || next.contains { !loop.contains($0.key) && $0.value.contains(label) })
+      }
+      guard entries.count == 1 else {
+        throw SilError(description: "a loop in \(name) can be entered in more than one place")
+      }
+      loops[entries[0]] = loop
+      pending.append(loop.subtracting(entries))
+    }
+  }
+  return loops
+}
+
+/// The groups of steps that can each reach all the others and themselves.
+private func findCycles(
+  _ labels: [String], _ region: Set<String>, _ next: [String: [String]]
+) -> [Set<String>] {
+  func reach(_ start: String) -> Set<String> {
+    var found: Set<String> = []
+    var pending = [start]
+    while let label = pending.popLast() {
+      for target in next[label] ?? [] where region.contains(target) {
+        if found.insert(target).inserted { pending.append(target) }
+      }
+    }
+    return found
+  }
+  let reached = Dictionary(uniqueKeysWithValues: region.map { ($0, reach($0)) })
+  var done: Set<String> = []
+  var cycles: [Set<String>] = []
+  for label in labels where region.contains(label) && !done.contains(label) {
+    guard let forward = reached[label], forward.contains(label) else { continue }
+    let cycle = forward.filter { reached[$0]?.contains(label) == true }
+    done.formUnion(cycle)
+    cycles.append(cycle)
+  }
+  return cycles
+}
+
 /// The loops of a function and what the proof knows at the start of each turn.
 extension SilFunction {
   /// The first block of each loop, in the order of the code.
   func findLoopHeads() throws -> [String] {
-    var heads: Set<String> = []
-    var pending = [Set(blocks.map(\.label))]
+    let labels = blocks.map(\.label)
     let next = Dictionary(uniqueKeysWithValues: blocks.map { ($0.label, targets($0, in: blocks)) })
-    while let region = pending.popLast() {
-      for loop in findCycles(region, next) {
-        let entries = blocks.map(\.label).filter { label in
-          loop.contains(label)
-            && (label == blocks.first?.label
-              || next.contains { !loop.contains($0.key) && $0.value.contains(label) })
-        }
-        guard entries.count == 1 else {
-          throw SilError(description: "a loop in \(name) can be entered in more than one place")
-        }
-        heads.insert(entries[0])
-        pending.append(loop.subtracting(entries))
-      }
-    }
-    return blocks.map(\.label).filter(heads.contains)
-  }
-
-  /// The groups of blocks that can each reach all the others and themselves.
-  private func findCycles(_ region: Set<String>, _ next: [String: [String]]) -> [Set<String>] {
-    func reach(_ start: String) -> Set<String> {
-      var found: Set<String> = []
-      var pending = [start]
-      while let label = pending.popLast() {
-        for target in next[label] ?? [] where region.contains(target) {
-          if found.insert(target).inserted { pending.append(target) }
-        }
-      }
-      return found
-    }
-    let reached = Dictionary(uniqueKeysWithValues: region.map { ($0, reach($0)) })
-    var done: Set<String> = []
-    var cycles: [Set<String>] = []
-    for label in blocks.map(\.label) where region.contains(label) && !done.contains(label) {
-      guard let forward = reached[label], forward.contains(label) else { continue }
-      let cycle = forward.filter { reached[$0]?.contains(label) == true }
-      done.formUnion(cycle)
-      cycles.append(cycle)
-    }
-    return cycles
+    let loops = try findLoopSteps(labels, next, start: labels.first, in: name)
+    return labels.filter { loops[$0] != nil }
   }
 
   /// The variables that have a name in the source, with the name and type of each in the proof.
