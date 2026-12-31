@@ -43,7 +43,12 @@ struct SilAction {
 struct SilOtherPaths {
   var actions: [SilAction] = []
   var makers: [SilFunction] = []
+  /// Functions that can't be called, with the reason.
   var leftOut: [String] = []
+  /// Other code that can change the state.
+  var outside: [String] = []
+  /// Functions of the state that change nothing.
+  var readers: [String] = []
 }
 
 func silParameters(_ function: SilFunction) -> [(type: String, isInout: Bool)] {
@@ -116,6 +121,9 @@ func findOtherPaths(
       let owner = function.name.prefix { $0 != "." }
       if isOnState, module.dispatch.conformances[stateName]?.contains(String(owner)) == true {
         paths.leftOut.append("\(function.name) is generic")
+      } else if function.name.hasPrefix(stateName + "."), types.last?.isInout == true {
+        // The caller already named its own mutating methods.
+        continue
       } else if types.contains(where: { $0.isInout && mentions($0.type, stateName) })
         || mentions(result, stateName)
       {
@@ -142,6 +150,10 @@ func findOtherPaths(
         paths.actions.append(
           SilAction(function: function, arguments: arguments(types, stateAt: place)))
       }
+    }
+    let isAction = isChanging || isReturning || writesObjects(function, in: module)
+    if !isAction, !places.isEmpty, !function.name.hasSuffix(".getter") {
+      paths.readers.append(function.name)
     }
     if !isReturning, mentions(result, stateName) {
       paths.leftOut.append("\(function.name) returns a type that holds the state: \(result)")
@@ -175,7 +187,7 @@ private func addHeldObjects(
       let path = holder.path + field.name
       guard let held = module.nominals[field.type], held.kind == .object, !held.isForeign else {
         if let inside = findObject(in: field.type, module.nominals) {
-          paths.leftOut.append("code outside that calls a method of the \(inside) in \(path)")
+          paths.outside.append("code outside that calls a method of the \(inside) in \(path)")
         }
         continue
       }
@@ -196,7 +208,7 @@ private func addHeldObjects(
         .filter { !held.protectedFields.contains(String($0)) }
       if !settable.isEmpty {
         let names = settable.map { "\(path).\($0)" }.joined(separator: ", ")
-        paths.leftOut.append("code outside that sets \(names) directly")
+        paths.outside.append("code outside that sets \(names) directly")
       }
       if seen.insert(field.type).inserted {
         pending.append((field.type, path + ".", "H[\(value)]"))
@@ -220,4 +232,19 @@ private func findObject(
     }
   }
   return nil
+}
+
+/// Methods of the objects in global variables that code outside can call but no called function does.
+func findUncalledMethods(
+  _ own: [SilFunction], called: [SilFunction], in module: SilModule
+) -> [String] {
+  let reached = Set(findReachable(called.map(\.symbol), in: module).map(\.symbol))
+  let held = Set(module.globals.map(\.type).compactMap { findObject(in: $0, module.nominals) })
+  return own.filter { function in
+    guard !reached.contains(function.symbol), !function.name.hasPrefix("static "),
+      let owner = held.first(where: { function.name.hasPrefix($0 + ".") })
+    else { return false }
+    return !isInit(function, of: owner, in: module)
+      && writesObjects(function, in: module)
+  }.map(\.name)
 }

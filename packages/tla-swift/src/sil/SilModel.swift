@@ -1034,7 +1034,8 @@ func makeSilModel(
       !$0.isMethod
         && !readsState([$0.rule.symbol, $0.target.symbol])
     }
-  let checks = ruleNames.filter { tags.properties[$0] != .view }
+  let constraints = ruleNames.filter { tags.properties[$0] == .constraint }
+  let checks = ruleNames.filter { tags.properties[$0] != .view && !constraints.contains($0) }
   guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
     throw SilError(
       description: "no rule to check: put /// @always above a function that returns Bool")
@@ -1251,6 +1252,7 @@ func makeSilModel(
   var starts: [SilFunction] = []
   var makers: [SilFunction] = []
   var uncoveredStarts: [String] = []
+  var outside = other.outside
   if let stateType, let stateName {
     starts = own.filter { function in
       let isInit =
@@ -1549,7 +1551,7 @@ func makeSilModel(
           }
         })
       usedStarts.append(start)
-      uncoveredStarts += partial
+      outside += partial
     } catch let error as SilError {
       uncoveredStarts.append("\(start.name) \(error.description)")
     }
@@ -1561,7 +1563,7 @@ func makeSilModel(
     do { enumStart = try values.parameter(stateType, isBeforeCalls: true) } catch let error
       as SilError where !usedStarts.isEmpty
     {
-      uncoveredStarts.append("a case of \(stateType) written by code outside: it \(error)")
+      outside.append("a case of \(stateType) written by code outside: it \(error)")
     }
   }
   if enumStart == nil, !starts.isEmpty, usedStarts.isEmpty {
@@ -1582,6 +1584,11 @@ func makeSilModel(
   }
 
   let called = actions.map(\.function) + predicates + targeted + usedStarts
+  if stateType == nil, !isStateless {
+    leftOut += findUncalledMethods(own, called: called, in: module).map {
+      "\($0) is a method that no called function uses"
+    }
+  }
   let globals = try findGlobalStarts(
     stateType == nil && !isStateless
       ? nil
@@ -2303,7 +2310,17 @@ func makeSilModel(
   if isPublicOnly {
     notes.append("only public functions are called, as the rule file asks with @public")
   }
-  notes.append("rules: \(checks.joined(separator: ", "))")
+  notes.append("rules: \(checks.isEmpty ? "none" : checks.joined(separator: ", "))")
+  for name in constraints {
+    let isStep =
+      rules.contains {
+        shortName($0) == name && (previousValues[$0.symbol] != nil || comparesStates($0))
+      }
+    let effect =
+      isStep
+      ? "Calls after which it is false are dropped" : "The search stops in states where it is false"
+    notes.append("constraint: \(name). \(effect), which can hide a violation")
+  }
   notes += refinementNotes
   let pooled = pools.map(\.value)
   /// Whether the values come from earlier calls, so that no list of them holds in every state.
@@ -2371,8 +2388,9 @@ func makeSilModel(
     )
   }
   for item in limited { notes.append("NOT COVERED by this result: \(item)") }
-  for start in uncoveredStarts { notes.append("NOT COVERED by this result: \(start)") }
-  for action in leftOut { notes.append("NOT COVERED by this result: \(action)") }
+  for item in uncoveredStarts + leftOut + outside {
+    notes.append("NOT COVERED by this result: \(item)")
+  }
   if !settable.isEmpty {
     notes.append(
       "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly"
@@ -2382,12 +2400,29 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
   }
-  notes.append(
-    isStateless
-      ? "search: only the values tried"
-      : isBounded || isScheduled
-        ? "search: every order of up to \(calls) calls"
-        : "search: all reachable states, without a call bound")
+  let readers = other.readers.filter { reader in !targeted.contains { $0.name == reader } }
+  if !readers.isEmpty {
+    notes.append("not called because they change nothing: \(readers.joined(separator: ", "))")
+  }
+  let skippedCount = uncoveredStarts.count + leftOut.count
+  if skippedCount > 0 {
+    let calledCount = Set((actions.map(\.function) + usedStarts).map(\.symbol)).count
+    let goal = stateType.map { "make or change \($0)" } ?? "change the state"
+    notes.append(
+      "tla-swift calls \(calledCount) of the \(calledCount + skippedCount) functions that can \(goal): the lines above say why it calls none of the others"
+    )
+  }
+  if isStateless {
+    notes.append("search: only the values tried")
+  } else if isBounded || isScheduled {
+    notes.append("search: every order of up to \(calls) calls")
+  } else if hasLiveness {
+    notes.append("search: all reachable states, without a call bound")
+  } else {
+    notes.append(
+      "search: all reachable states, or every order of up to \(calls) calls if there are more than 10000"
+    )
+  }
   if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
