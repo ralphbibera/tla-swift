@@ -91,7 +91,7 @@ extension SilProofMaker {
     return try proofDomain(found.type, in: module)
   }
 
-  private func checkClass(_ nominal: SilNominal) throws {
+  func checkClass(_ nominal: SilNominal) throws {
     let protocols = [
       "Equatable", "Hashable", "Identifiable", "Sendable", "@unchecked", "CustomStringConvertible",
     ]
@@ -302,7 +302,7 @@ extension SilProofMaker {
   }
 
   /// A broken value inside a thrown error would reach the caller.
-  private func checkErrors(_ function: SilFunction, _ type: String) throws {
+  func checkErrors(_ function: SilFunction, _ type: String) throws {
     for body in try completedBodies(of: function) {
       var thrown = completedInstructions(body).filter { $0.name == "alloc_existential_box" }
         .compactMap { silSplit($0.text).last.map { String($0.dropFirst()) } }
