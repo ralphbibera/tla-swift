@@ -27,8 +27,25 @@ env:
   TLA_TS_COMMIT: 15a97a1d6121c510acdf4bb942bef34030910605
 
 jobs:
+  tested:
+    name: Look for an earlier pass
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.find.outputs.passed }}
+    steps:
+      - id: find
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow conformance.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" -gt 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; fi
+
   build:
     name: Build binaries
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -128,7 +145,7 @@ jobs:
   summary:
     name: Summarize conformance
     needs: [build, replay]
-    if: always()
+    if: always() && needs.build.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:

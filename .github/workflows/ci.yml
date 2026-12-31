@@ -8,12 +8,28 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  tested:
+    name: Look for an earlier pass
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.find.outputs.passed }}
+    steps:
+      - id: find
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" -gt 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; fi
+
   hooks:
     name: Check commits
     runs-on: ubuntu-latest
@@ -35,6 +51,8 @@ jobs:
 
   format:
     name: Check formatting
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-latest
     container:
       image: swift:6.4
@@ -45,6 +63,8 @@ jobs:
 
   node-scripts:
     name: Action and chart scripts
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +75,8 @@ jobs:
 
   linux:
     name: Linux Swift ${{ matrix.swift }}
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-latest
     env:
       TLA_REQUIRE_SOLVERS: "1"
@@ -74,6 +96,8 @@ jobs:
 
   macos:
     name: macOS Swift
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,6 +117,8 @@ jobs:
 
   tlapm-recordings:
     name: TLAPM recordings
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -116,6 +142,8 @@ jobs:
 
   swift-differential:
     name: Swift differential smoke
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
@@ -129,6 +157,8 @@ jobs:
 
   swift-audit:
     name: Swift audit (Swift ${{ matrix.swift }})
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -144,6 +174,8 @@ jobs:
 
   release-build:
     name: Release build (Swift 6.0)
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     container:
       image: swift:6.0.3-jammy
@@ -153,6 +185,8 @@ jobs:
 
   docs-check:
     name: Documentation examples
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:

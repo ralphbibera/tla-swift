@@ -47,7 +47,7 @@ gh workflow run conformance.yml --ref swarm-topic
 git push origin --delete swarm-topic
 ```
 
-GitHub runs the full suite on every push. If a case stops passing, fix the regression or revert the change before the next push. If main CI is red, use `TLA_FIX_MAIN=1` only for the repair.
+GitHub runs the full suite on every push, unless the same commit already passed on a branch. If a case stops passing, fix the regression or revert the change before the next push. If main CI is red, use `TLA_FIX_MAIN=1` only for the repair.
 
 ## Commits
 
