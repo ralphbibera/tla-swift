@@ -12,6 +12,10 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 - `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails.
 - `@skipsCrashes` excludes calls that crash. A pass under this option cannot establish crash safety.
 
+## String case conversion
+
+`String.lowercased()` and `String.uppercased()` support printable ASCII, tabs and ordinary line breaks. The checker refuses other characters and CRLF pairs.
+
 ## Unsupported calls
 
 If an action cannot be translated, the checker may leave it out. Here the only action uses an unsupported library function, so the command exits with status 255.
@@ -19,8 +23,9 @@ If an action cannot be translated, the checker may leave it out. Here the only a
 Save this as `Unsupported.swift`.
 
 ```swift
+import Foundation
 var text = "a"
-func step() { text = text.uppercased() }
+func step() { text = text.capitalized }
 /// @always
 func ok() -> Bool { !text.isEmpty }
 ```
@@ -30,7 +35,7 @@ tla Unsupported.swift
 ```
 
 ```text
-TlaError: tla-swift can't check this: no function that changes the state can be called: step(): the library function String.uppercased() is not described in TLA+ yet
+TlaError: tla-swift can't check this: no function that changes the state can be called: step(): the library function StringProtocol.capitalized.getter is not described in TLA+ yet
 ```
 
 ## Unknown tags

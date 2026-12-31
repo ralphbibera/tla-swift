@@ -194,6 +194,21 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
   }
 
+  func testStringCaseMapping() throws {
+    let source = """
+      var text = "aZ-7"
+      func step() { text = text.uppercased().lowercased() }
+      /// @always
+      func valid() -> Bool { text != "az-7" }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "valid")
+    let uppercase = source.replacingOccurrences(of: ".lowercased()", with: "")
+      .replacingOccurrences(of: "az-7", with: "AZ-7")
+    XCTAssertEqual(try check(uppercase).violation?.name, "valid")
+    let nonASCII = source.replacingOccurrences(of: "aZ-7", with: "ß")
+    XCTAssertEqual(try check(nonASCII).status, .error)
+  }
+
   func testTrapFailsAndUnknownLibraryCallIsNamed() throws {
     let result = try check(
       """
@@ -206,13 +221,14 @@ final class SilTests: XCTestCase {
     XCTAssertThrowsError(
       try check(
         """
+        import Foundation
         var text = "a"
-        func step() { text = text.uppercased() }
+        func step() { text = text.capitalized }
         /// @always
         func ruleHolds() -> Bool { return true }
         """)
     ) { error in
-      XCTAssertTrue("\(error)".contains("uppercased"), "\(error)")
+      XCTAssertTrue("\(error)".contains("capitalized"), "\(error)")
     }
   }
 

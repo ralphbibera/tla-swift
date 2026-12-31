@@ -118,6 +118,16 @@ let silRuntimeModule = #"""
   SilCanCountString(s) ==
     /\ \A i \in 1..Len(s) : SubSeq(s, i, i) \in SilCountCharacters
     /\ \A i \in 1..(Len(s) - 1) : SubSeq(s, i, i + 1) # "\r\n"
+  RECURSIVE SilChangeCase(_, _)
+  SilChangeCase(s, upper) ==
+    IF Len(s) = 0 THEN "" ELSE
+    IF Len(s) > 1 THEN
+      LET mid == Len(s) \div 2
+      IN SilChangeCase(SubSeq(s, 1, mid), upper) \o SilChangeCase(SubSeq(s, mid + 1, Len(s)), upper)
+    ELSE LET i == SilCode(s)
+             delta == IF upper THEN -32 ELSE 32
+             start == IF upper THEN SilCode("a") ELSE SilCode("A")
+         IN IF i \in start..(start + 25) THEN SubSeq(SilAscii, i + delta, i + delta) ELSE s
   RECURSIVE SilStringLess(_, _)
   SilStringLess(a, b) ==
     IF Len(b) = 0 THEN FALSE ELSE IF Len(a) = 0 THEN TRUE

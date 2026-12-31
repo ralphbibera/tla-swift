@@ -371,6 +371,13 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSJ38_builtinExtendedGraphemeClusterLiteral17utf8CodeUnitCount7isASCIISJBp_BwBi1_tcfC",
     "@$sSSySSSshcfC":
     return SilEffect(result: "$0")
+  case "@$sSS10lowercasedSSyF", "@$sSS10uppercasedSSyF":
+    let upper = symbol == "@$sSS10uppercasedSSyF"
+    return SilEffect(
+      refuse: "~SilCanCountString($0)",
+      message:
+        "tla-swift can't model String.\(upper ? "uppercased" : "lowercased") outside ASCII without CRLF",
+      result: "SilChangeCase($0, \(upper ? "TRUE" : "FALSE"))")
   case "@$sSJ2eeoiySbSJ_SJtFZ": return SilEffect(result: "($0 = $1)")
   case "@$sSlsE5first7ElementQzSgvg" where type == "String":
     return SilEffect(
