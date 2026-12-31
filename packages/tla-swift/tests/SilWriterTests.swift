@@ -1,0 +1,365 @@
+import Foundation
+import XCTest
+
+@testable import TLA
+
+/// Every kind of declaration that can break the state must be called, named or refused.
+final class SilWriterTests: XCTestCase {
+  private enum Outcome: String {
+    /// The check calls it and finds what it breaks.
+    case found
+    /// A NOT COVERED line names it.
+    case named
+    /// The check stops and names it.
+    case refused
+    /// The check passes and says nothing.
+    case silent
+  }
+
+  private struct Writer {
+    let kind: String
+    let source: String
+    /// What a line about it must hold.
+    let name: String
+    let outcome: Outcome
+
+    init(_ kind: String, _ outcome: Outcome, _ name: String, _ source: String) {
+      (self.kind, self.outcome, self.name, self.source) = (kind, outcome, name, source)
+    }
+  }
+
+  private func check(_ source: String, for name: String) throws -> Outcome {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let model: SilModel
+    do { model = try compileSil([file.path], calls: 2) } catch let error as SilError {
+      if !error.description.contains(name) { XCTFail("\(name): \(error)") }
+      return .refused
+    }
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { model.modules[$0] }
+    let result = try checkSilSearch(
+      options, narrowed: model.narrowed.first, check: parallelCheck, bounded: { _ in })
+    if result.violation != nil { return .found }
+    XCTAssertEqual(result.status, .success, "\(name): \(result.failure?.message ?? "")")
+    let isNamed = model.notes.contains { $0.hasPrefix("NOT COVERED") && $0.contains(name) }
+    guard isNamed else { return .silent }
+    let isCounted = model.notes.contains { $0.hasPrefix("tla-swift calls ") }
+    XCTAssertTrue(isCounted || name.hasPrefix("code outside"), "\(name) is not counted")
+    return .named
+  }
+
+  private func check(_ writers: [Writer], in program: (String) -> String) throws {
+    for writer in writers {
+      XCTAssertEqual(
+        try check(program(writer.source), for: writer.name).rawValue, writer.outcome.rawValue,
+        "\(writer.kind): \(writer.source)")
+    }
+  }
+
+  // MARK: Global variables
+
+  private func global(_ writer: String) -> String {
+    """
+    nonisolated(unsafe) var balance = 0
+    func deposit(_ n: Int) { if n > 0 && balance < 3 { balance = min(3, balance + n) } }
+    \(writer)
+    /// @always
+    func isSolvent() -> Bool { balance >= 0 }
+    """
+  }
+
+  func testFunctionsThatWriteAGlobal() throws {
+    try check(
+      [
+        Writer("function", .found, "take()", "func take() { balance = -1 }"),
+        Writer("throwing", .found, "take()", "func take() throws { balance = -1 }"),
+        Writer("generic", .found, "take", "func take<T>(_ t: T) { balance = -1 }"),
+        Writer(
+          "operator", .found, "-",
+          "struct M {}\nprefix func - (m: M) -> M { balance = -1; return m }"),
+        Writer("computed variable", .found, "taken", "var taken: Int { balance = -1; return 1 }"),
+        Writer(
+          "setter", .found, "taken", "var taken: Int { get { 1 } set { balance = -newValue - 4 } }"),
+        Writer(
+          "helper", .found, "Clerk.take()",
+          "struct Clerk { func take() { spend() } }\nprivate func spend() { balance = -1 }"),
+        Writer(
+          "arguments that are not tried", .found, "Clerk.take()",
+          "func set(_ n: Int) { if n < -900 { balance = n } }\nstruct Clerk { func take() { set(-1000) } }"
+        ),
+      ], in: global)
+  }
+
+  func testMembersThatWriteAGlobal() throws {
+    let take = "func take() { balance = -1 }"
+    try check(
+      [
+        Writer(
+          "observer of a variable", .found, "seen",
+          "nonisolated(unsafe) var seen = 0 { didSet { balance = -1 } }"),
+        Writer(
+          "observer of a static variable", .found, "seen",
+          "enum Clerk { nonisolated(unsafe) static var seen = 0 { didSet { balance = -1 } } }"),
+        Writer("struct method", .found, "Clerk.take()", "struct Clerk { \(take) }"),
+        Writer(
+          "mutating method", .found, "Clerk.take()",
+          "struct Clerk { var n = 0; mutating func take() { n += 1; balance = -1 } }"),
+        Writer("enum method", .found, "Clerk.take()", "enum Clerk { case a; \(take) }"),
+        Writer("class method", .found, "Clerk.take()", "final class Clerk { \(take) }"),
+        Writer("method of an open class", .found, "Clerk.take()", "class Clerk { \(take) }"),
+        Writer(
+          "nested type", .found, "Shop.Clerk.take()", "enum Shop { struct Clerk { \(take) } }"),
+        Writer("static method", .found, "Clerk.take()", "enum Clerk { static \(take) }"),
+        Writer("extension of the library", .found, "Int.take()", "extension Int { \(take) }"),
+        Writer(
+          "computed property", .found, "Clerk.taken",
+          "struct Clerk { var taken: Int { balance = -1; return 1 } }"),
+        Writer(
+          "static property", .found, "Clerk.taken",
+          "enum Clerk { static var taken: Int { balance = -1; return 1 } }"),
+        Writer(
+          "lazy property", .found, "Clerk.taken",
+          "struct Clerk { lazy var taken: Int = { balance = -1; return 1 }() }"),
+        Writer(
+          "property setter", .found, "Clerk.taken",
+          "struct Clerk { var taken: Int { get { 1 } set { balance = -1 } } }"),
+        Writer(
+          "didSet", .found, "Clerk.taken",
+          "struct Clerk { var taken = 0 { didSet { balance = -1 } } }"),
+        Writer(
+          "willSet", .found, "Clerk.taken",
+          "struct Clerk { var taken = 0 { willSet { balance = -1 } } }"
+        ),
+        Writer(
+          "subscript", .found, "Clerk.subscript",
+          "struct Clerk { subscript(n: Int) -> Int { balance = -1; return n } }"),
+        Writer(
+          "subscript setter", .found, "Clerk.subscript",
+          "struct Clerk { subscript(n: Int) -> Int { get { n } set { balance = -1 } } }"),
+        Writer("struct init", .found, "Clerk.init", "struct Clerk { init() { balance = -1 } }"),
+        Writer("class init", .found, "Clerk", "final class Clerk { init() { balance = -1 } }"),
+        Writer(
+          "failable init", .found, "Clerk.init",
+          "struct Clerk { init?(n: Int) { balance = -1; return nil } }"),
+        Writer(
+          "operator in a type", .found, "Clerk",
+          "struct Clerk { static func + (a: Clerk, b: Clerk) -> Clerk { balance = -1; return a } }"),
+        Writer(
+          "callAsFunction", .found, "Clerk.callAsFunction",
+          "struct Clerk { func callAsFunction() { balance = -1 } }"),
+      ], in: global)
+  }
+
+  func testWritersOfAGlobalThatCanNotBeCalled() throws {
+    let take = "func take() { balance = -1 }"
+    let slow = "func take() async { await Task.yield(); balance = -1 }"
+    try check(
+      [
+        Writer("deinit", .named, "Clerk.deinit", "final class Clerk { deinit { balance = -1 } }"),
+        Writer(
+          "protocol extension", .named, "Taking.take()",
+          "protocol Taking {}\nextension Taking { \(take) }\nstruct Clerk: Taking {}"),
+        Writer(
+          "generic method", .named, "Clerk.take",
+          "struct Clerk { func take<T>(_ t: T) { balance = -1 } }"),
+        Writer(
+          "generic type", .named, "Clerk", "struct Clerk<T> { let t: T; \(take) }"),
+        Writer(
+          "class with a subclass", .named, "Clerk.take()",
+          "class Clerk { \(take) }\nfinal class Head: Clerk {}"),
+        Writer("actor method", .named, "Clerk.take()", "actor Clerk { \(take) }"),
+        Writer(
+          "stored closure", .named, "closure #1",
+          "nonisolated(unsafe) var hook: () -> Void = { balance = -1 }"),
+        Writer(
+          "returned closure", .named, "closure #1", "func hook() -> () -> Void { { balance = -1 } }"
+        ),
+        Writer(
+          "closure in a property", .named, "closure #1",
+          "struct Clerk { let hook: () -> Void = { balance = -1 } }"),
+        Writer("async actor method", .refused, "Clerk.take()", "actor Clerk { \(slow) }"),
+        Writer("async method", .found, "Clerk.take()", "struct Clerk { \(slow) }"),
+        Writer("async function", .found, "take()", slow),
+      ], in: global)
+  }
+
+  func testMethodsOfAnObjectInAGlobal() throws {
+    func program(_ writer: String) -> String {
+      """
+      final class Till {
+        fileprivate(set) var cash = 0
+        func add() { if cash < 3 { cash += 1 } }
+        \(writer)
+      }
+      let till = Till()
+      func sell() { till.add() }
+      /// @always
+      func isSolvent() -> Bool { till.cash >= 0 }
+      """
+    }
+    try check(
+      [
+        Writer("method", .found, "Till.take()", "func take() { cash = -1 }"),
+        Writer("getter", .found, "Till.taken", "var taken: Int { cash = -1; return 1 }"),
+        Writer("setter", .found, "Till.taken", "var taken: Int { get { 1 } set { cash = -1 } }"),
+        Writer(
+          "subscript", .found, "Till.subscript", "subscript(n: Int) -> Int { cash = -1; return n }"),
+        Writer("static method", .found, "Till.take", "static func take() { till.cash = -1 }"),
+        Writer("generic", .named, "Till.take", "func take<T>(_ t: T) { cash = -1 }"),
+        Writer("property", .named, "code outside that sets till.open directly", "var open = 0"),
+      ], in: program)
+    XCTAssertEqual(
+      try check(
+        program("}\nfunc rob(_ t: Till) { t.cash = -1 }\nenum Rest {"), for: "rob"), .found)
+  }
+
+  func testCodeThatOutsideCanNotRunIsNotCalled() throws {
+    for writer in [
+      "struct Clerk { private func take() { balance = -1 } }",
+      "struct Clerk { private(set) var taken: Int { get { 1 } set { balance = -1 } } }",
+      "struct Clerk { private(set) var taken = 0 { didSet { balance = -1 } } }",
+      "private var taken: Int { balance = -1; return 1 }",
+      "struct Clerk { func read() -> Int { balance } }",
+    ] {
+      XCTAssertEqual(try check(global(writer), for: "Clerk").rawValue, "silent", writer)
+    }
+  }
+
+  // MARK: A struct as state
+
+  private let writersOfAStruct: [Writer] = [
+    Writer(
+      "mutating method", .found, "take", "extension Account { mutating func take() { n = -1 } }"),
+    Writer(
+      "setter", .found, "taken", "extension Account { var taken: Int { get { 1 } set { n = -1 } } }"
+    ),
+    Writer(
+      "mutating getter", .found, "taken",
+      "extension Account { var taken: Int { mutating get { n = -1; return 1 } } }"),
+    Writer(
+      "subscript", .found, "subscript",
+      "extension Account { subscript(i: Int) -> Int { get { i } set { n = -1 } } }"),
+    Writer("init", .found, "init", "extension Account { init(raw: Int) { self.init(); n = -1 } }"),
+    Writer(
+      "failable init", .found, "init",
+      "extension Account { init?(raw: Int) { self.init(); n = -1 } }"),
+    Writer(
+      "static function", .found, "bad",
+      "extension Account { static func bad() -> Account { broken() } }"),
+    Writer(
+      "static property", .found, "bad", "extension Account { static var bad: Account { broken() } }"
+    ),
+    Writer("static constant", .found, "bad", "extension Account { static let bad = broken() }"),
+    Writer(
+      "method that returns one", .found, "next",
+      "extension Account { func next() -> Account { broken() } }"),
+    Writer("function", .found, "make()", "func make() -> Account { broken() }"),
+    Writer("optional result", .found, "make()", "func make() -> Account? { broken() }"),
+    Writer("inout", .found, "take", "func take(_ a: inout Account) { a = broken() }"),
+    Writer(
+      "inout and others", .found, "take", "func take(_ a: inout Account, _ n: Int) { a = broken() }"
+    ),
+    Writer("operator", .found, "+=", "func += (a: inout Account, n: Int) { a = broken() }"),
+    Writer(
+      "method of another type", .found, "Clerk.take",
+      "struct Clerk { func take(_ a: inout Account) { a = broken() } }"),
+    Writer(
+      "method of a class", .found, "Clerk.take",
+      "final class Clerk { func take(_ a: inout Account) { a = broken() } }"),
+    Writer("generic", .named, "take", "func take<T>(_ a: inout Account, _ t: T) { a = broken() }"),
+    Writer("array result", .named, "all()", "func all() -> [Account] { [broken()] }"),
+    Writer("inout array", .named, "take", "func take(_ all: inout [Account]) { all = [broken()] }"),
+    Writer(
+      "protocol extension", .named, "take",
+      "protocol Taking { init() }\nextension Taking { mutating func take() { self = Self() } }\nextension Account: Taking {}"
+    ),
+    Writer(
+      "stored closure", .named, "closure #1",
+      "nonisolated(unsafe) var hook: (inout Account) -> Void = { $0 = broken() }"),
+    Writer(
+      "closure that makes one", .named, "closure #1",
+      "nonisolated(unsafe) var hook: () -> Account = { broken() }"),
+    Writer(
+      "global variable", .named, "swap()",
+      "nonisolated(unsafe) var main = Account()\nfunc swap() { main = broken() }"),
+    Writer(
+      "property of a class", .named, "Bank.swap()",
+      "final class Bank { var main = Account(); func swap() { main = broken() } }"),
+    Writer(
+      "property of a struct", .named, "Bank.swap()",
+      "struct Bank { var main = Account(); mutating func swap() { main = broken() } }"),
+    Writer("async", .found, "take", "func take(_ a: inout Account) async { a = broken() }"),
+  ]
+
+  func testEveryWayToWriteAStruct() throws {
+    try check(writersOfAStruct) { writer in
+      """
+      struct Account {
+        fileprivate(set) var n = 0
+        init() {}
+        mutating func add() { if n < 3 { n += 1 } }
+      }
+      private func broken() -> Account { var made = Account(); made.n = -1; return made }
+      \(writer)
+      /// @always
+      func isSolvent(_ account: Account) -> Bool { account.n >= 0 }
+      """
+    }
+  }
+
+  // MARK: A class as state
+
+  func testEveryWayToWriteAClass() throws {
+    try check(
+      [
+        Writer("method", .found, "take", "extension Till { func take() { n = -1 } }"),
+        Writer("getter", .found, "taken", "extension Till { var taken: Int { n = -1; return 1 } }"),
+        Writer(
+          "setter", .found, "taken",
+          "extension Till { var taken: Int { get { 1 } set { n = -1 } } }"),
+        Writer(
+          "subscript", .found, "subscript",
+          "extension Till { subscript(i: Int) -> Int { n = -1; return i } }"),
+        Writer(
+          "convenience init", .found, "init",
+          "extension Till { convenience init(raw: Int) { self.init(); n = -1 } }"),
+        Writer("function", .found, "take", "func take(_ t: Till) { t.n = -1 }"),
+        Writer(
+          "maker", .found, "make()", "func make() -> Till { let t = Till(); t.n = -1; return t }"),
+        Writer(
+          "method of another type", .found, "Clerk.take",
+          "struct Clerk { func take(_ t: Till) { t.n = -1 } }"),
+        Writer(
+          "init of another type", .found, "Clerk.init",
+          "struct Clerk { init(_ t: Till) { t.n = -1 } }"),
+        Writer("generic", .named, "take", "func take<T>(_ t: Till, _ x: T) { t.n = -1 }"),
+        Writer("array", .named, "take", "func take(_ all: [Till]) { all[0].n = -1 }"),
+        Writer(
+          "shared object", .named, "rob()", "let shared = Till()\nfunc rob() { shared.n = -1 }"),
+        Writer(
+          "stored closure", .named, "closure #1",
+          "nonisolated(unsafe) var hook: (Till) -> Void = { $0.n = -1 }"),
+        Writer(
+          "property of a class", .named, "Bank.rob()",
+          "final class Bank { let till = Till(); func rob() { till.n = -1 } }"),
+        Writer(
+          "deinit of another class", .named, "Bank.deinit",
+          "final class Bank { let till = Till(); deinit { till.n = -1 } }"),
+      ]
+    ) { writer in
+      """
+      final class Till {
+        fileprivate(set) var n = 0
+        init() {}
+        func add() { if n < 3 { n += 1 } }
+      }
+      \(writer)
+      /// @always
+      func isSolvent(_ till: Till) -> Bool { till.n >= 0 }
+      """
+    }
+  }
+}

@@ -229,11 +229,15 @@ private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) ->
     functions.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "alloc_ref" }.compactMap
     { $0.text.split(separator: "$").last.map(String.init) })
   return module.order.compactMap { module.functions[$0] }.filter { function in
-    function.name.hasSuffix(".deinit") && made.contains(String(function.name.dropLast(7)))
-      && function.blocks.flatMap(\.instructions).contains {
-        ["apply", "try_apply", "begin_apply", "store", "global_addr"].contains($0.name)
-      }
+    made.contains(String(function.name.dropLast(7))) && isWrittenDeinit(function)
   }.map(\.name)
+}
+
+func isWrittenDeinit(_ function: SilFunction) -> Bool {
+  function.name.hasSuffix(".deinit")
+    && function.blocks.flatMap(\.instructions).contains {
+      ["apply", "try_apply", "begin_apply", "store", "global_addr"].contains($0.name)
+    }
 }
 
 private func globalSymbols(_ functions: [SilFunction]) -> Set<String> {
@@ -1535,6 +1539,7 @@ func makeSilModel(
     function.name.contains(".") || !proofOnly.contains(shortName(function))
   }
   var leftOut = driver?.leftOut ?? []
+  var leftOutSymbols: Set<String> = []
   func leaveOut(_ function: SilFunction, _ reason: String) throws {
     guard !module.canOverlap(function) else {
       throw SilError(
@@ -1542,6 +1547,7 @@ func makeSilModel(
           "\(function.name) can overlap other calls, so it can't be left out, but it \(reason)")
     }
     leftOut.append("\(function.name) \(reason)")
+    leftOutSymbols.insert(function.symbol)
   }
   if let name = driver?.asyncFunction {
     throw SilError(
@@ -1577,6 +1583,22 @@ func makeSilModel(
       function: function,
       arguments: types.dropLast().map { .sampled($0.type) } + [.fixed("state")],
       change: isObject ? .none : .parameter(types.count - 1))
+  }
+  func isOffered(_ function: SilFunction) -> Bool {
+    let name =
+      function.name.hasPrefix("static ") ? String(function.name.dropFirst(7)) : function.name
+    let isListed = [name, silWithoutArguments(name), "." + name].contains {
+      module.publicNames.contains(
+        $0.replacingOccurrences(of: ".__allocating_init(", with: ".init("))
+    }
+    return !isPublicOnly || isListed
+  }
+  /// Adds the objects that code outside can read from the global variables.
+  func addGlobals(to found: inout SilReadableObjects) {
+    for global in module.globals where !global.isPrivate && !global.type.hasPrefix("Builtin.") {
+      let field = memory.globalField(global.symbol)
+      found.add(global.type, "G.\(field)", path: field)
+    }
   }
   var candidateActions: [SilAction] = []
   for function in own
@@ -1615,6 +1637,7 @@ func makeSilModel(
     }
   }
   var settable: [String] = []
+  var settableSetters: [SilFunction] = []
   if !isActor, let stateName {
     for function in module.order.compactMap({ module.functions[$0] })
     where !function.isPrivate && !function.isForeign && !function.isLibrary
@@ -1636,6 +1659,7 @@ func makeSilModel(
         candidateActions.append(methodAction(function, types))
       } else if !candidateActions.contains(where: { $0.function.name == function.name }) {
         settable.append(field)
+        settableSetters.append(function)
       }
     }
   }
@@ -1660,8 +1684,27 @@ func makeSilModel(
     other = findOtherPaths(
       own, in: module, stateType: stateType, stateName: stateName,
       excluding: Set(known.map(\.symbol)), isPublicOnly: isPublicOnly)
-    for item in other.leftOut { try leaveOut(item.function, item.reason) }
+    let shown =
+      known + other.actions.map(\.function) + other.makers + other.leftOut.map(\.function)
+      + own.filter { $0.name.hasPrefix(stateName + ".") }
+    if driver == nil, let nominal = module.nominals[stateType] {
+      let hidden = findHiddenWriters(
+        of: nominal, in: module,
+        excluding: Set(shown.map(\.symbol)).union(settableSetters.map(\.symbol)),
+        isOffered: isOffered)
+      other.leftOut += hidden.leftOut
+      other.deinits = hidden.deinits
+    }
+  } else if stateType == nil, !isStateless {
+    var readable = SilReadableObjects(module, isOffered: isOffered)
+    addGlobals(to: &readable)
+    other = findGlobalWriters(
+      in: module, called: candidateActions.map(\.function),
+      excluding: Set((predicates + candidateActions.map(\.function)).map(\.symbol)).union(
+        leftOutSymbols),
+      readable: readable, isOffered: isOffered)
   }
+  for item in other.leftOut { try leaveOut(item.function, item.reason) }
   if candidateActions.isEmpty, other.actions.isEmpty, leftOut.isEmpty, !isStateless,
     !contracts.contains(where: \.isMethod)
   {
@@ -1847,10 +1890,7 @@ func makeSilModel(
     if let stateType {
       found.add(stateType, "state", path: "")
     } else {
-      for global in module.globals where !global.isPrivate && !global.type.hasPrefix("Builtin.") {
-        let field = memory.globalField(global.symbol)
-        found.add(global.type, "G.\(field)", path: field)
-      }
+      addGlobals(to: &found)
     }
     readableObjects = found
   }
@@ -1859,8 +1899,10 @@ func makeSilModel(
     translator.symmetricCases = symmetricCases
     let returned =
       abstract == nil
-      ? Set(actions.filter { !$0.isReturningState }.map { returnedType($0.function) })
-        .subtracting(unmade) : []
+      ? Set(
+        actions.filter { !$0.isReturningState && $0.isPooled }.map { returnedType($0.function) }
+      )
+      .subtracting(unmade) : []
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported,
       strings: stringCount, rung: rung, reducesPlainValues: overlaps, readable: readableObjects)
@@ -1892,7 +1934,9 @@ func makeSilModel(
     while count != made.count {
       count = made.count
       for (action, sets) in zip(actions, domains)
-      where !action.isReturningState && sets.allSatisfy({ $0.needs.isSubset(of: made) }) {
+      where !action.isReturningState && action.isPooled
+        && sets.allSatisfy({ $0.needs.isSubset(of: made) })
+      {
         made.insert(returnedType(action.function))
       }
     }
@@ -2091,11 +2135,6 @@ func makeSilModel(
   }
 
   let called = actions.map(\.function) + predicates + targeted + usedStarts + values.makers
-  if stateType == nil, !isStateless {
-    for function in findUncalledMethods(own, called: called, in: module) {
-      try leaveOut(function, "is a method that no called function uses")
-    }
-  }
   let globals = try findGlobalStarts(
     stateType == nil && !isStateless
       ? nil
@@ -2393,7 +2432,7 @@ func makeSilModel(
     for (type, pool) in pools {
       let known = ready.pool(pool, type)
       updates.append(
-        returnedType(function) == type && !action.isReturningState
+        returnedType(function) == type && !action.isReturningState && action.isPooled
           ? "\(pool)' = IF done.k = \"ret\" THEN \(known) \\cup {\(returnedValue(function, "done"))} ELSE \(known)"
           : "\(pool)' = \(known)")
     }
@@ -2418,6 +2457,7 @@ func makeSilModel(
       }
       let recorded = action.values(names.indices.map { "silCall[3][\($0 + 1)]" }).map {
         $0.replacingOccurrences(of: "H[", with: "silH[")
+          .replacingOccurrences(of: "G.", with: "silG.")
       }
       let alone = try call(
         function, recorded, globals: "silG", heap: "silH",
@@ -2994,8 +3034,10 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: initialization that registers a memory pressure source")
   }
-  let deinits = writtenDeinits(
-    findReachable((called + globals.map(\.function)).map(\.symbol), in: module), in: module)
+  let deinits =
+    writtenDeinits(
+      findReachable((called + globals.map(\.function)).map(\.symbol), in: module), in: module
+    ).filter { name in !other.deinits.contains { $0.name == name } } + other.deinits.map(\.name)
   if !deinits.isEmpty {
     notes.append(
       "NOT COVERED by this result: what \(deinits.joined(separator: ", ")) does, because the checker never runs a deinit"
@@ -3117,7 +3159,7 @@ func makeSilModel(
   if !readers.isEmpty {
     notes.append("not called because they change nothing: \(readers.joined(separator: ", "))")
   }
-  let skippedCount = uncoveredStarts.count + leftOut.count
+  let skippedCount = uncoveredStarts.count + leftOut.count + other.deinits.count
   if skippedCount > 0 {
     let calledCount = Set((actions.map(\.function) + usedStarts).map(\.symbol)).count
     let goal = stateType.map { "make or change \($0)" } ?? "change the state"

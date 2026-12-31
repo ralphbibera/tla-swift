@@ -13,7 +13,7 @@ let silObjectModule = #"""
 /// Objects that code outside can read from the state, as sets of their numbers in the heap.
 struct SilReadableObjects {
   /// For each class, the places that can hold its objects.
-  private(set) var places: [String: [(path: String, set: String)]] = [:]
+  private(set) var places: [String: [(path: String, set: String, object: String?)]] = [:]
   private let nominals: SilNominals
   private let readable: Set<String>
   private var seen: Set<String> = []
@@ -29,32 +29,33 @@ struct SilReadableObjects {
   /// Adds what a value of `type` leads to. `within` makes a set for each object from one for this
   /// value, such as the union over the elements of an array.
   mutating func add(
-    _ type: String, _ value: String, path: String, within: (String) -> String = { $0 }
+    _ type: String, _ value: String, path: String, within: (String) -> String = { $0 },
+    isAlways: Bool = true
   ) {
     let type = canonicalType(type)
     if type.hasPrefix("Optional<") {
-      add(silArguments(type)[0], "\(value).v", path: path) {
-        within("(IF \(value).t = \"some\" THEN \($0) ELSE {})")
-      }
+      add(
+        silArguments(type)[0], "\(value).v", path: path,
+        within: { within("(IF \(value).t = \"some\" THEN \($0) ELSE {})") }, isAlways: false)
       return
     }
     if type.hasPrefix("Array<") {
       let place = "silAt\(path.filter { $0.isLetter || $0.isNumber })"
-      add(silArguments(type)[0], "\(value)[\(place)]", path: path) {
-        within("(UNION {\($0) : \(place) \\in 1..Len(\(value))})")
-      }
+      add(
+        silArguments(type)[0], "\(value)[\(place)]", path: path,
+        within: { within("(UNION {\($0) : \(place) \\in 1..Len(\(value))})") }, isAlways: false)
       return
     }
     guard let nominal = nominals[type], !nominal.isForeign else { return }
     var inside = value
     if nominal.kind == .object {
-      places[type, default: []].append((path, within("{\(value)}")))
+      places[type, default: []].append((path, within("{\(value)}"), isAlways ? value : nil))
       inside = "H[\(value)]"
     }
     guard seen.insert(type).inserted else { return }
     for field in nominal.fields where readable.contains("\(type).\(field.name).getter") {
       let name = path.isEmpty ? field.name : "\(path).\(field.name)"
-      add(field.type, "\(inside).\(field.name)", path: name, within: within)
+      add(field.type, "\(inside).\(field.name)", path: name, within: within, isAlways: isAlways)
     }
   }
 }
