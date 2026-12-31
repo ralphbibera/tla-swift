@@ -127,7 +127,6 @@ func fingerprintValue(_ value: Value) throws {
       throw try createUnfingerprintableError(value)
     }
     if object.kind == .set {
-      if isEngineMultiThreaded() && object === emptySet { return }
       object.flags |= valueNormalized
     }
     if object.kind == .set || object.kind == .function {
@@ -212,7 +211,6 @@ func getValueHash(_ value: Value) throws -> Int32 {
   case .object(let object):
     if object.kind == .set {
       let set = object.asSet
-      if isEngineMultiThreaded() && set === emptySet { return setHashSeed }
       // TLC sorts a set in place as it fingerprints it, also a union that inherited its hash, so every lookup marks it.
       set.flags |= valueNormalized
       if set.hash == 0 {
@@ -371,7 +369,6 @@ func getValueFingerprint(_ value: Value) throws -> Int32 {
   case .object(let object):
     if object.kind == .set {
       let set = object.asSet
-      if isEngineMultiThreaded() && set === emptySet { return setFingerprintSeed }
       if set.fingerprint == 0 { set.fingerprint = try computeValueFingerprint(set) }
       return set.fingerprint
     }

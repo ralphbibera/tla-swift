@@ -213,7 +213,7 @@ var literalSort: LiteralSort {
   }
 }
 
-// Shared empty SetValue singleton (mutable cache fields on SetValue are documented in the concurrency notes).
+// Only serial checks reuse this set. Each worker normalizes its own UNION result.
 nonisolated(unsafe) let emptySet = createSortedSet(ValueArray())
 
 let maxSharedIntervalLength = 1024

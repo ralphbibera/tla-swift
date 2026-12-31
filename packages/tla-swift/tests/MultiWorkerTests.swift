@@ -48,6 +48,23 @@ final class MultiWorkerTests: XCTestCase {
     }
   }
 
+  func testEmptyUnionNormalizationIsWorkerLocal() {
+    setEngineMultiThreaded(true)
+    defer { setEngineMultiThreaded(false) }
+    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+      do {
+        let union = try XCTUnwrap(coreOperators.first { $0.name == "UNION" })
+        let empty = createSortedSet(ValueArray())
+        let result = try union.evaluate(ValueArray([.object(empty)]), nil)
+        try normalizeDeeply(result)
+        try markNormalized(result)
+        XCTAssertEqual(try formatValue(result), "{}")
+      } catch {
+        XCTFail(String(describing: error))
+      }
+    }
+  }
+
   func testGridSearchMatchesOneWorker() {
     let definitions = #"""
       Init == x = 0 /\ y = 0

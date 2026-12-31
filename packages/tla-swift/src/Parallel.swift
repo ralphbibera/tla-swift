@@ -470,9 +470,6 @@ private func checkWithWorkers(
     }
     var workers: [WorkerHandle] = []
     var peerChannels: [MessageChannel<EncodedStates>] = []
-    emptySet.flags |= valueNormalized | valueSelfCompared
-    emptySet.hash = setHashSeed
-    emptySet.fingerprint = setFingerprintSeed
     setEngineMultiThreaded(true)
     defer {
       for worker in workers {

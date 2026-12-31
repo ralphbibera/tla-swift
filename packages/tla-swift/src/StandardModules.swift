@@ -89,7 +89,9 @@ private func createUnionOperator() -> Builtin {
     if isMixedSet(outer) || sets.some(isMixedSet) || hasTypedModelValues() {
       return .object(try getUnionLikeTlc())
     }
-    if sets.length == 0 { return .object(emptySet) }
+    if sets.length == 0 {
+      return .object(isEngineMultiThreaded() ? createSortedSet(ValueArray()) : emptySet)
+    }
     // eslint-disable-next-line unicorn/no-new-array
     var convertedSets = [SetValue]()
     for index in 0..<sets.length {
