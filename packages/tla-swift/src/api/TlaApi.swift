@@ -205,18 +205,34 @@ public enum TLA {
     public let omittedProofCount: Int
   }
 
+  /// A program that decides obligations.
+  public enum Backend: String, Sendable, CaseIterable {
+    case smt, z3, cvc5, verit, yices, zenon, isabelle, ls4, spass, tptp, zipper
+  }
+
+  /// What a proof step that names no backend runs.
+  public enum Backends: Sendable {
+    /// These backends in order, with a limit in seconds for the ones that have an entry.
+    case list([Backend], timeLimits: [Backend: Double] = [:])
+    /// The installed tlapm, on the whole module.
+    case tlapm
+  }
+
   public struct ProveOptions: Sendable {
+    public var backends: Backends?
     public var workers: Int?
     public var cacheDirectory: String?
     public var isCacheDisabled: Bool
     public var onObligation: (@Sendable (ProofObligation) -> Void)?
 
     public init(
+      backends: Backends? = nil,
       workers: Int? = nil,
       cacheDirectory: String? = nil,
       isCacheDisabled: Bool = false,
       onObligation: (@Sendable (ProofObligation) -> Void)? = nil
     ) {
+      self.backends = backends
       self.workers = workers
       self.cacheDirectory = cacheDirectory
       self.isCacheDisabled = isCacheDisabled
@@ -225,11 +241,14 @@ public enum TLA {
   }
 
   public static func compile(
-    source: String, fileName: String, config: String? = nil
+    source: String, fileName: String, config: String? = nil, modules: [String: String] = [:]
   ) throws -> CompiledSpec {
     let url = URL(fileURLWithPath: fileName)
     let ext = url.pathExtension.lowercased()
     if ext == "swift" {
+      guard modules.isEmpty else {
+        throw ApiError.unsupported("modules apply to a TLA+ source, not to a Swift file")
+      }
       do {
         let model = try withSwiftFile(source, url) { file in
           try compileSil(
@@ -257,7 +276,8 @@ public enum TLA {
       source: source,
       config: config ?? "",
       fileName: fileName,
-      swiftSource: nil
+      swiftSource: nil,
+      externalModules: modules
     )
   }
 
@@ -415,17 +435,22 @@ public enum TLA {
         onObligation(convertObligation(obligation))
       }
     }
+    let signal = CascadeSignal()
+    engineOptions.signal = signal
     do {
-      let result = try await engineProve(engineOptions)
+      let result = try await withTaskCancellationHandler {
+        try await engineProve(engineOptions)
+      } onCancel: {
+        signal.abort()
+      }
       return ProveResult(
         obligations: result.obligations.map(convertObligation),
         missingProofCount: result.missingProofCount,
         omittedProofCount: result.omittedProofCount
       )
-    } catch let error as TlaError {
-      throw ApiError.general(describeEngineError(error))
     } catch {
-      throw ApiError.general(String(describing: error))
+      try Task.checkCancellation()
+      throw ApiError.general(describeEngineError(error))
     }
   }
 }
@@ -494,6 +519,15 @@ private func engineMakeProveOptions(
   let externalModules = spec.externalModules
   engineOptions.loadModule = { externalModules[$0] }
   engineOptions.workers = options.workers
+  switch options.backends {
+  case .list(let backends, let timeLimits):
+    engineOptions.backends = .list(
+      backends.map {
+        BackendLimit(name: $0.rawValue, timeLimitMs: timeLimits[$0].map { $0 * 1000 })
+      })
+  case .tlapm: engineOptions.backends = .tlapm
+  case nil: break
+  }
   if options.isCacheDisabled {
     engineOptions.cache = .disabled
   } else if let directory = options.cacheDirectory {

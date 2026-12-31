@@ -420,7 +420,7 @@ func parseDefaultMethods(_ text: String) throws -> [Method] {
 /// A backend with its own time limit instead of tlapm's default for it.
 struct BackendLimit {
   var name: Backend
-  var timeLimitMs: Double
+  var timeLimitMs: Double?
 }
 
 func getBackendMethod(_ backend: Backend) throws -> Method {
@@ -430,11 +430,11 @@ func getBackendMethod(_ backend: Backend) throws -> Method {
 
 func getBackendMethod(_ backend: BackendLimit) throws -> Method {
   var method = try getBackendMethod(backend.name)
-  if !(backend.timeLimitMs > 0) {
-    throw TlaProverError(
-      "timeLimitMs must be a positive number, not \(getNumberText(backend.timeLimitMs))")
+  guard let timeLimitMs = backend.timeLimitMs else { return method }
+  if !(timeLimitMs > 0) {
+    throw TlaProverError("timeLimitMs must be a positive number, not \(getNumberText(timeLimitMs))")
   }
-  method.timeLimitMs = backend.timeLimitMs
+  method.timeLimitMs = timeLimitMs
   method.isLimitExact = true
   return method
 }

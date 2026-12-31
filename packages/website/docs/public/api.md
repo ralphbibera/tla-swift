@@ -109,6 +109,7 @@ Finished in 00s at <time>
 | `source` | The text of the TLA+ module or Swift file |
 | `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; JavaScript and TypeScript suffixes are rejected; any other suffix is TLA+ |
 | `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
+| `modules` | The source of each module that a TLA+ source imports, by name |
 
 `compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for Swift compilation or translation failures and other engine errors. It does not throw for semantic errors the checker finds later.
 
@@ -193,6 +194,7 @@ for obligation in result.obligations {
 
 | `ProveOptions` field | Description |
 | --- | --- |
+| `backends` | What a step that names no backend runs: `.list([.zenon, .z3], timeLimits: [.z3: 20])` tries these in order, with limits in seconds, and `.tlapm` hands the module to an installed tlapm. Defaults to SMT, Zenon, then Isabelle. A missing backend throws before the proof starts |
 | `workers` | How many provers run at once. Defaults to the number of cores |
 | `cacheDirectory` | Directory that keeps results for the next run. When `nil` and `isCacheDisabled` is `false`, `TLA.prove` defaults to `.tla-proofs`; the `tla tlapm` CLI defaults to `.tlacache` (overridable via `--cache-dir` or `TLAPM_CACHE_DIR`) |
 | `isCacheDisabled` | Set to `true` to skip reading and writing the proof cache. Defaults to `false` |
@@ -206,6 +208,8 @@ A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omitte
 | `trivial` | None |
 | `failed` | `reason` |
 | `unsupported` | `reason` |
+
+Cancelling the task that awaits `prove` stops the provers and throws `CancellationError`.
 
 [Proving TLA+](/proving) shows each status on a real module.
 

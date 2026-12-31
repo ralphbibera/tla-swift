@@ -37,6 +37,57 @@ final class APITests: XCTestCase {
     XCTAssertTrue(trace.dropFirst().allSatisfy { $0.action == "Next" })
   }
 
+  func testCheckReadsImportedModules() throws {
+    let source = counterSource.replacingOccurrences(
+      of: "Naturals", with: "Naturals, CounterLimit"
+    ).replacingOccurrences(of: "count < 3", with: "count < Limit")
+    let limit = "---- MODULE CounterLimit ----\nLimit == 2\n====\n"
+    let spec = try TLA.compile(
+      source: source, fileName: "CounterApi.tla", config: counterConfig,
+      modules: ["CounterLimit": limit])
+    XCTAssertEqual(TLA.check(spec).violation?.trace.count, 3)
+    XCTAssertThrowsError(
+      try TLA.compile(source: "", fileName: "A.swift", modules: ["CounterLimit": limit]))
+  }
+
+  private let sum = """
+    ---- MODULE Sum ----
+    EXTENDS Integers, TLAPS
+    THEOREM \\A n \\in Int : n + 0 = n
+      OBVIOUS
+    ====
+    """
+
+  func testProveUsesTheNamedBackends() async throws {
+    try requireSolver()
+    let spec = try TLA.compile(source: sum, fileName: "Sum.tla")
+    let z3 = TLA.ProveOptions(
+      backends: .list([.z3], timeLimits: [.z3: 20]), workers: 1, isCacheDisabled: true)
+    let provers = try await TLA.prove(spec, options: z3).obligations.compactMap(\.prover)
+    XCTAssertEqual(Set(provers), ["z3"])
+    for backends in [TLA.Backends.list([]), .list([.z3], timeLimits: [.z3: 0])] {
+      do {
+        _ = try await TLA.prove(
+          spec, options: TLA.ProveOptions(backends: backends, isCacheDisabled: true))
+        XCTFail("accepted \(backends)")
+      } catch is TLA.ApiError {}
+    }
+  }
+
+  func testCancelledProofThrows() async throws {
+    try requireSolver()
+    let spec = try TLA.compile(source: sum, fileName: "Sum.tla")
+    let task = Task {
+      while !Task.isCancelled { await Task.yield() }
+      return try await TLA.prove(spec, options: TLA.ProveOptions(isCacheDisabled: true))
+    }
+    task.cancel()
+    do {
+      _ = try await task.value
+      XCTFail("a cancelled proof returned a result")
+    } catch is CancellationError {}
+  }
+
   func testCheckRecordedTrace() throws {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
