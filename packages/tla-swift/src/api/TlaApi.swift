@@ -428,6 +428,7 @@ public enum TLA {
     var engineOptions = engineMakeProveOptions(spec, options)
     var notes: [String] = []
     if let source = spec.swiftSource {
+      engineOptions.isTyped = true
       do {
         engineOptions.source = try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
           let proof = try makeSilProof([$0.path], name: spec.name)

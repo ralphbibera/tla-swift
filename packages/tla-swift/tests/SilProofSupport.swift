@@ -11,9 +11,11 @@ func makeTestProof(_ source: String) throws -> SilProof {
 }
 
 func isTestProved(_ source: String) async throws -> Bool {
-  let spec = try TLA.compile(source: makeTestProof(source).source, fileName: "Program.tla")
-  let options = TLA.ProveOptions(workers: 1, isCacheDisabled: true)
-  let result = try await TLA.prove(spec, options: options)
+  var options = ProveOptions(source: try makeTestProof(source).source)
+  options.workers = 1
+  options.cache = .disabled
+  options.isTyped = true
+  let result = try await prove(options)
   XCTAssertFalse(result.obligations.isEmpty)
   return result.obligations.allSatisfy { $0.status == .proved || $0.status == .trivial }
 }

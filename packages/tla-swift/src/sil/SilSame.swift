@@ -264,6 +264,7 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
   let isProved = try waitForAsync {
     var options = ProveOptions(source: proof)
     options.cache = .disabled
+    options.isTyped = true
     let result = try await prove(options)
     return !result.obligations.isEmpty
       && result.obligations.allSatisfy { $0.status == .proved || $0.status == .trivial }

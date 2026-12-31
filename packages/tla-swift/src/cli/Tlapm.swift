@@ -996,7 +996,11 @@ func runTlapm(_ args: [String]) async throws -> Int {
         isArithmetic: !debugFlags.has("disable_arithmetic"),
         rewriteLevel: (rewriteFlags.lastIndex { debugFlags.has($0) } ?? -1) + 1,
         isSetExtensional: !debugFlags.has("no_smt_set_extensionality"),
-        isTyped: isTyped)),
+        // Theorems made from Swift are about numbers of a known type, which old versions of Z3 need.
+        isTyped: isTyped
+          || (compiled.notes != nil && !rewriteFlags.contains(where: debugFlags.has)
+            && !debugFlags.has("disable_arithmetic"))
+      )),
     printing: printing,
     isKeepingFiles: debugFlags.has("tempfiles"),
     smtCommand: smtCommand)

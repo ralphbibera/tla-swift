@@ -67,6 +67,8 @@ struct ProveOptions {
   var workers: Int?
   var backends: ProveBackends?
   var cache: ProveCache?
+  /// Whether the provers get integers as numbers, which needs a theorem that says what is one.
+  var isTyped = false
 
   init(source: String = "") {
     self.source = source

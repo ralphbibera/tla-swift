@@ -644,7 +644,10 @@ func prove(_ options: ProveOptions) async throws -> ProveResult {
   let reports = try await proveObligations(
     obligations,
     ObligationsOptions(
-      defaultMethods: defaultMethods, workers: options.workers, signal: options.signal,
+      defaultMethods: defaultMethods,
+      smtEncoding: SmtEncoding(
+        isArithmetic: true, rewriteLevel: 0, isSetExtensional: true, isTyped: options.isTyped),
+      workers: options.workers, signal: options.signal,
       onReport: { report, _ in options.onObligation?(report.obligation) },
       cacheDirectory: cacheDirectory))
   return ProveResult(
