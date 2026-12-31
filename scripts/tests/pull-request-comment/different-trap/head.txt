@@ -1,0 +1,34 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 109 and seed 4927886835792956195 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 37968] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: items, index
+actions: next()
+rules: isPositive
+search: all reachable states, without a call bound
+Starting... (2026-12-31 15:29:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:29:07.
+Error: The first argument of Assert evaluated to FALSE; the second argument was:
+"Swift traps: a failed precondition or fatal error"
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+G = [index |-> 0, items |-> <<1, 2>>]
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 69, column 3 to line 70, column 16 in Program
+1. Line 69, column 6 to line 69, column 32 in Program
+2. Line 69, column 6 to line 69, column 11 in Program
+3. Line 69, column 6 to line 69, column 9 in Program
+4. Line 68, column 15 to line 68, column 24 in Program
+5. Line 20, column 3 to line 22, column 52 in Program
+6. Line 21, column 3 to line 22, column 52 in Program
+7. Line 22, column 3 to line 22, column 52 in Program
+8. Line 22, column 15 to line 22, column 28 in Program
+9. Line 36, column 3 to line 36, column 49 in Program
+10. Line 6, column 21 to line 6, column 61 in Program
+
+
+1 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-31 15:29:07)
+::error file=Sources/Items.swift,title=tla-swift::tla-swift stops with exit status 14. The job log has its output.

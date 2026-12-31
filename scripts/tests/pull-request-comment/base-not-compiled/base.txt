@@ -1,0 +1,10 @@
+TlaError: tla-swift can't check this: the Swift compiler can't compile this:
+Sources/Shop.swift:4:12: error: cannot find 'one' in scope
+2 | func buy() {
+3 |   if stock == 0 { return }
+4 |   stock -= one
+  |            `- error: cannot find 'one' in scope
+5 | }
+6 | /// @always
+
+::error file=Sources/Shop.swift,title=tla-swift::tla-swift stops with exit status 255. The job log has its output.

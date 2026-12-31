@@ -1,0 +1,22 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 128 and seed -2699186758299781325 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33835] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: note, other
+actions: write()
+rules: isEmpty
+search: all reachable states, without a call bound
+Starting... (2026-12-31 15:28:38)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:39.
+Error: Invariant isEmpty is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+G = [note |-> "", other |-> "</details><script>alert(1)</script>"]
+
+State 2: <write line 48, col 3 to line 49, col 16 of module Program>
+G = [ note |-> "``` **bold** [x](https://example.com) @octocat #1 <!-- --> ````",
+  other |-> "</details><script>alert(1)</script>" ]
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-31 15:28:39)
+::error file=Sources/Note.swift,title=tla-swift::tla-swift stops with exit status 12. The job log has its output.

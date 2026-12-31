@@ -1,0 +1,45 @@
+Checking One.tla with One.cfg
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 56 and seed 7120206042516820691 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 35273] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/tlact.cmvR/c/specs/head/Sources/One.tla
+Parsing file /private/var/folders/z5/pdby224502q2rfkljzdkg9hc0000gn/T/tlc-10692856307899995805/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module One
+Linting of module One
+Starting... (2026-12-31 15:28:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:49.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-31 15:28:49)
+
+Checking Two.tla with Two.cfg
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 117 and seed 7406156468654996703 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 35273] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/tlact.cmvR/c/specs/head/Sources/Two.tla
+Parsing file /private/var/folders/z5/pdby224502q2rfkljzdkg9hc0000gn/T/tlc-17708830995530304358/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Two
+Linting of module Two
+Starting... (2026-12-31 15:28:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:49.
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 5, col 9 to line 5, col 27 of module Two>
+x = 1
+
+State 3: <Next line 5, col 9 to line 5, col 27 of module Two>
+x = 2
+
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-31 15:28:49)

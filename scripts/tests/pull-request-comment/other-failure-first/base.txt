@@ -1,0 +1,21 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 111 and seed 3471073739234394953 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33446] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: a, b
+actions: go()
+rules: aIsZero, bIsZero
+search: all reachable states, without a call bound
+Starting... (2026-12-31 15:28:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:35.
+Error: Invariant aIsZero is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+G = [a |-> 0, b |-> 0]
+
+State 2: <go line 49, col 3 to line 50, col 16 of module Program>
+G = [a |-> 1, b |-> 0]
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-31 15:28:35)
+::error file=Sources/Two.swift,title=tla-swift::tla-swift stops with exit status 12. The job log has its output.

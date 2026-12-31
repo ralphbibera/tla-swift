@@ -1,0 +1,39 @@
+Checking One.tla with One.cfg
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 94 and seed 7186552871811744922 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33812] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/tlact.cmvR/c/specs/base/Sources/One.tla
+Parsing file /private/var/folders/z5/pdby224502q2rfkljzdkg9hc0000gn/T/tlc-1976324533042301269/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module One
+Linting of module One
+Starting... (2026-12-31 15:28:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:35.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-31 15:28:35)
+
+Checking Two.tla with Two.cfg
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 43 and seed -3026382273707167811 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33812] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/tlact.cmvR/c/specs/base/Sources/Two.tla
+Parsing file /private/var/folders/z5/pdby224502q2rfkljzdkg9hc0000gn/T/tlc-5064680288069307851/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Two
+Linting of module Two
+Starting... (2026-12-31 15:28:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:35.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-31 15:28:35)

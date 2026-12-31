@@ -1,0 +1,17 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 20 and seed 6086982416878330630 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33449] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: stock
+actions: buy()
+rules: stockIsNotNegative
+search: all reachable states, without a call bound
+Starting... (2026-12-31 15:28:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:35.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.6E-19
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-31 15:28:35)

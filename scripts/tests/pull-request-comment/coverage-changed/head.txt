@@ -1,0 +1,20 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 52 and seed 461436737479609161 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 33834] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: Cart
+actions: Cart.add()
+rules: isSmall
+NOT COVERED by this result: code in the module that calls Cart.init(items:)
+NOT COVERED by this result: Cart.clear(at:) takes a any Decoder, and tla-swift doesn't know which values to try
+NOT COVERED by this result: code outside that sets items directly
+search: every order of up to 6 calls
+Starting... (2026-12-31 15:28:39)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:28:39.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.6E-19
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-31 15:28:39)

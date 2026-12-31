@@ -1,5 +1,5 @@
 name: TLA-swift
-description: Install a verified TLA-swift release binary and model check Swift or TLA+ files with GitHub Actions annotations.
+description: Model check Swift or TLA+ files with a verified TLA-swift release binary, and comment on a pull request with what changed from its base.
 branding:
   icon: check-square
   color: orange
@@ -15,6 +15,10 @@ inputs:
     description: Release tag to install (defaults to the latest release).
     required: false
     default: ""
+  name:
+    description: A name for the pull request comment. Give each use its own name when a pull request runs this action more than once.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -26,6 +30,44 @@ runs:
       run: |
         sh "$GITHUB_ACTION_PATH/install.sh"
         echo "$TLA_INSTALL_DIR" >> "$GITHUB_PATH"
+    - name: Check the base
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        SPECS: ${{ inputs.specs }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        results="$RUNNER_TEMP/tla-swift-results"
+        tree="$RUNNER_TEMP/tla-swift-base"
+        rm -rf "$results"
+        mkdir -p "$results"
+        repository() { git -c safe.directory="$PWD" "$@"; }
+        if ! { repository fetch --quiet --depth=1 origin "$BASE" &&
+          repository worktree add --quiet --force --detach "$tree" "$BASE"; } 2> "$results/base.txt"; then
+          echo 1 > "$results/base.status"
+          echo "::warning title=tla-swift::The base could not be checked out, so nothing is compared with it."
+          cat "$results/base.txt"
+          exit 0
+        fi
+        (
+          cd "$tree"
+          specs=()
+          for spec in $SPECS; do
+            if [[ "$spec" == *[\*\?\[]* || -e "$spec" || -e "$spec.tla" ]]; then
+              specs+=("$spec")
+            else
+              echo "$spec" >> "$results/base.missing"
+            fi
+          done
+          status=0
+          if [ "${#specs[@]}" -gt 0 ]; then
+            # shellcheck disable=SC2086
+            "$RUNNER_TEMP/tla-swift-bin/tla" -noGenerateSpecTE $EXTRA_ARGS "${specs[@]}" > "$results/base.txt" 2>&1 || status=$?
+          fi
+          echo "$status" > "$results/base.status"
+        )
+        repository worktree remove --force "$tree"
     - name: Check specs
       shell: bash
       env:
@@ -50,4 +92,41 @@ runs:
           cat "$log"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
-        exit "$status"
+        if [ "$GITHUB_EVENT_NAME" != pull_request ]; then exit "$status"; fi
+        cp "$log" "$RUNNER_TEMP/tla-swift-results/head.txt"
+        echo "$status" > "$RUNNER_TEMP/tla-swift-results/head.status"
+    - name: Look for Node
+      id: node
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: |
+        if node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'; then
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Install Node
+      if: github.event_name == 'pull_request' && steps.node.outputs.found != 'true'
+      uses: actions/setup-node@v6
+      with:
+        node-version: 24
+    - name: Write the comment
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        COMMENT_NAME: ${{ inputs.name }}
+      run: |
+        comment="$RUNNER_TEMP/tla-swift-results/comment.md"
+        node "$GITHUB_ACTION_PATH/scripts/pull-request-comment.mjs" "$RUNNER_TEMP/tla-swift-results" > "$comment"
+        cat "$comment" >> "$GITHUB_STEP_SUMMARY"
+    - name: Post the comment
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PULL: ${{ github.event.pull_request.number }}
+      run: |
+        node "$GITHUB_ACTION_PATH/scripts/post-comment.mjs" "$RUNNER_TEMP/tla-swift-results/comment.md" ||
+          echo "::warning title=tla-swift::The comment was not posted. Check that the job has the pull-requests: write permission."
+    - name: Fail where the head fails
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: exit "$(cat "$RUNNER_TEMP/tla-swift-results/head.status")"
