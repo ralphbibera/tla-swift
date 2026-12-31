@@ -123,6 +123,11 @@ final class SilSoundnessTests: XCTestCase {
       try XCTUnwrap(check(source).result.failure).message.contains("Swift traps"))
     let near = source.replacingOccurrences(of: "-128", with: "-127")
     XCTAssertEqual(try check(near).result.status, .success)
+    let wide = source.replacingOccurrences(of: "Int8", with: "Int")
+    XCTAssertEqual(try check(wide).result.status, .success)
+    let smallest = wide.replacingOccurrences(of: "-128", with: "Int.min")
+    XCTAssertTrue(
+      try XCTUnwrap(check(smallest).result.failure).message.contains("Swift traps"))
   }
 
   func testDeinitThatIsNotRunIsDisclosed() throws {
