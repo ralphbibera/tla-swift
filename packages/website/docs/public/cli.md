@@ -185,7 +185,7 @@ tla same Clamp.swift:either Clamp.swift:neitherNot
 same: either and neitherNot do the same for every input
 ```
 
-This run exits with status 0. When the command can't tell, it exits with status 75. That happens when Z3 is not installed or finds no proof, and when it doesn't see everything that a function does. It refuses functions with loops, recursion, generic or `inout` parameters, global variables, classes, collections or floating-point numbers, functions that print, that call `exit`, or that use `assert`. A bad file or function name gives status 255.
+This run exits with status 0. When the command can't tell, it exits with status 75. That happens when Z3 is not installed or finds no proof, and when it doesn't see everything that a function does. It refuses functions with loops, recursion, generic or `inout` parameters, global variables, classes, sets, dictionaries or floating-point numbers, functions that print, that call `exit`, or that use `assert`. A bad file or function name gives status 255.
 
 ## Exit status
 

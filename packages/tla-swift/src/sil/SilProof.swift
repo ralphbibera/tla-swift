@@ -17,11 +17,7 @@ let proofArithmetic = [
   "SilPower(n) == 2 * SilHalf(n)",
   #"SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))"#,
   "SilRem(a, b) == a - b * SilDiv(a, b)",
-  // Proofs refuse arrays, so every sequence is what is left of a range.
   "SilCount(from, to) == [at |-> from, end |-> IF to < from THEN from ELSE to + 1]",
-  "Len(s) == s.end - s.at",
-  "Head(s) == s.at",
-  "Tail(s) == [at |-> s.at + 1, end |-> s.end]",
 ]
 
 /// The values of a type, for the unfolder: `Either` joins the forms that a value can have, and
@@ -38,6 +34,9 @@ func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws ->
   func tagged(_ name: String, _ value: String) -> String { "[t: {\"\(name)\"}, v: \(value)]" }
   if type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
     return "Either({[t |-> \"none\"]}, \(tagged("some", try domain(wrapped))))"
+  }
+  if type.hasPrefix("Array<"), let element = silArguments(type).first {
+    return "Array(\(try domain(element)))"
   }
   if type.hasPrefix("("), type.hasSuffix(")"), type != "()", !type.contains(" -> ") {
     let parts = try tupleTypes(String(type.dropFirst().dropLast())).map(domain)
@@ -102,7 +101,10 @@ struct ProofOperators {
     var defined: Set<String> = []
     while !pending.isEmpty {
       let start = pending.count
-      for name in pending where uses(of: name).subtracting(loops).isSubset(of: defined) {
+      for name in pending
+      where uses(of: name).filter({ !SilProofUnfolder.isElementLoop($0) }).subtracting(loops)
+        .isSubset(of: defined)
+      {
         order.append(name)
         defined.insert(name)
       }
@@ -478,7 +480,8 @@ final class SilProofMaker {
         $0.name == "global_addr"
       }.map { String($0.text.prefix { $0 != " " }) })
     return module.globals.filter {
-      symbols.contains($0.symbol) && !$0.name.hasPrefix("one-time initialization token")
+      symbols.contains($0.symbol) && $0.symbol != silEmptyArray
+        && !$0.name.hasPrefix("one-time initialization token")
     }
   }
 
@@ -579,7 +582,9 @@ final class SilProofMaker {
     var found: [SilFunction] = []
     var pending = [root.symbol]
     while let symbol = pending.popLast() {
-      guard seen.insert(symbol).inserted, !module.isDescribed(symbol),
+      // The translator has an operator of its own for a library function that calls a closure.
+      let base = module.libraryName(symbol)
+      guard seen.insert(symbol).inserted, !module.isDescribed(symbol), silClosureLoop(base) == nil,
         let function = module.functions[symbol]
       else { continue }
       found.append(function)
@@ -622,7 +627,6 @@ final class SilProofMaker {
         let words = instruction.text.split {
           !($0.isLetter || $0.isNumber || $0 == "_")
         }.map(String.init)
-        if words.contains("Array") { throw refuse("arrays are not translated for proofs yet") }
         let inexact = ["Double", "Float", "Float16", "Float80", "CGFloat", "Date"]
         if words.contains(where: { inexact.contains($0) || $0.contains("FPIEEE") }) {
           throw refuse("floating-point numbers are not translated for proofs yet")

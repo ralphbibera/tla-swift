@@ -54,6 +54,8 @@ private struct ComparedFunction {
       }
     }
     for callee in functions {
+      // The translator has an operator of its own for a library function that calls a closure.
+      if silClosureLoop(translator.module.libraryName(callee.symbol)) != nil { continue }
       try callee.requireAcyclicBlocks()
       for instruction in callee.blocks.flatMap(\.instructions)
       where instruction.name == "integer_literal" && !instruction.text.contains("Builtin.Int1,") {
@@ -108,6 +110,13 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     }
     if depth < 64, type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
       return "SilOptionals(\(try domain(wrapped, depth: depth + 1)))"
+    }
+    if depth < 64, type.hasPrefix("Array<"), let element = silArguments(type).first {
+      let set = try domain(element, depth: depth + 1)
+      isComplete = false
+      let (a, b) = ("first\(depth)", "second\(depth)")
+      return
+        "({<<>>} \\cup {<<\(a)>> : \(a) \\in \(set)} \\cup {<<\(a), \(b)>> : \(a), \(b) \\in SilTake(\(set), 5)})"
     }
     if depth < 64, type.hasPrefix("("), type != "()", !type.contains(" -> ") {
       return try tuple(tupleTypes(String(type.dropFirst().dropLast())))
@@ -214,21 +223,25 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
       equal = true
     }
     if !equal {
-      func outcome(_ label: String) throws -> String {
+      func outcome(_ label: String, _ side: ComparedFunction) throws -> String {
         if case .boolean(true) = try read(label + "Crash", state) { return "traps" }
         let value = try read(label + "Value", state)
+        let module = side.translator.module
         if case .boolean(true) = try read(label + "Throw", state) {
-          return "throws \(try describe(value))"
+          let thrown = silBetween(side.function.type + ")", "@error ", ")") ?? "any Error"
+          return "throws \(try describe(value, as: silSplit(thrown)[0], in: module))"
         }
-        return "returns \(try describe(value))"
+        return "returns \(try describe(value, as: result, in: module))"
       }
-      let given = try values.map { try describe($0) }.joined(separator: ", ")
+      let given = try zip(values, left.parameters).map {
+        try describe($0, as: $1, in: left.translator.module)
+      }.joined(separator: ", ")
       return (
         12,
         """
         different: \(pair) differ for (\(given))
-          \(labels[0]) \(try outcome("First"))
-          \(labels[1]) \(try outcome("Second"))
+          \(labels[0]) \(try outcome("First", left))
+          \(labels[1]) \(try outcome("Second", right))
         """
       )
     }
@@ -242,7 +255,7 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
   let answer = "same: \(pair) do the same for every input\(assumptions)"
   if isComplete { return (0, answer) }
   let tried =
-    "no difference found for \(pair) on Int from -3 to 3, \(hasFewInputs ? "near its limits " : "")and literal samples"
+    "no difference found for \(pair) on Int from -3 to 3, \(hasFewInputs ? "near its limits " : "")and literal samples\(left.parameters.contains { $0.contains("Array<") } ? " and arrays of up to 2 elements" : "")"
   let proof = try proveSame(left, right)
   if case .missing? = findSolvers(ProcessInfo.processInfo.environment)["z3"] {
     throw SilError(
@@ -267,7 +280,7 @@ private func isSameType(
 ) -> Bool {
   let type = canonicalType(type)
   if SilTranslator.isScalar(type) || type == "String" || within.contains(type) { return true }
-  if type.hasPrefix("Optional<") {
+  if ["Optional<", "Array<"].contains(where: type.hasPrefix) {
     return silArguments(type).allSatisfy { isSameType($0, left, right, within: within) }
   }
   guard let a = left.translator.module.nominals[type],
@@ -285,40 +298,56 @@ private func readText(_ value: Value) throws -> String {
   String(try formatValue(value).dropFirst().dropLast())
 }
 
-/// A value about as Swift writes it, such as `nil`, `.pay(3)` or `Account(balance: 1)`.
-private func describe(_ value: Value) throws -> String {
+/// A value about as Swift writes it, such as `nil`, `[1, 2]` or `.pay(3)`.
+private func describe(_ value: Value, as type: String, in module: SilModule) throws -> String {
+  let type = canonicalType(type)
   if case .boolean(let flag) = value { return String(flag) }
   guard case .object(let object) = value, object.kind == .function else {
-    return try formatValue(value)
+    return type == "()" ? "()" : try formatValue(value)
   }
   let function = object.asFunction
-  if function.functionClass == .tuple {
-    let parts = try (0..<function.range.length).map { try describe(function.range[$0]) }
-    return "(\(parts.joined(separator: ", ")))"
+  let parts = (0..<function.range.length).map { function.range[$0] }
+  func list(_ types: [String]) throws -> String {
+    try zip(parts, types).map { try describe($0, as: $1, in: module) }.joined(separator: ", ")
   }
-  var fields: [(name: String, value: Value)] = []
-  for index in 0..<function.domain.length {
+  if type.hasPrefix("Array<"), let element = silArguments(type).first {
+    return "[\(try list(parts.map { _ in element }))]"
+  }
+  if type.hasPrefix("("), type.hasSuffix(")") {
+    return "(\(try list(tupleTypes(String(type.dropFirst().dropLast())))))"
+  }
+  var fields: [String: Value] = [:]
+  for (index, part) in parts.enumerated() where function.domain.length == parts.count {
     guard case .string = function.domain[index] else { return try formatValue(value) }
-    fields.append((try readText(function.domain[index]), function.range[index]))
+    fields[try readText(function.domain[index])] = part
   }
-  guard let tag = fields.first(where: { $0.name == "t" }), fields.count <= 2,
-    fields.count == 1 || fields.contains(where: { $0.name == "v" }),
-    case .string = tag.value
-  else {
-    let parts = try fields.map { "\($0.name): \(try describe($0.value))" }
-    return "(\(parts.joined(separator: ", ")))"
+  let tag = try fields["t"].map(readText)
+  if type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
+    guard tag == "some", let inside = fields["v"] else { return "nil" }
+    return try describe(inside, as: wrapped, in: module)
   }
-  let name = try readText(tag.value)
-  guard let payload = fields.first(where: { $0.name == "v" })?.value else {
-    return name == "none" ? "nil" : ".\(name)"
+  if type == "any Error", let tag, let inside = fields["v"] {
+    let text = try describe(inside, as: tag, in: module)
+    return text.hasPrefix(".") ? tag + text : text
   }
-  let inside = try describe(payload)
-  if name == "some" { return inside }
-  // An error carries its type as its tag.
-  if name.first?.isUppercase == true {
-    return inside == "0" ? name : inside.hasPrefix(".") ? name + inside : "\(name)\(inside)"
+  guard let nominal = module.nominals[type] else { return try formatValue(value) }
+  if nominal.kind == .structure {
+    let shown = try nominal.fields.compactMap { field in
+      try fields[field.name].map {
+        "\(field.name): \(try describe($0, as: field.type, in: module))"
+      }
+    }
+    return "\(type)(\(shown.joined(separator: ", ")))"
   }
-  return inside.hasPrefix("(") ? ".\(name)\(inside)" : ".\(name)(\(inside))"
+  guard let tag else { return try formatValue(value) }
+  guard let payload = nominal.cases.first(where: { $0.name == tag })?.payload,
+    let inside = fields["v"]
+  else { return ".\(tag)" }
+  let types = tupleTypes(payload)
+  let isTuple = types.count != 1 || labelLength(payload) != nil
+  let text = try describe(
+    inside, as: isTuple ? "(\(types.joined(separator: ", ")))" : types[0], in: module)
+  return isTuple && text.hasPrefix("(") ? ".\(tag)\(text)" : ".\(tag)(\(text))"
 }
 
 /// Refuses code whose effects the comparison doesn't see, and says what it takes for granted.

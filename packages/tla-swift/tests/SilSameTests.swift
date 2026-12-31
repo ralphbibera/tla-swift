@@ -35,6 +35,24 @@ final class SilSameTests: XCTestCase {
     func never(_ x: Int) -> Int { 0 }
     enum Step { case idle, pay(Int), done(id: Int, ok: Bool) }
     struct Bill: Error { var cost: Int? }
+    struct Queue { var items: [Int]; var name: Int? }
+    func last(_ a: [Int]) -> Int? { a.last }
+    func lastByIndex(_ a: [Int]) -> Int? { a.isEmpty ? nil : a[a.count - 1] }
+    func firstOf(_ a: [Int]) -> Int? { a.first }
+    func plus(_ a: [Int], _ n: Int) -> [Int] { a + [n] }
+    func appended(_ a: [Int], _ n: Int) -> [Int] { var b = a; b.append(n); return b }
+    func prepended(_ a: [Int], _ n: Int) -> [Int] { [n] + a }
+    func allPositive(_ a: [Int]) -> Bool { a.allSatisfy { $0 > 0 } }
+    func noneLow(_ a: [Int]) -> Bool { !a.contains { $0 <= 0 } }
+    func noneNegative(_ a: [Int]) -> Bool { !a.contains { $0 < 0 } }
+    func at(_ a: [Int], _ i: Int) -> Int { a[i] }
+    func atChecked(_ a: [Int], _ i: Int) -> Int { precondition(i >= 0 && i < a.count); return a[i] }
+    func raiseItem(_ q: Queue, _ i: Int) -> Queue { var r = q; r.items[i] += 1; r.name = nil; return r }
+    func raiseCopy(_ q: Queue, _ i: Int) -> Queue { var c = q.items; c[i] = c[i] + 1; return Queue(items: c, name: nil) }
+    func raiseKeep(_ q: Queue, _ i: Int) -> Queue { var c = q.items; c[i] = c[i] + 1; return Queue(items: c, name: q.name) }
+    func putTwo(_ a: [Int], _ i: Int, _ j: Int) -> [Int] { var b = a; b[i] = 1; b[j] = 2; return b }
+    func putOther(_ a: [Int], _ i: Int, _ j: Int) -> [Int] { var b = a; b[j] = 2; if i != j { b[i] = 1 }; return b }
+    func putSwapped(_ a: [Int], _ i: Int, _ j: Int) -> [Int] { var b = a; b[j] = 2; b[i] = 1; return b }
     func orZero(_ x: Int?) -> Int { x ?? 0 }
     func orZeroLong(_ x: Int?) -> Int { if let x { return x }; return 0 }
     func forced(_ x: Int?) -> Int { x! }
@@ -61,7 +79,8 @@ final class SilSameTests: XCTestCase {
       // Only a sum near the limits of Int tells these apart.
       ("double", "doubleWrapping"),
       ("pick", "pickOrCrash"), ("orZero", "forced"), ("finish", "finishMost"),
-      ("bill", "billNil"),
+      ("bill", "billNil"), ("last", "firstOf"), ("plus", "prepended"),
+      ("allPositive", "noneNegative"), ("raiseItem", "raiseKeep"), ("putTwo", "putSwapped"),
     ] {
       XCTAssertEqual(try compare(left, right), 12, "\(left) \(right)")
     }
@@ -74,7 +93,9 @@ final class SilSameTests: XCTestCase {
       ("both", "bothSwapped"), ("raise", "raiseInPlace"), ("double", "doubleByTwo"),
       ("pick", "pickGuarded"), ("pickOrCrash", "crashOrPick"), ("pickTyped", "pickTyped"),
       ("orZero", "orZeroLong"), ("forced", "forcedLong"), ("finish", "finishAll"),
-      ("bill", "billLong"),
+      ("bill", "billLong"), ("last", "lastByIndex"), ("plus", "appended"),
+      ("allPositive", "noneLow"), ("at", "atChecked"), ("raiseItem", "raiseCopy"),
+      ("putTwo", "putOther"),
     ] {
       XCTAssertEqual(try compare(left, right), 0, "\(left) \(right)")
     }

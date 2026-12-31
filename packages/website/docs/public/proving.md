@@ -199,6 +199,47 @@ The proof shows that the condition holds when the loop starts, and that each tur
 
 A parameter takes the variable of the same name. In a `for` loop over a range, `i` is the next number. A parameter of the struct or class that a method belongs to is its `self`, and `@loopInvariant Account.fill` names a method. Give a function with several loops one condition for each, in the order of the loops.
 
+## Prove a rule about each element
+
+Use `allSatisfy` or `contains(where:)` to say something about every element of an array. A loop in a rule is refused. Save this as `Cart.swift`.
+
+```swift
+struct Cart {
+  private(set) var prices: [Int]
+  private(set) var total = 0
+
+  init() { prices = [] }
+
+  mutating func add(_ price: Int) { if price >= 0 { prices.append(price) } }
+
+  mutating func remove(at index: Int) { prices.remove(at: index) }
+
+  mutating func sum() {
+    var sum = 0
+    for price in prices { sum += price }
+    total = sum
+  }
+}
+
+/// @loopInvariant Cart.sum
+func turn(sum: Int, cart: Cart) -> Bool { sum >= 0 && cart.prices.allSatisfy { $0 >= 0 } }
+
+/// @always
+func fair(_ cart: Cart) -> Bool { cart.total >= 0 && cart.prices.allSatisfy { $0 >= 0 } }
+```
+
+```shell
+tla tlapm Cart.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+assumed: each loop that has a @loopInvariant ends
+[INFO]: All 8 obligations proved.
+```
+
+The loop needs both facts at the start of each turn: that the sum so far is not negative, and that no price is.
+
 ## State an assumption
 
 `@assume` and the name of a function say what is true at each call from outside. Without a name, the condition is about the state before each call. Save this as `Till.swift`.
@@ -230,9 +271,10 @@ The checker does not use these two tags.
 
 ## What a Swift proof refuses
 
-State, parameters and stored properties can be `Int`, `Bool`, and optionals, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
+State, parameters and stored properties can be `Int`, `Bool`, and optionals, arrays, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
 
-- loops without a `@loopInvariant`, recursion, arrays, other collections, and strings as state
+- loops without a `@loopInvariant`, recursion, sets, dictionaries, and strings as state
+- array functions other than reading and writing elements, adding and removing them, `==`, `count`, `isEmpty`, `first`, `last`, `allSatisfy` and `contains(where:)`
 - floating-point numbers, bitwise operators and unsigned comparisons
 - `async` functions, generic functions, and closures as parameters
 - unsafe pointers, classes with a superclass, and `_modify` accessors

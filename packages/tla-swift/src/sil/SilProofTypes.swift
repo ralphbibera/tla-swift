@@ -324,7 +324,9 @@ extension SilProofMaker {
     func anyHolds(_ types: [String]) -> Bool {
       types.contains { canHold($0, state, within: within.union([type])) }
     }
-    if type.hasPrefix("Optional<"), type.hasSuffix(">") { return anyHolds(silArguments(type)) }
+    if ["Optional<", "Array<"].contains(where: type.hasPrefix), type.hasSuffix(">") {
+      return anyHolds(silArguments(type))
+    }
     guard type != state, let nominal = module.nominals[type], nominal.generics.isEmpty,
       nominal.kind != .object
     else { return true }

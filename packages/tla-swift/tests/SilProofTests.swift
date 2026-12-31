@@ -15,33 +15,18 @@ final class SilProofTests: XCTestCase {
     func solvent(_ account: Account) -> Bool { account.balance >= 0 }
     """
 
-  private func makeProof(_ source: String) throws -> SilProof {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(
-      UUID().uuidString + ".swift")
-    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
-    try Data(source.utf8).write(to: file)
-    return try makeSilProof([file.path], name: "Program")
-  }
-
-  private func isProved(_ source: String) async throws -> Bool {
-    let spec = try TLA.compile(source: makeProof(source).source, fileName: "Program.tla")
-    let result = try await TLA.prove(spec, options: options)
-    XCTAssertFalse(result.obligations.isEmpty)
-    return result.obligations.allSatisfy { $0.status == .proved || $0.status == .trivial }
-  }
-
   private func assertProved(_ source: String, line: UInt = #line) async throws {
-    let isProved = try await isProved(source)
+    let isProved = try await isTestProved(source)
     XCTAssertTrue(isProved, source, line: line)
   }
 
   private func assertNotProved(_ source: String, line: UInt = #line) async throws {
-    let isProved = try await isProved(source)
+    let isProved = try await isTestProved(source)
     XCTAssertFalse(isProved, source, line: line)
   }
 
   private func assertRefused(_ source: String, _ reason: String, line: UInt = #line) {
-    XCTAssertThrowsError(try makeProof(source), source, line: line) { error in
+    XCTAssertThrowsError(try makeTestProof(source), source, line: line) { error in
       XCTAssertTrue(String(describing: error).contains(reason), "\(error)", line: line)
     }
   }
@@ -229,13 +214,13 @@ final class SilProofTests: XCTestCase {
   func testStateThatOtherCodeCanSetIsNamed() throws {
     let rule = "\nfunc add() { balance += 1 }" + solvent
     XCTAssertEqual(
-      try makeProof("var balance = 0" + rule).notes.dropFirst(),
+      try makeTestProof("var balance = 0" + rule).notes.dropFirst(),
       ["NOT COVERED by this result: code outside that sets balance directly"])
-    XCTAssertEqual(try makeProof("private(set) var balance = 0" + rule).notes.dropFirst(), [])
+    XCTAssertEqual(try makeTestProof("private(set) var balance = 0" + rule).notes.dropFirst(), [])
   }
 
-  func testRefusesArrayState() throws {
-    assertRefused("var items: [Int] = []\nfunc empty() -> Bool { items.isEmpty }", "arrays")
+  func testRefusesSetState() throws {
+    assertRefused("var items: Set<Int> = []\nfunc empty() -> Bool { items.isEmpty }", "Set<Int>")
   }
 
   // MARK: Structs
@@ -382,7 +367,7 @@ final class SilProofTests: XCTestCase {
   func testSettablePropertyIsNamed() throws {
     let source = "struct Account { var balance: Int; let id: Int; init() { balance = 0; id = 1 } }"
     XCTAssertEqual(
-      try makeProof(source + solventAccount).notes.dropFirst(),
+      try makeTestProof(source + solventAccount).notes.dropFirst(),
       [
         "Note: other code can set balance of Account directly, so the rules must hold after any value",
         "NOT COVERED by this result: an init that another file adds to Account, which can set id",
@@ -826,7 +811,7 @@ final class SilProofTests: XCTestCase {
       """
     let positive = "\n/// @assume add\nfunc positive(amount: Int) -> Bool { amount > 0 }"
     XCTAssertEqual(
-      try makeProof(source + positive + solvent).notes.dropFirst(),
+      try makeTestProof(source + positive + solvent).notes.dropFirst(),
       ["assumed: positive(amount:) holds at each call of add(_:)"])
     try await assertProved(source + positive + solvent)
     try await assertNotProved(source + solvent)
