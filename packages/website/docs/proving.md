@@ -73,22 +73,10 @@ A call that throws keeps what it wrote, so the proof fails. These are the main l
 ```text
 Note: Swift proofs cover completed calls. They do not prove that calls never trap.
 [ERROR]: Could not prove or check:
-           ASSUME Z3
-           PROVE  \A arg0 \in Int, arg1_balance \in Int :
-                     (~(arg1_balance - arg0 < -4294967296 * 2147483648
-                        \/ arg1_balance - arg0 >= 4294967296 * 2147483648)
-                      /\ arg1_balance - arg0 < 0 /\
-                      arg1_balance >= 0 =>
-                      arg1_balance - arg0 >= 0)
-                     /\ (~(arg1_balance - arg0 < -4294967296 * 2147483648
-                           \/ arg1_balance - arg0 >= 4294967296 * 2147483648)
-                         /\ ~arg1_balance - arg0 < 0 /\
-                         arg1_balance >= 0 =>
-                         arg1_balance - arg0 >= 0)
 [ERROR]: 1/6 obligations failed.
 ```
 
-Each half of the formula is one path through `withdraw`, and the first is the path that throws. `arg0` is the amount and `arg1_balance` the balance before the call. The large numbers are the limits of `Int`. Test the amount first:
+The output also shows the formula that failed, with one part for each path through `withdraw`. `arg0` is the amount and `arg1_balance` the balance before the call. Test the amount first:
 
 ```swift
     guard amount > 0, amount <= balance else { throw Refusal() }
@@ -180,11 +168,71 @@ Note: onlyGrows(_:_:) compares Meter before and after each call that changes it,
 
 Replacing the whole value from outside, as in `meter = Meter()`, is not a call of a member and is not checked.
 
+## Prove a loop
+
+A proof can't try every number of turns. Say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
+
+```swift
+private(set) var total = 0
+func sum(_ count: Int) {
+  for i in 0..<count { total += i }
+}
+
+/// @loopInvariant sum
+func turn(i: Int) -> Bool { total >= 0 && i >= 0 }
+
+/// @always
+func positive() -> Bool { total >= 0 }
+```
+
+```shell
+tla tlapm Loop.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+assumed: each loop that has a @loopInvariant ends
+[INFO]: All 4 obligations proved.
+```
+
+The proof shows that the condition holds when the loop starts, and that each turn keeps it. After the loop it knows the condition, and that the loop has ended. It knows nothing else about variables that the loop changes, so a condition that is too weak makes the proof fail.
+
+A parameter takes the variable of the same name. In a `for` loop over a range, `i` is the next number. A parameter of the struct or class that a method belongs to is its `self`, and `@loopInvariant Account.fill` names a method. Give a function with several loops one condition for each, in the order of the loops.
+
+## State an assumption
+
+`@assume` and the name of a function say what is true at each call from outside. Without a name, the condition is about the state before each call. Save this as `Till.swift`.
+
+```swift
+private(set) var cash = 0
+func add(_ amount: Int) { cash += amount }
+
+/// @assume add
+func isPositive(amount: Int) -> Bool { amount > 0 }
+
+/// @always
+func solvent() -> Bool { cash >= 0 }
+```
+
+```shell
+tla tlapm Till.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+assumed: isPositive(amount:) holds at each call of add(_:)
+[INFO]: All 4 obligations proved.
+```
+
+Read the `assumed:` lines, because the proof holds only where they do. Calls inside the file are not trusted: a function that calls `add(-5)` makes the proof fail. An assumption that none of a few small values meets is refused, because the proof could say nothing.
+
+The checker does not use these two tags.
+
 ## What a Swift proof refuses
 
 State, parameters and stored properties can be `Int`, `Bool`, enums without payloads, and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
 
-- loops, recursion, arrays, other collections, optional state and strings as state
+- loops without a `@loopInvariant`, recursion, arrays, other collections, optional state and strings as state
 - floating-point numbers, bitwise operators and unsigned comparisons
 - `async` functions, generic functions, and closures as parameters
 - unsafe pointers, classes with a superclass, and `_modify` accessors
@@ -193,7 +241,7 @@ State, parameters and stored properties can be `Int`, `Bool`, enums without payl
 
 Code that can change the state in a way that the proof can't follow is refused too, wherever it is in the files. The proof sees only the files that you pass.
 
-This loop is refused by name. Save it as `Loop.swift`.
+This loop is refused by name. Save it as `Open.swift`.
 
 ```swift
 private(set) var total = 0
@@ -206,11 +254,11 @@ func counted() -> Bool { total >= 0 }
 ```
 
 ```shell
-tla tlapm Loop.swift
+tla tlapm Open.swift
 ```
 
 ```text
-TlaUnsupportedError: Loop.swift: loops in add(_:) are not translated yet
+TlaUnsupportedError: Open.swift: add(_:) has 1 loop and 0 of them have a @loopInvariant: state what holds at the start of each turn
 ```
 
 Other rules than `@always` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
