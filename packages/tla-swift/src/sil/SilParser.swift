@@ -289,6 +289,7 @@ extension SilModule {
           guard let start = line.range(of: "function_ref ")?.upperBound else { return false }
           let symbol = String(line[start...].prefix { $0 != " " })
           if case .with? = SilGroupCall(symbol) { return true }
+          if case .with? = SilContinuationCall(symbol) { return true }
           return isSilTaskInit(symbol)
         }
     }

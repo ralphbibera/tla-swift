@@ -1992,12 +1992,26 @@ func makeSilModel(
       "SilCalls = [running |-> {}, returned |-> {}, orders |-> {SilNoOrder(\(scheduled))}]")
   }
   body.append("Init ==\n  " + starting.joined(separator: " /\\ "))
+  func makeRoots(_ globalValue: String) -> [(type: String, value: String)] {
+    zip(globals, globalTypes).map { global, type in
+      (type: String(type.drop { $0 == "$" }), value: "\(globalValue).\(global.field)")
+    } + (stateType.map { [(type: $0, value: "state")] } ?? [])
+  }
+  var leakReason: String?
+  var leakDefinitions: String?
+  if translator.scheduler.hasContinuations {
+    do {
+      let leaks = SilLeaks(module: module, roots: makeRoots("G"))
+      guard usedNames.insert(silLeakRule).inserted else {
+        throw SilError(description: "\(silLeakRule) is the name of a rule of tla-swift")
+      }
+      leakDefinitions = try leaks.definitions(tasks: schedule.names)
+    } catch let error as SilError { leakReason = error.description }
+  }
   if isOrderChecked {
     let order = SilOrder(
       module: module,
-      roots: zip(globals, globalTypes).map { global, type in
-        (type: String(type.drop { $0 == "$" }), value: "silG.\(global.field)")
-      } + (stateType.map { [(type: $0, value: "state")] } ?? []),
+      roots: makeRoots("silG"),
       hasGlobals: hasGlobals, hasHeap: hasHeap)
     body.append(try order.definitions())
     body.append(
@@ -2164,6 +2178,10 @@ func makeSilModel(
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   var config = "INIT Init\nNEXT Next\n"
+  if let leakDefinitions {
+    body.append(leakDefinitions)
+    config += "INVARIANT \(silLeakRule)\n"
+  }
   if isOrderChecked { config += "INVARIANT \(silOrderRule)\n" }
   if !fairness.isEmpty {
     body.append("SilVars == \(tuple)")
@@ -2447,6 +2465,13 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: a cancellation that arrives between two checks without an await between them in \(repeated.joined(separator: ", "))"
     )
+  }
+  if leakDefinitions != nil {
+    notes.append("\(silLeakRule): no call waits for a continuation that the program has dropped")
+  }
+  if let leakReason {
+    notes.append(
+      "NOT COVERED by this result: a continuation that is never resumed, because \(leakReason)")
   }
   if translator.usesWeak {
     notes.append(

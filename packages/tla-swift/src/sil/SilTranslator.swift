@@ -1378,6 +1378,67 @@ final class SilTranslator {
       }
     }
 
+    private func useContinuation(
+      _ call: SilContinuationCall, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      let kids = Place(root: "kids")
+      guard case .with = call else {
+        guard let last = arguments.last else { throw fail(instruction.text) }
+        let wait = try value(last)
+        let reply = arguments.count > 1 ? try value(arguments[0]) : "0"
+        output +=
+          "IF ~\(currentTasks()).waits[\(wait)].isOpen THEN SilTrap(\"a continuation resumed more than once\") ELSE\n  "
+        let ending: String
+        switch call {
+        case .resumeThrowing: ending = "FALSE, \(reply)"
+        case .resumeWith: ending = "\(reply).t = \"success\", \(reply).v"
+        default: ending = "TRUE, \(reply)"
+        }
+        write(kids, "SilEndWait(\(currentTasks()), \(wait), \(ending))")
+        symbols[instruction.results.first ?? -1] = .constant("0")
+        return
+      }
+      owner.scheduler.hasContinuations = true
+      guard let closure = try arguments.last(where: { try self.symbol($0).isClosure }) else {
+        throw fail("this use of a continuation is not translated yet")
+      }
+      let name = try closureParts(symbol(closure)).name
+      guard let parameter = owner.module.functions[name]?.blocks.first?.parameters.first else {
+        throw fail("this use of a continuation is not translated yet")
+      }
+      write(kids, "SilOpenWait(\(currentTasks()))")
+      versions += 1
+      let wait = "wait\(versions)"
+      output += "LET \(wait) == Len(\(currentTasks()).waits) IN\n  "
+      made += 1
+      let given = made
+      if parameter.type.hasPrefix("*") {
+        current["c\(given)"] = wait
+        symbols[given] = .address(Place(root: "c\(given)"))
+      } else {
+        symbols[given] = .value(wait)
+      }
+      made += 1
+      try translateCall(
+        SilInstruction(
+          results: [made], name: "apply", text: "%\(closure)(%\(given)) : $closure",
+          isTupleResult: false))
+      // The code that gets the continuation can resume it at once, and then nothing waits.
+      let ended = "\(currentTasks()).waits[\(wait)]"
+      func passed(_ label: String) -> [String] {
+        blocks.first { $0.label == label }?.parameters.isEmpty == false ? ["\(ended).reply"] : []
+      }
+      if instruction.name == "await" {
+        let label = try resumption(instruction)
+        output += "IF ~\(ended).isOpen THEN \(jump(label, passed(label))) ELSE\n  "
+      } else {
+        let (normal, failure) = try outcomes(instruction)
+        output +=
+          "IF ~\(ended).isOpen THEN IF \(ended).didReturn THEN \(jump(normal, passed(normal))) ELSE \(jump(failure, passed(failure))) ELSE\n  "
+      }
+      try leave("await", awaiting: instruction, waiting: "continuation |-> \(wait)")
+    }
+
     private func closureParts(_ symbol: Symbol) throws -> (name: String, captured: [Symbol]) {
       switch symbol {
       case .function(let name): return (name, [])
@@ -2204,6 +2265,10 @@ final class SilTranslator {
         // The clock that `sleep` takes when the program gives none.
         write(try place(arguments[0]), "0")
         symbols[instruction.results.first ?? -1] = .constant("0")
+        return
+      }
+      if let call = SilContinuationCall(base) {
+        try useContinuation(call, arguments, instruction)
         return
       }
       if let call = SilGroupCall(base) {

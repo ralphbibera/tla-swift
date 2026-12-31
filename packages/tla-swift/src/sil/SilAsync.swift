@@ -58,9 +58,33 @@ enum SilGroupCall {
   }
 }
 
+/// Functions of checked and unsafe continuations.
+enum SilContinuationCall {
+  case with, resumeReturning, resumeThrowing, resumeWith, resume
+
+  init?(_ symbol: String) {
+    if symbol.hasPrefix("@$ss"), !symbol.contains("XEfU_"),
+      ["withChecked", "withUnsafe"].contains(where: symbol.contains),
+      symbol.contains("Continuation"), !symbol.contains("FfA")
+    {
+      self = .with
+      return
+    }
+    guard symbol.hasPrefix("@$sScC") || symbol.hasPrefix("@$sScc") else { return nil }
+    let name = symbol.dropFirst(6)
+    let known: [(String, SilContinuationCall)] = [
+      ("6resume9returning", .resumeReturning), ("6resume8throwing", .resumeThrowing),
+      ("6resume4with", .resumeWith), ("6resumeyy", .resume),
+    ]
+    guard let call = known.first(where: { name.hasPrefix($0.0) }) else { return nil }
+    self = call.1
+  }
+}
+
 /// Whether a call of a library function reads or changes the child tasks.
 func isSilTaskCall(_ symbol: String) -> Bool {
-  SilCancellation.all.contains(symbol) || SilGroupCall(symbol) != nil
+  SilContinuationCall(symbol) != nil || SilCancellation.all.contains(symbol)
+    || SilGroupCall(symbol) != nil
 }
 
 private func isTaskValue(_ symbol: Substring) -> Bool {
@@ -84,9 +108,7 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
   // Without await, a call runs from start to end, and then a lock changes nothing.
   let isConcurrent = functions.contains { $0.isAsync || $0.startsChildren }
   let tasks = [
-    "DiscardingTaskGroup", "CheckedContinuation",
-    "UnsafeContinuation", "CheckedThrowingContinuation", "UnsafeThrowingContinuation",
-    "AsyncStream", "AsyncThrowingStream",
+    "DiscardingTaskGroup", "AsyncStream", "AsyncThrowingStream",
   ]
   let locks = [
     "NSRecursiveLock", "NSLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
@@ -512,10 +534,10 @@ enum SilPlace {
 /// then late: until it arrives, the task runs as before, but not on the actor in `avoid`, where the
 /// code that cancels it still runs.
 let silTaskModule = #"""
-  SilNoChildren == [held |-> <<>>, loose |-> <<>>, groups |-> <<>>]
+  SilNoChildren == [held |-> <<>>, loose |-> <<>>, groups |-> <<>>, waits |-> <<>>]
   SilActive(silKids, silMe, silNow, silOn, silAvoid) ==
-    [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
-  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups]
+    [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
+  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits]
   SilFirstFree(silUsed) == CHOOSE silId \in 1..(Cardinality(silUsed) + 1) :
     silId \notin silUsed /\ \A silOther \in 1..(silId - 1) : silOther \in silUsed
   SilFreeId(silKids) == SilFirstFree(DOMAIN silKids.held)
@@ -584,6 +606,9 @@ let silTaskModule = #"""
     ELSE IF silFrame.pc = "SilGroupFail"
     THEN SilLeaveGroup("throw", silFrame.live[1], silReply, SilCancelGroup(silKids, silFrame.live[1]))
     ELSE [k |-> silFrame.live[1], r |-> silFrame.live[3], kids |-> SilCloseGroup(silKids, silFrame.live[2])]
+  SilOpenWait(silKids) == [silKids EXCEPT !.waits = Append(@, [isOpen |-> TRUE, didReturn |-> TRUE, reply |-> 0])]
+  SilEndWait(silKids, silWait, silDidReturn, silReply) ==
+    [silKids EXCEPT !.waits[silWait] = [isOpen |-> FALSE, didReturn |-> silDidReturn, reply |-> silReply]]
   SilCancellationError == [t |-> "CancellationError", v |-> 0]
   """#
 
@@ -594,6 +619,7 @@ struct SilAsync {
   /// Whether some function starts, awaits or cancels a task, or asks whether one is cancelled.
   var hasChildren = false
   var hasGroups = false
+  var hasContinuations = false
   var hasSuspensions: Bool { !continuations.isEmpty }
 
   mutating func recordCall(from caller: String, to target: String) throws {
@@ -700,6 +726,7 @@ struct SilAsync {
           ELSE IF "wait" \\in DOMAIN first THEN IF silKids.held[first.wait].stack = <<>> THEN {0} ELSE {}
           ELSE IF "sleep" \\in DOMAIN first
             THEN IF first.sleep = "cancelled" THEN {1} ELSE IF silIsCancelled THEN {0, 1} ELSE {0}
+            ELSE IF "continuation" \\in DOMAIN first THEN IF silKids.waits[first.continuation].isOpen THEN {} ELSE {0}
             ELSE IF "group" \\in DOMAIN first
             THEN {silId \\in SilMembers(silKids, first.group) : silKids.held[silId].stack = <<>>}
             ELSE IF "all" \\in DOMAIN first
@@ -713,7 +740,11 @@ struct SilAsync {
                 failed == <<[pc |-> first.err.pc, live |-> first.err.live, on |-> first.on]>> \\o Tail(silStack)
                 child == silKids.held[silWay]
             IN
-            IF "group" \\in DOMAIN first
+            IF "continuation" \\in DOMAIN first
+            THEN LET wait == silKids.waits[first.continuation]
+                     kids == [silKids EXCEPT !.waits[first.continuation].reply = 0]
+                 IN SilRun(IF wait.didReturn THEN silStack ELSE failed, wait.reply, first.on, kids, silG, silH)
+            ELSE IF "group" \\in DOMAIN first
             THEN IF child.didReturn
                  THEN SilRun(silStack, [t |-> "some", v |-> child.reply], first.on, SilDrop(silKids, {silWay}), silG, silH)
                  ELSE SilRun(failed, child.reply, first.on, SilDrop(silKids, {silWay}), silG, silH)

@@ -15,7 +15,7 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 
 ## Async code
 
-The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`. These cases are not covered or are refused:
+The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, and checked and unsafe continuations. These cases are not covered or are refused:
 
 - Code outside an actor can run in parallel with itself between two `await`s. The checker runs that code as one step, so it misses races on single reads and writes. A `NOT COVERED` line names the functions.
 - A synchronous class that uses `NSLock` is checked one call at a time. A `NOT COVERED` line says that lost updates between overlapping calls are missed. Locks in a program with async calls are refused.
@@ -24,7 +24,8 @@ The checker supports actors, `@MainActor` classes, functions and variables, `asy
 - A weak reference never becomes `nil`, because the checker doesn't free objects.
 - Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to the protocol. The checker lets other calls run while a fake outside an actor is awaited, even when the fake returns at once.
 - `next()` of a task group can return any finished child. A group whose body changes a variable from outside the group is refused, and so is a discarding group.
-- Continuations, `AsyncStream` and recursive async functions are refused.
+- Resuming a continuation twice counts as a crash. The rule `ContinuationsAreResumed` fails when a call waits for a continuation that the program has dropped. It doesn't report one that the program still holds and never resumes.
+- `AsyncStream` and recursive async functions are refused.
 
 An async function is never left out. If the checker can't try values for its parameters, it refuses the program, because a call that is missing could hide a violation.
 

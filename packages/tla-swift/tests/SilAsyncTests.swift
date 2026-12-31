@@ -497,7 +497,6 @@ final class SilAsyncTests: XCTestCase {
         "DiscardingTaskGroup",
         "await withDiscardingTaskGroup { group in group.addTask { await Task.yield() } }"
       ),
-      ("CheckedContinuation", "await withCheckedContinuation { $0.resume() }"),
       ("NSLock", "let lock = NSLock(); lock.withLock { value = 2 }; await Task.yield()"),
       ("AsyncStream", "let stream = AsyncStream<Int> { $0.finish() }; for await _ in stream {}"),
     ] {
@@ -950,5 +949,91 @@ final class SilAsyncTests: XCTestCase {
       /// @always
       func countsAll() -> Bool { total == calls }
       """, by: "total = old + one", "total += one", rule: "countsAll")
+  }
+
+  func testContinuationHandsALockOver() throws {
+    try assertFixed(
+      """
+      actor Lock {
+        private var isHeld = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var inside = 0
+        private func lock() async {
+          if !isHeld { isHeld = true; return }
+          await withCheckedContinuation { waiters.append($0) }
+        }
+        private func unlock() {
+          isHeld = false
+          if !waiters.isEmpty { waiters.removeFirst().resume() }
+        }
+        func work() async { await lock(); inside += 1; await Task.yield(); inside -= 1; unlock() }
+        /// @always
+        func isAlone() -> Bool { inside <= 1 }
+      }
+      """, by: "isHeld = false\n    if !waiters.isEmpty { waiters",
+      "if waiters.isEmpty { isHeld = false } else { waiters", rule: "isAlone")
+  }
+
+  func testDroppedContinuationIsReported() throws {
+    try assertFixed(
+      """
+      actor Gate {
+        private var waiter: CheckedContinuation<Int, Never>?
+        private var got = 0
+        func wait() async {
+          _ = 0
+          got = await withCheckedContinuation { waiter = $0 }
+        }
+        func open() { waiter?.resume(returning: 1); waiter = nil }
+        /// @always
+        func valid() -> Bool { got <= 1 }
+      }
+      """, by: "_ = 0", "if waiter != nil { return }", rule: "ContinuationsAreResumed")
+  }
+
+  func testSecondResumeStops() throws {
+    let source = """
+      actor Gate {
+        private var waiter: UnsafeContinuation<Int, Never>?
+        private var got = 0
+        func wait() async {
+          if waiter != nil { return }
+          got = await withUnsafeContinuation { waiter = $0 }
+        }
+        func open() { waiter?.resume(returning: 1); waiter = nil }
+        /// @always
+        func valid() -> Bool { got <= 1 }
+      }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    let twice = try check(source.replacingOccurrences(of: "; waiter = nil", with: ""))
+    XCTAssertEqual(twice.status, .error)
+    XCTAssertTrue(twice.failure?.message.contains("resumed more than once") == true)
+  }
+
+  func testThrowingContinuation() throws {
+    let source = """
+      struct Fault: Error {}
+      actor Line {
+        private var waiters: [Int: CheckedContinuation<Int, any Error>] = [:]
+        private var next = 0
+        private var sum = 0
+        private var faults = 0
+        func wait() async {
+          let id = next
+          next += 1
+          do { sum += try await withCheckedThrowingContinuation { waiters[id] = $0 } } catch { faults += 1 }
+        }
+        func now() async { sum += await withCheckedContinuation { $0.resume(returning: 0) } }
+        func pass() { waiters.removeValue(forKey: 0)?.resume(returning: 1) }
+        func fail() { waiters.removeValue(forKey: 1)?.resume(throwing: Fault()) }
+        /// @always
+        func rule() -> Bool { sum <= 1 && faults <= LIMIT }
+      }
+      """
+    for (limit, status) in [("0", CheckStatus.invariantViolation), ("1", .success)] {
+      XCTAssertEqual(
+        try check(source.replacingOccurrences(of: "LIMIT", with: limit)).status, status)
+    }
   }
 }
