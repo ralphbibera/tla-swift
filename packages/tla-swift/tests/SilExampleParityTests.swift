@@ -36,21 +36,42 @@ final class SilExampleParityTests: XCTestCase {
       name: "single-lane-bridge", file: "SingleLaneBridge.swift", distinct: 188, status: 0),
   ]
 
-  func testClassicExamples() throws {
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+  private func check(_ name: String) throws {
+    let example = try XCTUnwrap(examples.first { $0.name == name })
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("fixtures/swift/examples")
-    for example in examples {
-      let file = root.appendingPathComponent(example.name).appendingPathComponent(example.file)
-      let model = try compileSil([file.path], calls: 1)
-      XCTAssertFalse(model.notes.contains { $0.contains("NOT COVERED") }, example.name)
-      var options = CheckOptions(source: .text(model.module), config: .text(model.config))
-      options.allowsWideIntegers = true
-      options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-      let result = try parallelCheck(options)
-      XCTAssertEqual(
-        tlcExitCodes[result.status], example.status,
-        "\(example.name) \(result.failure?.message ?? "")")
-      XCTAssertEqual(result.distinctStates, example.distinct, example.name)
-    }
+      .appendingPathComponent(example.name).appendingPathComponent(example.file)
+    let model = try compileSil([file.path], calls: 1)
+    XCTAssertFalse(model.notes.contains { $0.contains("NOT COVERED") }, example.name)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    let result = try parallelCheck(options)
+    XCTAssertEqual(
+      tlcExitCodes[result.status], example.status,
+      "\(example.name) \(result.failure?.message ?? "")")
+    XCTAssertEqual(result.distinctStates, example.distinct, example.name)
   }
+
+  func testEveryExampleHasATest() {
+    XCTAssertEqual(examples.count, 17)
+  }
+
+  func testAsynchInterface() throws { try check("asynch-interface") }
+  func testChannel() throws { try check("channel") }
+  func testDieHard() throws { try check("die-hard") }
+  func testHourClock() throws { try check("hour-clock") }
+  func testHourClock2() throws { try check("hour-clock2") }
+  func testLock() throws { try check("lock") }
+  func testPeterson() throws { try check("peterson") }
+  func testTransactionCommit() throws { try check("transaction-commit") }
+  func testTwoPhase() throws { try check("two-phase") }
+  func testPrisoners() throws { try check("prisoners") }
+  func testInnerFifo() throws { try check("inner-fifo") }
+  func testMissionariesAndCannibals() throws { try check("missionaries-and-cannibals") }
+  func testReadersWriters() throws { try check("readers-writers") }
+  func testGameOfLife() throws { try check("game-of-life") }
+  func testTokenRing() throws { try check("token-ring") }
+  func testDiningPhilosophers() throws { try check("dining-philosophers") }
+  func testSingleLaneBridge() throws { try check("single-lane-bridge") }
 }

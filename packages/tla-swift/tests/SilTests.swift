@@ -149,6 +149,16 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(silValues("%12, \"%3\", %4 : $T"), [12, 4])
   }
 
+  func testKeepsTheCompilerOptionsItRead() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { do { try FileManager.default.removeItem(at: directory) } catch { XCTFail("\(error)") } }
+    let read = try probeSpecializingOptions(in: directory)
+    XCTAssertTrue(read.contains("-sil-disable-pass=inline"), "\(read)")
+    XCTAssertEqual(try readSpecializingOptions(in: directory), read)
+    XCTAssertEqual(try readSpecializingOptions(in: directory), read)
+  }
+
   func testNamesAMissingSwiftCompiler() {
     XCTAssertThrowsError(try runSwiftTool(["tla-no-such-compiler"])) {
       XCTAssertTrue("\($0)".contains("tla-no-such-compiler is not on your PATH"), "\($0)")
