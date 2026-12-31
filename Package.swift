@@ -22,7 +22,7 @@ let package = Package(
         "Run.swift", "RuntimeInvariants.swift", "Shared.swift",
         "Tlapm.swift", "TlapmConfig.swift", "Tlc.swift", "TlcArguments.swift",
         "TlcOutput.swift", "TlcOutputProgress.swift", "TlcRun.swift", "TlcUsage.swift",
-        "XmlExporter.swift",
+        "TraceFile.swift", "XmlExporter.swift",
       ],
       sources: ["main.swift"],
       swiftSettings: [.swiftLanguageMode(.v5)]),

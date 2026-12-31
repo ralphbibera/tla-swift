@@ -341,6 +341,11 @@ final class SpecCheckSession {
       options.settings.errorCodes = args.errorCodes
       // Deviation from TLC: its recorder appends every trace it prints to one trace spec, as under -continue or after a simulation error, which is no behavior of the spec, so tla-swift writes the last trace's.
       var recordedTraceSpec: String?
+      if let path = args.observedTracePath {
+        let status = try checkTraceFile(path, options, printer)
+        try printFinished()
+        return status
+      }
       if args.mode != .modelCheck {
         let status = try simulate(
           SimulationOptions(

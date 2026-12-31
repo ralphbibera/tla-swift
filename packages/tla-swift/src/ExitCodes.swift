@@ -8,6 +8,7 @@ enum ExitStatus {
   static let safetyViolation = 12
   static let livenessViolation = 13
   static let assertViolation = 14
+  static let traceMismatch = 15
   static let specEvaluationFailure = 75
   static let safetyEvaluationFailure = 76
   static let livenessEvaluationFailure = 77

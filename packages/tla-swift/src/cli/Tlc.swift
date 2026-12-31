@@ -622,6 +622,7 @@ private func runSwiftModule(
     writeStdout(output.config)
   }
   for note in notes {
+    if args.observedTracePath != nil && note.hasPrefix("search:") { continue }
     writeStdout("\(note)\n")
   }
   let timing = Timing(startTime: tlcOutputNowMs())
@@ -682,6 +683,11 @@ private func runSwiftModule(
       .none,
       "Finished in \(printer.isTool ? "\(runtime)ms" : formatTlcDuration(runtime)) at (\(formatTlcDate(Date())))"
     )
+  }
+  if let path = args.observedTracePath {
+    let status = try checkTraceFile(path, options, printer)
+    try printFinished()
+    return status
   }
   if args.mode != .modelCheck {
     let status = try simulate(
@@ -777,6 +783,14 @@ func checkSpecs(
     return try printCommandLineError(error.isTool, version, error.error)
   case .arguments(let arguments):
     parsed = arguments
+  }
+  if parsed.observedTracePath != nil
+    && (parsed.mode != .modelCheck || parsed.dfidDepth != nil || parsed.dump != nil)
+  {
+    return try printCommandLineError(
+      parsed.isTool, version,
+      "Error: --trace follows one behavior, so it doesn't work with -simulate, -generate, -dfid or -dump."
+    )
   }
   var dump = parsed.dump.map { getStateDump($0, parsed.isDiffTrace) }
   if let dumpPath = dump?.path, dumpPath.hasPrefix("${metadir}") {
@@ -890,6 +904,10 @@ func checkSpecs(
       writeStdout("\(githubFailureAnnotation(paths[0], exitCode))\n")
     }
     return exitCode
+  }
+  if parsed.observedTracePath != nil && paths.count > 1 {
+    writeStderr("Error: --trace applies to one specification, but several were given.\n")
+    return 1
   }
   var exitCodes: [Int] = []
   for (index, path) in paths.enumerated() {

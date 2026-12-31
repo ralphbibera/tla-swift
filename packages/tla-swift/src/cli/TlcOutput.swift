@@ -70,7 +70,7 @@ private func printTraceState(
   )
 }
 
-private func printTrace(
+func printTrace(
   _ printer: MessagePrinter,
   _ trace: [TraceStep],
   _ mode: TraceMode,

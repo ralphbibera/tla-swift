@@ -36,6 +36,7 @@ final class TlcArguments {
   var isFramePrinted: Bool
   /** The most calls of each function that a service runs at once, or undefined for the default. */
   var calls: Int?
+  var observedTracePath: String?
   /** Print a GitHub Actions annotation for each export whose check fails. */
   var isGithub: Bool
   var metadir: String?
@@ -145,6 +146,7 @@ struct SeededArguments {
   var isViewPrinted: Bool
   var isFramePrinted: Bool
   var calls: Int?
+  var observedTracePath: String?
   var isGithub: Bool
   var metadir: String?
   var recoverDirectory: String?
@@ -828,6 +830,13 @@ private func parseArguments(_ args: [String], _ effects: ArgumentEffects) throws
   }
   while argumentIndex < args.count {
     let flag = take()!
+    if flag == "--trace" {
+      guard let path = take(), parsed.observedTracePath == nil else {
+        return .error(reject("--trace requires one trace file"))
+      }
+      parsed.observedTracePath = path
+      continue
+    }
     let applySwitch = switches.get(flag)
     if let applySwitch {
       applySwitch(parsed)
@@ -1111,6 +1120,7 @@ func drawSeeds(_ args: TlcArguments, _ workers: Int) -> SeededArguments {
     isViewPrinted: args.isViewPrinted,
     isFramePrinted: args.isFramePrinted,
     calls: args.calls,
+    observedTracePath: args.observedTracePath,
     isGithub: args.isGithub,
     metadir: args.metadir,
     recoverDirectory: args.recoverDirectory,

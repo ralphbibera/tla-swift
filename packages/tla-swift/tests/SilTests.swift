@@ -25,6 +25,23 @@ final class SilTests: XCTestCase {
     return try parallelCheck(options)
   }
 
+  func testTraceFollowsCompiledSwiftActions() throws {
+    let source = directory.appendingPathComponent("Counter.swift")
+    try """
+    struct Counter {
+      var count = 0
+      mutating func bump() { count += 1 }
+    }
+    /// @always
+    func safe(_ counter: Counter) -> Bool { counter.count < 2 }
+    """.write(to: source, atomically: true, encoding: .utf8)
+    let trace = directory.appendingPathComponent("calls.json")
+    try #"[{},{"action":"bump"},{"action":"bump"}]"#.write(
+      to: trace, atomically: true, encoding: .utf8)
+    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [directory.path])
+    XCTAssertEqual(try checkSpecs([source.path, "--trace", trace.path], java), 12)
+  }
+
   func testSplitKeepsBracketsAndQuotesWhole() {
     XCTAssertEqual(
       silSplit("%1 : $(A, B), \"a, b\", $Dictionary<K, V>, (C) -> D"),
