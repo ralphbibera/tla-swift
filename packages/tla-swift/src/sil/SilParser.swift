@@ -161,6 +161,8 @@ struct SilModule {
   var callbacks: [String: SilCallback] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
+  /// Setters that code outside the file can't use, although it can read the property.
+  var protectedSetters: Set<String> = []
   /// Global variables that code outside the file can't set.
   var protectedGlobals: Set<String> = []
   /// Types that more than one declaration has the name of.
@@ -526,6 +528,12 @@ func parseSil(_ text: String) throws -> SilModule {
     if level > scope.count || line == "}" { continue }
     let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
     let words = line.split(separator: " ")
+    if words.contains("private(set)") || words.contains("fileprivate(set)"),
+      let property = line.range(of: "var ")
+    {
+      let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }
+      module.protectedSetters.insert((owner.isEmpty ? "" : owner + ".") + name + ".setter")
+    }
     if words.contains("public") || words.contains("open") || extensionAccess == "public " {
       if let property = line.range(of: "var ") ?? line.range(of: "let ") {
         let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }

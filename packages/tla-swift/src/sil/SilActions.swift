@@ -15,6 +15,8 @@ struct SilAction {
   var change = Change.none
   /// The property of the state that holds the object whose method is called.
   var holder: String?
+  /// Whether later calls can take what this one returns.
+  var isPooled = true
 
   var parameters: [(index: Int, type: String)] {
     arguments.enumerated().compactMap { index, argument in
@@ -32,7 +34,10 @@ struct SilAction {
   }
 
   /// The name in notes, such as `Shop.sell()`, or `Ledger.refund() on ledger`.
-  var label: String { function.name + (holder.map { " on \($0)" } ?? "") }
+  var label: String {
+    function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+      + (holder.map { " on \($0)" } ?? "")
+  }
   var isReturningState: Bool {
     if case .result = change { return true }
     return false
@@ -47,6 +52,8 @@ struct SilOtherPaths {
   var leftOut: [(function: SilFunction, reason: String)] = []
   /// Other code that can change the state.
   var outside: [String] = []
+  /// Deinits that change the state, which no check runs.
+  var deinits: [SilFunction] = []
   /// Functions of the state that change nothing.
   var readers: [String] = []
 }
@@ -248,16 +255,189 @@ func findObject(
   return nil
 }
 
-/// Methods of the objects in global variables that code outside can call but no called function does.
-func findUncalledMethods(
-  _ own: [SilFunction], called: [SilFunction], in module: SilModule
-) -> [SilFunction] {
-  let reached = Set(findReachable(called.map(\.symbol), in: module).map(\.symbol))
-  let held = Set(module.globals.map(\.type).compactMap { findObject(in: $0, module.nominals) })
-  return own.filter { function in
-    guard !reached.contains(function.symbol), !function.name.hasPrefix("static "),
-      let owner = held.first(where: { function.name.hasPrefix($0 + ".") })
-    else { return false }
-    return !isInit(function, of: owner, in: module) && acts(function, in: module)
+/// Names of code that another function in the list of writers stands for: what sets a property runs
+/// its observers, and `__allocating_init` runs `init`.
+private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool {
+  let name = function.name
+  if isSilCopy(function.symbol) || function.isForeign { return true }
+  if function.isPrivate, !isClosure(function), !name.hasSuffix(".deinit") { return true }
+  if [
+    "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
+    "variable initialization expression ", "globalinit", "property wrapper backing initializer ",
+  ].contains(where: name.hasPrefix) {
+    return true
   }
+  if [".didset", ".willset", "deallocating_deinit"].contains(where: name.hasSuffix) { return true }
+  if name.hasSuffix(".modify") || name.hasSuffix(".read") {
+    let property = name[..<(name.lastIndex(of: ".") ?? name.startIndex)]
+    return module.functions.values.contains { $0.name == property + ".setter" }
+  }
+  return !name.contains(".__allocating_init")
+    && initializedType(name).flatMap { module.nominals[$0] }?.kind == .object
+}
+
+private func isClosure(_ function: SilFunction) -> Bool {
+  function.name.hasPrefix("closure #") || function.name.hasPrefix("implicit closure #")
+}
+
+/// Whether code outside can get a closure of the program and run it.
+private func givesClosures(_ module: SilModule) -> Bool {
+  module.globals.contains { !$0.isPrivate && $0.type.contains(" -> ") }
+    || module.functions.values.contains { function in
+      !function.isPrivate && !function.isLibrary && !function.isForeign
+        && returnedType(function).contains(" -> ")
+    }
+}
+
+private let closureReason = "is a closure that code outside can run"
+
+/// Every class of the program whose objects values of the types can hold.
+private func heldClasses(_ types: [String], _ nominals: SilNominals) -> [SilNominal] {
+  var seen: Set<String> = []
+  var found: [SilNominal] = []
+  var pending = types
+  while let type = pending.popLast() {
+    for word in type.split(whereSeparator: {
+      !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
+    }) where seen.insert(String(word)).inserted {
+      guard let nominal = nominals[String(word)], !nominal.isForeign else { continue }
+      if nominal.kind == .object { found.append(nominal) }
+      pending += nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload)
+    }
+  }
+  return found
+}
+
+/// Whatever else can change the global variables or the objects in them.
+func findGlobalWriters(
+  in module: SilModule, called: [SilFunction], excluding known: Set<String>,
+  readable: SilReadableObjects, isOffered: (SilFunction) -> Bool
+) -> SilOtherPaths {
+  var paths = SilOtherPaths()
+  let coverage = SilProofCoverage(module)
+  // The compiler and the library have variables of their own, such as the empty array.
+  let globals = module.globals.filter {
+    !$0.type.hasPrefix("Builtin.") && $0.symbol.hasPrefix("@$s") && !$0.name.hasPrefix("outlined ")
+  }
+  let symbols = Set(globals.filter { !$0.isConstant }.map(\.symbol))
+  let held = heldClasses(globals.map(\.type), module.nominals)
+  let reached = Set(findReachable(called.map(\.symbol), in: module).map(\.symbol))
+  let writers = Set(
+    coverage.functionsToCall { coverage.writesGlobal(symbols, $0) }.map(\.symbol))
+  let hasClosures = givesClosures(module)
+  var settable: [String] = []
+  let functions = coverage.functionsToCall { function in
+    coverage.writesGlobal(symbols, function)
+      || held.contains { nominal in
+        !isInit(function, of: nominal.name, in: module)
+          && coverage.writesType(nominal, except: [], function)
+      }
+  }
+  let stored = Set(module.globals.map { $0.name + ".setter" })
+  /// Setting a variable is not a call, unless the variable has an observer.
+  func isPlainSetter(_ function: SilFunction) -> Bool {
+    stored.contains(function.name)
+      && !module.functions.values.contains { other in
+        [".didset", ".willset"].contains { function.name.dropLast(7) + $0 == other.name }
+      }
+  }
+  for function in functions
+  where !known.contains(function.symbol) && !isInnerCode(function, in: module)
+    && !module.protectedSetters.contains(function.name) && !isPlainSetter(function)
+    && (isOffered(function) || isClosure(function) || function.name.hasSuffix(".deinit"))
+  {
+    if isClosure(function) {
+      if hasClosures { paths.leftOut.append((function, closureReason)) }
+      continue
+    }
+    if function.name.hasSuffix(".deinit") {
+      if isWrittenDeinit(function) { paths.deinits.append(function) }
+      continue
+    }
+    if isGeneric(function) {
+      if let reason = module.genericRefusal(function) { paths.leftOut.append((function, reason)) }
+      continue
+    }
+    let types = silParameters(function)
+    let owner = types.last.flatMap { module.nominals[$0.type] }
+    let isMethod = owner?.kind == .object && function.name.hasPrefix((owner?.name ?? "") + ".")
+    let places = isMethod ? readable.places[types.last?.type ?? ""] ?? [] : []
+    if function.name.hasSuffix(".setter"), let owner,
+      let field = owner.fields.first(where: { "\(owner.name).\($0.name).setter" == function.name })
+    {
+      if owner.isActor { continue }
+      if !writers.contains(function.symbol) {
+        settable += places.map { "\($0.path).\(field.name)" }
+        continue
+      }
+    }
+    let isReached = reached.contains(function.symbol)
+    if isMethod, places.isEmpty, isReached, !writers.contains(function.symbol) { continue }
+    if isReached, module.canOverlap(function) {
+      paths.outside.append(
+        "code outside that calls \(function.name) itself, which is tried only as a part of other calls"
+      )
+      continue
+    }
+    let given = types.map { type, _ -> SilAction.Argument in
+      isSilMetatype(type) ? .fixed("0") : .sampled(type)
+    }
+    // A method that changes only its object is called on the objects that code outside can read.
+    let direct = places.compactMap { place in
+      place.object.map { (object: $0, path: place.path) }
+    }
+    guard isMethod, direct.count == places.count, !places.isEmpty,
+      !writers.contains(function.symbol) || owner?.isActor == true
+    else {
+      paths.actions.append(SilAction(function: function, arguments: given, isPooled: false))
+      continue
+    }
+    for (object, path) in direct {
+      paths.actions.append(
+        SilAction(
+          function: function, arguments: given.dropLast() + [.fixed(object)], holder: path,
+          isPooled: false))
+    }
+  }
+  if !settable.isEmpty {
+    paths.outside.append("code outside that sets \(settable.joined(separator: ", ")) directly")
+  }
+  return paths
+}
+
+/// Functions that change or make a state in a way that `known` doesn't show.
+func findHiddenWriters(
+  of nominal: SilNominal, in module: SilModule, excluding known: Set<String>,
+  isOffered: (SilFunction) -> Bool
+) -> (leftOut: [(function: SilFunction, reason: String)], deinits: [SilFunction]) {
+  let coverage = SilProofCoverage(module)
+  let symbols = Set(module.globals.map(\.symbol).filter { $0.hasPrefix("@$s") })
+  let hasClosures = givesClosures(module)
+  let hidden = Set(module.functions.values.filter(\.isPrivate).map(\.name))
+  let found = coverage.functionsToCover(uncovered: hidden, assuming: []) {
+    coverage.writesType(nominal, except: [], $0)
+  }
+  let deinits = coverage.functions.filter { function in
+    function.name.hasSuffix(".deinit") && function.name != nominal.name + ".deinit"
+      && isWrittenDeinit(function) && coverage.writesType(nominal, except: [], function)
+  }
+  let leftOut =
+    found
+    .compactMap { function -> (function: SilFunction, reason: String)? in
+      guard !known.contains(function.symbol), !isInnerCode(function, in: module),
+        !module.protectedSetters.contains(function.name)
+      else { return nil }
+      if isClosure(function) { return hasClosures ? (function, closureReason) : nil }
+      guard !function.name.hasSuffix(".deinit"), isOffered(function),
+        !isInit(function, of: nominal.name, in: module)
+      else { return nil }
+      let isShown =
+        silParameters(function).contains { mentions($0.type, nominal.name) }
+        || mentions(returnedType(function), nominal.name)
+      guard
+        isShown || coverage.writesGlobal(symbols, function) || writesObjects(function, in: module)
+      else { return nil }
+      return (function, "changes or makes a \(nominal.name) that the checker doesn't follow")
+    }
+  return (leftOut, deinits)
 }

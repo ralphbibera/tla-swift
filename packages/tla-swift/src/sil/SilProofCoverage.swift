@@ -1,4 +1,4 @@
-/// Finds the functions that a proof must cover because they can change its state.
+/// Finds the functions that can change the state, for proofs and for searches.
 struct SilProofCoverage {
   private let module: SilModule
   let functions: [SilFunction]
@@ -73,23 +73,38 @@ struct SilProofCoverage {
   func functionsToCover(
     uncovered: Set<String> = [], assuming: Set<String>, _ isWriter: (SilFunction) -> Bool
   ) -> [SilFunction] {
-    var writers = Set(functions.filter(isWriter).map(\.symbol))
     let inner = Set(
       functions.filter { !isCallable($0) || uncovered.contains($0.name) }.map(\.symbol))
+    let writers = spread(isWriter) { inner.contains($0) || assuming.contains($0) }
+    return functions.filter { writers.contains($0.symbol) && !inner.contains($0.symbol) }
+  }
+
+  /// The functions that can be called and that write, themselves or through any other function. A
+  /// search tries only some arguments, so a function that calls another with its own can do more.
+  func functionsToCall(_ isWriter: (SilFunction) -> Bool) -> [SilFunction] {
+    let writers = spread(isWriter) { _ in true }
+    return functions.filter { writers.contains($0.symbol) && isCallable($0) }
+  }
+
+  /// The functions that write, or that call one of them which `passesOn` its writes.
+  private func spread(
+    _ isWriter: (SilFunction) -> Bool, _ passesOn: (String) -> Bool
+  ) -> Set<String> {
+    var writers = Set(functions.filter(isWriter).map(\.symbol))
     var isChanged = true
     while isChanged {
       isChanged = false
       for function in functions where !writers.contains(function.symbol) {
         let called = calls[function.symbol] ?? []
         if called.contains(where: {
-          writers.contains($0) && (inner.contains($0) || assuming.contains($0))
+          writers.contains($0) && passesOn($0)
         }) {
           writers.insert(function.symbol)
           isChanged = true
         }
       }
     }
-    return functions.filter { writers.contains($0.symbol) && !inner.contains($0.symbol) }
+    return writers
   }
 
   /// Whether the function does more than read one of the global variables.
