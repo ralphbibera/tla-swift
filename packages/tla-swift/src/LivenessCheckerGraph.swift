@@ -10,23 +10,23 @@ func createLiveGraph<StateType: AnyObject>(
 
 final class LiveGraph<StateType: AnyObject>: PeriodicGraph {
   let actionIds = OrderedMap<[UInt16], Int>()
-  var capacityMultiplier = 1
+  @exclusivity(unchecked) var capacityMultiplier = 1
   let evaluation: LiveEvaluation<StateType>
   let search: SearchGraph<StateType>
   let isAcceptingFound: Bool
   let compiler: LivenessCheckerCompiler<StateType>
-  var behaviors: [LivenessCheckerBehaviorGraph<StateType>] = []
+  @exclusivity(unchecked) var behaviors: [LivenessCheckerBehaviorGraph<StateType>] = []
 
   // TLC iterates in the slot order of a SetOfStates, a hash set whose capacity grows with use.
-  var plainSeenStamps: [Int32] = []
-  var plainSeenStamp: Int32 = 0
-  var successorSlots: [Int] = []
-  var storedSuccessors: [LiveSuccessor<StateType>]?
-  var storedOwn: LiveSuccessor<StateType>?
-  var storedCount = 0
-  var distinctCount = 0
-  var ownSuccessor: LiveSuccessor<StateType>?
-  var successorSet: [LiveSuccessor<StateType>]?
+  @exclusivity(unchecked) var plainSeenStamps: [Int32] = []
+  @exclusivity(unchecked) var plainSeenStamp: Int32 = 0
+  @exclusivity(unchecked) var successorSlots: [Int] = []
+  @exclusivity(unchecked) var storedSuccessors: [LiveSuccessor<StateType>]?
+  @exclusivity(unchecked) var storedOwn: LiveSuccessor<StateType>?
+  @exclusivity(unchecked) var storedCount = 0
+  @exclusivity(unchecked) var distinctCount = 0
+  @exclusivity(unchecked) var ownSuccessor: LiveSuccessor<StateType>?
+  @exclusivity(unchecked) var successorSet: [LiveSuccessor<StateType>]?
 
   fileprivate init(
     _ solutions: [Solution], _ evaluation: LiveEvaluation<StateType>,
@@ -355,10 +355,10 @@ final class LivenessCheckerCompiler<StateType> {
   let evaluation: LiveEvaluation<StateType>
   let positions = OrderedMap<ObjectIdentifier, Int>()
   let stepAtoms: OrderedSet<LiveAtom>
-  var stepResults: [Int8]
-  var isStepEvaluated = false
+  @exclusivity(unchecked) var stepResults: [Int8]
+  @exclusivity(unchecked) var isStepEvaluated = false
   let stateAtoms = OrderedMap<ObjectIdentifier, Int>()
-  var atomPositions: [Int] = []
+  @exclusivity(unchecked) var atomPositions: [Int] = []
 
   init(_ solutions: [Solution], _ evaluation: LiveEvaluation<StateType>) {
     self.evaluation = evaluation

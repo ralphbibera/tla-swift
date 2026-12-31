@@ -20,7 +20,7 @@ struct TypedEnabled {
 struct TypedDeopt: Error {}
 
 final class TypedLiveState {
-  var index: Int
+  @exclusivity(unchecked) var index: Int
   let words: UnsafeMutablePointer<Int64>
 
   init(index: Int, wordCount: Int) {
@@ -40,16 +40,18 @@ final class TypedLiveness {
   private let fingerprinter: TypedStateFingerprinter
   private let wordCount: Int
   private let atomCount: Int
+  /// The predicate of each atom that looks at a step.
+  private let steps: [TypedPredicate?]
   /// The actions that tell if an atom is enabled, for each action the variables that have to change.
-  private var changes: [[(position: Int, variables: [Int])]]
-  private var fingerprints: ContiguousArray<Int32> = []
+  @exclusivity(unchecked) private var changes: [[(position: Int, variables: [Int])]]
+  @exclusivity(unchecked) private var fingerprints: ContiguousArray<Int32> = []
   /// The truth of each state predicate in each state, or -1.
-  private var truths: ContiguousArray<Int8> = []
-  private var taken: [Int8]
-  private var pool: [LiveSuccessor<TypedLiveState>] = []
-  private var used = 0
+  @exclusivity(unchecked) private var truths: ContiguousArray<Int8> = []
+  @exclusivity(unchecked) private var taken: [Int8]
+  @exclusivity(unchecked) private var pool: [LiveSuccessor<TypedLiveState>] = []
+  @exclusivity(unchecked) private var used = 0
   private let next: UnsafeMutablePointer<Int64>
-  private var graph: LiveGraph<TypedLiveState>!
+  @exclusivity(unchecked) private var graph: LiveGraph<TypedLiveState>!
 
   init(
     _ program: TypedProgram, _ search: StateSearch, _ store: TypedStateStore, _ vm: TypedVMState,
@@ -61,6 +63,10 @@ final class TypedLiveness {
     self.vm = vm
     wordCount = program.layout.totalWords
     atomCount = program.liveAtoms.count
+    steps = program.liveAtoms.map { atom in
+      if case .action(let predicate) = atom { return predicate }
+      return nil
+    }
     changes = plan.changes
     taken = [Int8](repeating: 0, count: atomCount)
     next = .allocate(capacity: wordCount)
@@ -107,7 +113,7 @@ final class TypedLiveness {
   private func holds(_ position: Int, _ state: TypedLiveState, _ next: TypedLiveState) throws
     -> Bool
   {
-    if case .action(let predicate) = program.liveAtoms[position] {
+    if let predicate = steps[position] {
       return try evaluate(predicate, state.words, next.words)
     }
     let cell = state.index * atomCount + position

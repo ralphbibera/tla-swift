@@ -283,8 +283,8 @@ struct LiveEvaluation<StateType> {
 }
 
 final class Pool<Element: FixedWidthInteger> {
-  var data: [Element]
-  var length = 0
+  @exclusivity(unchecked) var data: [Element]
+  @exclusivity(unchecked) var length = 0
   let create: (Int) -> [Element]
 
   init(_ create: @escaping (Int) -> [Element]) {
@@ -326,18 +326,18 @@ final class LivenessCheckerBehaviorGraph<StateType> {
   let fulfillments: [UInt8]
   // TLC keeps state checks per (fingerprint, tableau node), as states a VIEW or SYMMETRY merges can disagree on them.
   let nodeResults = createPool { [Int32](repeating: 0, count: $0) }
-  var stateResults: [Int32]
-  var initial: [Int] = []
+  @exclusivity(unchecked) var stateResults: [Int32]
+  @exclusivity(unchecked) var initial: [Int] = []
   let storedNodes = createNodeLists()
   let pendingNodes = createNodeLists()
   let nextSiblings = createPool(createNodes)
-  var scannedState = noNode
-  var lastScanned = noNode
-  var scannedNodes: [Int]
+  @exclusivity(unchecked) var scannedState = noNode
+  @exclusivity(unchecked) var lastScanned = noNode
+  @exclusivity(unchecked) var scannedNodes: [Int]
   let isDone = createPool { [UInt8](repeating: 0, count: $0) }
-  var stateCount = 0
-  var errorNode: Int?
-  var writer: LivenessWriter?
+  @exclusivity(unchecked) var stateCount = 0
+  @exclusivity(unchecked) var errorNode: Int?
+  @exclusivity(unchecked) var writer: LivenessWriter?
 
   init(
     _ solution: Solution, _ checks: BehaviorChecks<StateType>, _ actionIds: [Int],
