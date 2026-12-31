@@ -32,20 +32,35 @@ tla Checkout.swift CheckoutRules.swift
 
 - A rule with one parameter checks that struct, enum, class or actor. With two parameters of the same type it compares the states before and after a call. With none it reads global variables. All rules of one run must take the same state.
 - For a type, `tla` starts from its inits and from functions that return it. It calls its mutating methods, functions that take it `inout`, and methods that change an object it holds. For global variables, it calls every nonprivate top-level function. Make a helper `private` if callers can't call it.
+- A rule whose parameters are plain values, such as `func doubles(_ n: Int) -> Bool { double(n) == 2 * n }`, is tried with every combination of the values below. It needs no state.
 - For a race, write each read and each write as its own function, or check an `actor`. Up to two async calls run at the same time and switch at each `await`.
 
 | Tag | Meaning |
 | --- | --- |
 | `@always` | True in every state, or for every call when it takes two states |
+| `@contract withdraw` | Checked for each call of `withdraw`. See below |
 | `@eventually`, `@alwaysEventually`, `@eventuallyAlways`, `@leadsTo other` | Rules about the future. They need global variables or a type with at most 10,000 states |
 | `@fair`, `@strongFair` | On an action: it runs if it stays, or keeps becoming, possible |
 | `@range(0...9)`, `@values(1, 5)`, `@maxLength(3)` | On an action: the arguments to try. `@range(x: 0...9)` names one parameter |
 | `@constraint` | Stop the search where this is false. It can hide a violation |
 | `@view` | States with the same result count as one. It can hide a violation |
 | `@symmetric` | On an enum whose cases are interchangeable. It can hide a violation if code singles one out |
-| `@refines Abstract.swift` | The function maps this state to a simpler program, whose steps it must follow. A `.tla` file works too |
+| `@refines Abstract.swift` | The function returns the state of a simpler program, and each call must be one of its steps or change nothing there. Pass only the detailed file. A `.tla` file works too |
 | `@public` | Call only public functions |
 | `@skipsCrashes` | Ignore calls that crash |
+
+## Say what one call does
+
+Name the function after `@contract`. The rule takes its arguments, then what it returned (a `Result` if it can throw), then the state before and after. Leave out the outcome or the states if you don't need them. `modifies` lists the only properties the call may change.
+
+```swift
+/// @contract withdraw modifies balance
+func withdraws(_ n: Int, _ ok: Bool, _ before: Account, _ after: Account) -> Bool {
+  after.balance == before.balance - (ok ? n : 0)
+}
+```
+
+A method of a class, a static, generic or async function, and one that takes an `inout` parameter can't have a contract.
 
 ## Read the result
 
@@ -55,6 +70,7 @@ Read every line above `Starting...` before you trust a pass:
 - `NOT COVERED by this result:` names a function that was not called, or values that were not tried. Report each one.
 - `tla-swift calls 2 of the 3 functions` counts what was skipped.
 - `not called when a precondition forbids it:` names actions whose `precondition` was taken as a promise of the caller.
+- `tried:` lists the values that a plain rule or a contract was tried with.
 - `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`.
 
 Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` as `""`, `"a"` and the literals of the code, a floating-point number as -1, 0, 0.5 and 1, and an array with up to 3 elements. Structs take every combination of their fields. When that is too many, a `NOT COVERED` line says what was tried.
@@ -62,6 +78,7 @@ Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` 
 | Exit status | Meaning |
 | --- | --- |
 | 0 | No violation within the bounds above |
+| 11 | With `-checkDeadlock`: no call can change some state |
 | 12 | A rule is false. The trace lists the calls in order |
 | 13 | A rule about the future, or about two states, is false |
 | 14 | A call crashes: an index out of range, a division by zero, an overflow |
@@ -71,8 +88,8 @@ For a failure, map each step of the trace to the app's code, and decide whether 
 
 ## Limits
 
-- These are refused or left out with a reason: `for` loops over a `Set` or `Dictionary`, `sorted(by:)`, `weak` references, calls through `any P`, and string subscripts.
-- `deinit` doesn't run.
+- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, `weak` references, and calls through `any P`.
+- `deinit` doesn't run, and a `NOT COVERED` line names each one with code in it.
 - The state of an async check must be a class, an actor or global variables.
 
 ## Keep the check honest
@@ -85,6 +102,7 @@ For a failure, map each step of the trace to the app's code, and decide whether 
 
 ```sh
 tla Sources/MyCore                   # every Swift file in a folder
+tla -checkDeadlock Counter.swift     # also find a state that no call can change
 tla -frame Counter.swift             # print the TLA+ module first
 tla sil -out generated Counter.swift # save the TLA+ module
 tla same old.swift:clamp new.swift:clamp # look for an input where two functions differ
@@ -93,6 +111,28 @@ tla Lamp.tla -config Lamp.cfg        # check a TLA+ module
 ```
 
 `tla same` exits with 0 only when it tried every input. For an `Int` it can't, so it exits with 75 when it finds no difference. `tla tlapm` treats `Int` as unbounded and doesn't prove that calls never crash. TLC options take one dash, such as `-help`.
+
+## Draw a state chart
+
+`statechart.ts` in this skill's folder runs `tla` and draws the states it reached, with the path to each broken rule in red. It needs `tla` on `PATH` and Node 24 or later.
+
+```sh
+node statechart.ts Checkout.swift CheckoutRules.swift --view view.ts --out chart
+```
+
+It prints a report and writes `chart.html`, `chart.svg`, `chart.mmd` and `report.md` in `chart`. Open `chart.html` to move around the chart and click a state. Without `--view` it shows every variable. A view file names the states in the words of the app:
+
+```ts
+export const title = "Checkout";
+// One name, or a list that puts states inside a parent.
+export const state = (v) => [v.step.t, `${v.charges} charged`];
+// null hides the step.
+export const step = (action, before, after) => (action === "fail" ? null : action);
+export const group = (v) => v.step.t;
+export const colors = { paying: "orange", paid: "teal" };
+```
+
+States with the same name are drawn as one. Colors are blue, orange, purple, yellow, teal, tan and pink.
 
 ## Docs
 
