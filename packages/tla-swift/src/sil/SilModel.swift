@@ -1260,6 +1260,7 @@ func silInitKey(_ name: String) -> String? {
 func stateType(_ module: SilModule, rules: [String]) -> String? {
   callableFunctions(module).first { function in
     !function.name.contains(".") && rules.contains(SilTranslator.identifier(function.name))
+      && !silParameters(function).isEmpty
   }.flatMap { SilTranslator.parameterTypes($0.type).first }.map { removeAttributes($0).type }
 }
 
@@ -1481,18 +1482,37 @@ func makeSilModel(
       targets[shortName(rule)] = function
     }
   }
+  func takesState(_ rule: SilFunction) -> Bool {
+    !silParameters(rule).isEmpty && previousValues[rule.symbol] == nil
+      && !takesPlainValues(rule, in: module)
+  }
+  // A constraint can limit the search of a type by the global variables that its calls change.
+  let globalLimits =
+    rules.contains(where: takesState)
+    ? Set(
+      rules.filter {
+        silParameters($0).isEmpty && tags.properties[shortName($0)] == .constraint
+      }.map(\.symbol)) : []
+  let stateRules = rules.filter { !globalLimits.contains($0.symbol) }
   let stateType =
     tags.initial.isEmpty
-      && !rules.contains(where: {
+      && !stateRules.contains(where: {
         silParameters($0).isEmpty || previousValues[$0.symbol] != nil
           || takesPlainValues($0, in: module)
       })
     ? abstract?.state ?? (rules.isEmpty ? tags.linearizable : nil)
-      ?? (rules.first ?? contracts.first { $0.isMethod }?.target).flatMap { function in
+      ?? (stateRules.first ?? contracts.first { $0.isMethod }?.target).flatMap { function in
         let types = silParameters(function)
         return (rules.isEmpty ? types.last : types.first)?.type
       } : nil
-  for rule in rules where stateType != nil && silParameters(rule).first?.type != stateType {
+  if stateType == nil, let rule = rules.first(where: takesState) {
+    let other = rules.first { !takesState($0) }.map { "\($0.name) reads" } ?? "the file has"
+    throw SilError(
+      description:
+        "\(rule.name) takes a \(silParameters(rule)[0].type), but \(other) global variables. Check these rules in separate runs"
+    )
+  }
+  for rule in stateRules where stateType != nil && silParameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
   if let name = tags.linearizable, name != stateType {
@@ -2115,6 +2135,12 @@ func makeSilModel(
       uncoveredStarts.append("\(start.name) \(error.description)")
     }
   }
+  for name in tags.bounds.keys.sorted() where name.hasPrefix("init(") {
+    guard usedStarts.filter({ silInitKey($0.name) == name }).count == 1 else {
+      throw SilError(
+        description: "the tagged \(name) must be one init of the type that the rules take")
+    }
+  }
   var enumStart: SilDomain?
   if let stateType, module.nominals[stateType]?.kind == .enumeration,
     abstract == nil || starts.isEmpty
@@ -2135,12 +2161,6 @@ func makeSilModel(
     for (action, sets) in zip(actions, domains) {
       calls.append((action.function, action.parameters.map(\.type), sets))
     }
-  for name in tags.bounds.keys.sorted() where name.hasPrefix("init(") {
-    guard usedStarts.filter({ silInitKey($0.name) == name }).count == 1 else {
-      throw SilError(
-        description: "the tagged \(name) must be one init of the type that the rules take")
-    }
-  }
     for (start, sets) in zip(usedStarts, startDomains) {
       calls.append((start, startParameters(start).map(\.type), sets))
     }
@@ -2793,7 +2813,7 @@ func makeSilModel(
       )
     }
     let names = sets.indices.map { "p\($0 + 1)" }
-    let arguments = stateType == nil ? names : ["state"]
+    let arguments = stateType == nil ? names : globalLimits.contains(rule.symbol) ? [] : ["state"]
     if case .refines(let path) = property, path.hasSuffix(".swift") {
       guard let program = abstractPrograms[path] else {
         throw SilError(description: "@refines can't read \(path)")
