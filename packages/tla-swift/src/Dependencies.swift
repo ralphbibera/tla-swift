@@ -1266,10 +1266,6 @@ private func collectReachedBodies(
     })
 }
 
-func isConstantLevel(_ definition: Definition, _ environment: Environment) -> Bool {
-  (getRowFlags(definition, environment) & startupMask) == 0
-}
-
 func isEvaluatedAtStartup(_ definition: Definition, _ environment: Environment) -> Bool {
   (getRowFlags(definition, environment) & aboveConstantBound) == 0
 }
@@ -1333,10 +1329,6 @@ func isDefinitionStreamed(_ definition: Definition, _ environment: Environment) 
 
 func isDefinitionTlcEval(_ definition: Definition, _ environment: Environment) -> Bool {
   isImpureDefinition(definition, environment, .tlcEval)
-}
-
-func hasShownExcept(_ definition: Definition, _ environment: Environment) -> Bool? {
-  environment.facts.getShownExcept(definition)
 }
 
 func getDefinitionLevel(_ definition: Definition, _ environment: Environment) -> Int {

@@ -1,5 +1,4 @@
 /// tla-ts src/transfer.ts
-// CanonicalPage and CanonicalOut (JS.tla canonical logs) are omitted; their tag numbers remain reserved.
 
 private let transferFalseTag: Int32 = 0
 private let transferTrueTag: Int32 = 1
@@ -10,13 +9,9 @@ private let transferSetTag: Int32 = 5
 private let transferFunctionTag: Int32 = 6
 private let transferIntervalFunctionTag: Int32 = 7
 private let transferLazyFunctionTag: Int32 = 8
-private let transferPageTag: Int32 = 9
 private let transferReferenceTag: Int32 = 10
 private let transferBaseTag: Int32 = 11
 private let transferIntervalTag: Int32 = 12
-private let transferUndefinedTag: Int32 = 13
-private let transferListTag: Int32 = 14
-private let transferCanonicalOutTag: Int32 = 15
 private let transferTextUnitsTag: Int32 = 16
 private let transferUnitsTupleTag: Int32 = 17
 private let transferSharedRecordDefTag: Int32 = 18
@@ -594,12 +589,6 @@ func createStateDecoder(_ width: Int, _ shareIntBuffers: Bool = false) throws ->
         value.hash = hash
         value.fingerprint = fingerprint
         return value
-      }
-      if tag == transferPageTag || tag == transferCanonicalOutTag {
-        throw TlaError("Encoded state uses a JS.tla canonical tag not supported in Swift.")
-      }
-      if tag == transferListTag || tag == transferUndefinedTag {
-        throw TlaError("Encoded state uses a list tag outside a canonical page.")
       }
       if tag != transferLazyFunctionTag {
         let fn = try decodeFunction(tag)

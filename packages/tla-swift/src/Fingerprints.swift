@@ -149,49 +149,6 @@ func findStateIndex(_ table: StateTable, _ hash: Int32, _ state: ValueArray) thr
   }
 }
 
-func findFingerprintIndex(
-  _ table: StateTable, _ hash: Int32, _ fingerprints: FingerprintArray,
-  _ first: Int32, _ second: Int32
-) -> Int {
-  let mask = table.slots.count - 1
-  var slot = getSlot(table, hash)
-  while true {
-    let entry = Int(table.slots[slot + 1])
-    if entry == 0 { return -1 }
-    if table.slots[slot] == hash && fingerprints.items[2 * entry - 2] == first
-      && fingerprints.items[2 * entry - 1] == second
-    {
-      return entry - 1
-    }
-    slot = (slot + 2) & mask
-  }
-}
-
-func findLazyFingerprintIndex(
-  _ table: StateTable, _ hash: Int32, _ state: ValueArray,
-  _ ensureFingerprint: (Int) throws -> FingerprintArray, _ scratch: FingerprintArray
-) throws -> Int {
-  let mask = table.slots.count - 1
-  var hasCandidate = false
-  var slot = getSlot(table, hash)
-  while true {
-    let entry = Int(table.slots[slot + 1])
-    if entry == 0 { return -1 }
-    if table.slots[slot] == hash {
-      if !hasCandidate {
-        try writeStateFingerprint(state, scratch)
-        hasCandidate = true
-      }
-      let pos = entry - 1
-      let fps = try ensureFingerprint(pos)
-      if fps.items[2 * pos] == scratch.items[0] && fps.items[2 * pos + 1] == scratch.items[1] {
-        return pos
-      }
-    }
-    slot = (slot + 2) & mask
-  }
-}
-
 func insertSeenState(_ table: StateTable, _ hash: Int32, _ entry: Int32) {
   let mask = table.slots.count - 1
   var slot = getSlot(table, hash)

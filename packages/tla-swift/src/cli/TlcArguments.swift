@@ -34,14 +34,10 @@ final class TlcArguments {
   var isLazyValueExpanded: Bool
   var isViewPrinted: Bool
   var isFramePrinted: Bool
-  var isStrictThrows: Bool
-  /** Fail where a TypeScript program's value is outside a type that its code writes. */
-  var isTypeChecked: Bool
   /** The most calls of each function that a service runs at once, or undefined for the default. */
   var calls: Int?
   /** Print a GitHub Actions annotation for each export whose check fails. */
   var isGithub: Bool
-  var isShared: Bool
   var metadir: String?
   var recoverDirectory: String?
   var isCheckpointRequested: Bool
@@ -72,8 +68,8 @@ final class TlcArguments {
   init(
     specs: [String], configPath: String?, seed: Int?, aril: Int, workers: Int?, coverage: Double?,
     livenessCheck: LivenessCheck, dump: DumpArgument?, fingerprintIndex: Int?, maxSetSize: Int?,
-    isLazyValueExpanded: Bool, isViewPrinted: Bool, isFramePrinted: Bool, isStrictThrows: Bool,
-    isTypeChecked: Bool, calls: Int?, isGithub: Bool, isShared: Bool, metadir: String?,
+    isLazyValueExpanded: Bool, isViewPrinted: Bool, isFramePrinted: Bool,
+    calls: Int?, isGithub: Bool, metadir: String?,
     recoverDirectory: String?, isCheckpointRequested: Bool, mode: TlcMode, dfidDepth: Int?,
     traceDepth: Int, traceCount: Int?, scheduler: TlcScheduler, actionStatistics: ActionStatistics?,
     behaviorFile: String?, isTool: Bool, isContinued: Bool, isDeadlockChecked: Bool,
@@ -97,11 +93,8 @@ final class TlcArguments {
     self.isLazyValueExpanded = isLazyValueExpanded
     self.isViewPrinted = isViewPrinted
     self.isFramePrinted = isFramePrinted
-    self.isStrictThrows = isStrictThrows
-    self.isTypeChecked = isTypeChecked
     self.calls = calls
     self.isGithub = isGithub
-    self.isShared = isShared
     self.metadir = metadir
     self.recoverDirectory = recoverDirectory
     self.isCheckpointRequested = isCheckpointRequested
@@ -151,11 +144,8 @@ struct SeededArguments {
   var isLazyValueExpanded: Bool
   var isViewPrinted: Bool
   var isFramePrinted: Bool
-  var isStrictThrows: Bool
-  var isTypeChecked: Bool
   var calls: Int?
   var isGithub: Bool
-  var isShared: Bool
   var metadir: String?
   var recoverDirectory: String?
   var isCheckpointRequested: Bool
@@ -368,11 +358,8 @@ private func createDefaults() -> TlcArguments {
     isLazyValueExpanded: true,
     isViewPrinted: false,
     isFramePrinted: false,
-    isStrictThrows: false,
-    isTypeChecked: false,
     calls: nil,
     isGithub: false,
-    isShared: false,
     metadir: nil,
     recoverDirectory: nil,
     isCheckpointRequested: false,
@@ -430,27 +417,9 @@ nonisolated(unsafe) private let switches = OrderedMap<String, (TlcArguments) -> 
     }
   ),
   (
-    key: "-strictThrows",
-    value: { parsed in
-      parsed.isStrictThrows = true
-    }
-  ),
-  (
-    key: "-checkTypes",
-    value: { parsed in
-      parsed.isTypeChecked = true
-    }
-  ),
-  (
     key: "-github",
     value: { parsed in
       parsed.isGithub = true
-    }
-  ),
-  (
-    key: "-shared",
-    value: { parsed in
-      parsed.isShared = true
     }
   ),
   (
@@ -1141,11 +1110,8 @@ func drawSeeds(_ args: TlcArguments, _ workers: Int) -> SeededArguments {
     isLazyValueExpanded: args.isLazyValueExpanded,
     isViewPrinted: args.isViewPrinted,
     isFramePrinted: args.isFramePrinted,
-    isStrictThrows: args.isStrictThrows,
-    isTypeChecked: args.isTypeChecked,
     calls: args.calls,
     isGithub: args.isGithub,
-    isShared: args.isShared,
     metadir: args.metadir,
     recoverDirectory: args.recoverDirectory,
     isCheckpointRequested: args.isCheckpointRequested,
@@ -1193,14 +1159,6 @@ func parseTlcArguments(_ args: [String]) throws -> TlcArgumentsResult {
       },
       print: { text in try FileHandle.standardOutput.write(contentsOf: Data(text.utf8)) }
     ))
-}
-
-func getSpecArguments(_ args: [String]) throws -> [String] {
-  let parsed = try parseArguments(args, ArgumentEffects(createFile: { _ in }, print: { _ in }))
-  switch parsed {
-  case .usage, .error: return []
-  case .arguments(let arguments): return arguments.specs
-  }
 }
 
 enum LivenessCheck: String {

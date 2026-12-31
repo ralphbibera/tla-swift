@@ -63,26 +63,3 @@ func isCoverageMember(_ coverage: ChargeTable, _ element: Value, _ set: Value) t
   try chargeDraws(isElement)
   return isElement
 }
-
-func createChargeTable() -> ChargeTable {
-  let coverage = ChargeTable(
-    isMember: { _, _ in false }, convertCharged: { _, _, _, _ in SetValue(ValueArray()) },
-    chargeIsEmpty: { _ in }, isFinite: { _ in false })
-  coverage.isMember = { [weak coverage] element, set in
-    guard let coverage else { throw TlaEvaluationError("ChargeTable was released") }
-    return try isCoverageMember(coverage, element, set)
-  }
-  coverage.convertCharged = { [weak coverage] set, convert, isSortedRead, isCached in
-    guard let coverage else { throw TlaEvaluationError("ChargeTable was released") }
-    return try convertCharged(coverage, set, convert, isSortedRead, isCached)
-  }
-  coverage.chargeIsEmpty = { [weak coverage] set in
-    guard let coverage else { throw TlaEvaluationError("ChargeTable was released") }
-    try chargeIsEmpty(coverage, set)
-  }
-  coverage.isFinite = { [weak coverage] set in
-    guard let coverage else { throw TlaEvaluationError("ChargeTable was released") }
-    return try chargeIsFinite(coverage, set)
-  }
-  return coverage
-}

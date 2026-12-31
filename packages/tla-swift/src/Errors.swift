@@ -150,10 +150,6 @@ func formatRange(_ range: SourceRange) -> String {
   "line \(range.start.line), col \(range.start.column) to line \(range.end.line), col \(range.end.column) of module \(range.module)"
 }
 
-func createSemanticError(_ message: String, _ range: SourceRange) -> TlaSyntaxError {
-  createSanyError([SanyError(location: formatRange(range), message: message)])
-}
-
 final class TlaConfigError: TlaError, @unchecked Sendable {}
 
 final class TlaStoppedAttemptError: TlaError, @unchecked Sendable {
@@ -203,14 +199,6 @@ final class TlaDumpLimitError: TlaError, @unchecked Sendable {
     self.states = states
     super.init(
       "tla-swift can't dump a state graph within \(limit) characters: its dump passed them at \(states) states"
-    )
-  }
-}
-
-final class TlaCounterProofError: TlaError, @unchecked Sendable {
-  init() {
-    super.init(
-      "tla-swift found a fault with a counter unknown that no real state has. Please report this program at https://github.com/ralphbibera/tla-swift/issues"
     )
   }
 }
@@ -379,17 +367,6 @@ func getErrorExitCode(_ error: TlaError) -> Int {
       : error is TlaConfigError
         ? ExitStatus.configParseError
         : error is TlaEvaluationError ? ExitStatus.specEvaluationFailure : ExitStatus.error)
-}
-
-final class TlaWithheldValueError: TlaError, @unchecked Sendable {
-  let definition: String
-
-  init(_ definition: String) {
-    self.definition = definition
-    super.init(
-      "tla-swift didn't send the startup value of \(definition) to the workers, and a worker read it"
-    )
-  }
 }
 
 final class PcalError: TlaError, @unchecked Sendable {

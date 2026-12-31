@@ -8,7 +8,6 @@ import XCTest
 // - cli-options.test.ts (src/cli/Options.swift)
 // - tlc-simulate-arguments.test.ts (src/cli/TlcArguments.swift)
 // - tlc-version.test.ts (src/cli/Run.swift)
-// Additionally, `graph-codec` (4 properties in properties.test.ts) is not ported in src/.
 
 private func removeDirectory(_ directory: URL) {
   let manager = FileManager.default
@@ -300,7 +299,7 @@ final class InnerParityLexerCommentsTests: XCTestCase {
   }
 }
 
-// MARK: - properties.test.ts (JsonReader, JavaHash, JavaString; graph-codec not ported)
+// MARK: - properties.test.ts (JsonReader, JavaHash, JavaString)
 
 final class InnerParityPropertiesTests: XCTestCase {
   func testJsonReaderRoundTripsEncodedJson() throws {

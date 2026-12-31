@@ -159,7 +159,6 @@ private let octalDigitClass = 16
 private let hexDigitClass = 32
 private let identifierClass = digitClass | letterClass | underscoreClass
 
-private let lowercase = Array("abcdefghijklmnopqrstuvwxyz")
 private let characterClasses: [Int] = {
   var classes = [Int](repeating: 0, count: 128)
   func mark(_ text: String, _ characterClass: Int) {

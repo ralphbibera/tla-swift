@@ -167,7 +167,6 @@ extension EnvironmentBuilder {
     let facts = createDefinitionFacts(environment, assumptions.map(\.expression))
     environment.facts = facts
     environment.startupValues = SharedList([Value?](repeating: nil, count: facts.ids.size))
-    environment.deferredStartup = DeferredStartupTable(facts.ids)
     let runtimeVariables = runtimeVariableNames.filter { builtins.has($0) }
     // TLC's getLevelBound counts a theorem's arguments but not its body.
     let levelConstants = OrderedMap<String, Int>()

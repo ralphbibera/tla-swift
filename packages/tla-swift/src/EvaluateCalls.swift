@@ -77,20 +77,6 @@ func isReplayed(_ definition: Definition, _ environment: Environment) throws -> 
   return !(try hasStartupValue(definition, environment))
 }
 
-func hasReplayedDefinition(_ environment: Environment) throws -> Bool {
-  return try environment.facts.getReplayedDefinitions().contains { definition in
-    try isReplayed(definition, environment)
-  }
-}
-
-func hasReplayedConstant(_ environment: Environment) throws -> Bool {
-  return try environment.facts.getReplayedDefinitions().contains { definition in
-    try !(definition.kind == .operatorDef && definition.params.count > 0)
-      && isConstantLevel(definition, environment)
-      && isReplayed(definition, environment)
-  }
-}
-
 func hasReplayedStartupValue(_ environment: Environment) throws -> Bool {
   return try environment.facts.getReplayedDefinitions().contains { definition in
     if let startup = try getStartupValue(definition, environment) {

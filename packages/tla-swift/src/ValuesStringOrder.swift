@@ -43,12 +43,6 @@ var stringOrder: StringOrder {
 
 func hasStringRank(_ text: TlaString) -> Bool { lookupStringRank(text) != nil }
 
-func getStringOrderEpoch() -> Int {
-  valuesRegistryLock.lock()
-  defer { valuesRegistryLock.unlock() }
-  return stringOrderEpochStorage
-}
-
 typealias StringInterner = (TlaString) -> Void
 
 func resetStringOrder() -> StringInterner {
@@ -65,24 +59,11 @@ func resetStringOrder() -> StringInterner {
   }
 }
 
-func setStringOrder<Texts: Sequence>(_ texts: Texts) where Texts.Element == TlaString {
-  let intern = resetStringOrder()
-  for text in texts { intern(text) }
-}
-
 func freezeStringOrder() {
   valuesRegistryLock.lock()
   defer { valuesRegistryLock.unlock() }
   stringOrderStorage.searchRank = stringOrderStorage.totalCount
   stringOrderStorage.unorderedString = nil
-}
-
-func truncateStringOrder(_ count: Int) {
-  valuesRegistryLock.lock()
-  defer { valuesRegistryLock.unlock() }
-  if count >= stringOrderStorage.totalCount { return }
-  for text in stringOrderStorage.texts[count...] { text.rank = -1 }
-  stringOrderStorage.texts.removeSubrange(count...)
 }
 
 func getUnorderedString() -> TlaString? {
@@ -173,18 +154,6 @@ func getStringRank(_ text: TlaString) -> Int {
   if shouldLock { valuesRegistryLock.lock() }
   defer { if shouldLock { valuesRegistryLock.unlock() } }
   return getStringRankUnlocked(text)
-}
-
-func getRankedCount() -> Int {
-  valuesRegistryLock.lock()
-  defer { valuesRegistryLock.unlock() }
-  return stringOrderStorage.totalCount
-}
-
-func getRankedStrings(_ start: Int = 0) -> [TlaString] {
-  valuesRegistryLock.lock()
-  defer { valuesRegistryLock.unlock() }
-  return Array(stringOrderStorage.texts.dropFirst(start))
 }
 
 func compareStrings(_ left: TlaString, _ right: TlaString) -> Int {

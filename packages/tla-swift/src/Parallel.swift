@@ -1,9 +1,6 @@
 /// tla-ts src/parallel.ts
 import Foundation
 
-let workerIntStride = 32
-let workerCountStride = 16
-
 final class ParallelWorkerSlot: @unchecked Sendable {
   // Synchronizes work-stealing request, remaining count, and seqlock-free progress counters.
   private let condition = NSCondition()
@@ -271,7 +268,6 @@ private func getProgressKey(_ progress: CheckProgress) -> String {
   case .livenessStarted: return "liveness-started"
   case .livenessFinished: return "liveness-finished"
   case .livenessSkipped: return "liveness-skipped"
-  case .endlessCounter(let counter): return "endless-counter \(counter.name)"
   case .sequentialFallback(let string): return "sequential-fallback \(string)"
   case .oneWorker: return "one-worker"
   case .warning(let warning): return "warning \(warning.text)"

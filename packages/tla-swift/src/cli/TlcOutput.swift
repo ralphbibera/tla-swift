@@ -399,29 +399,11 @@ func printFailure(_ failure: EvaluationFailure, _ printer: MessagePrinter) throw
   try printCallStack()
 }
 
-private func printEndlessCounter(_ printer: MessagePrinter, _ counter: EndlessCounter) throws {
-  try printer.print(
-    MessageCode.success,
-    .none,
-    "Model checking completed. No error has been found."
-  )
-  try printer.print(
-    MessageCode.stats,
-    .none,
-    "tla-swift stopped because \(counter.name) counts \(counter.isCountingUp ? "up" : "down") for ever and nothing reads it. It checked every state that differs in more than that number, so the result holds for every value of \(counter.name)."
-  )
-}
-
 func printResult(
   _ result: CheckResult,
   _ printer: MessagePrinter,
-  _ timing: Timing,
-  _ endlessCounter: EndlessCounter? = nil
+  _ timing: Timing
 ) throws {
-  if let endlessCounter, result.status == .success {
-    try printEndlessCounter(printer, endlessCounter)
-    return
-  }
   if let failure = result.failure {
     // TLC's DoInitFunctor prints each initial state that runs out of memory as it finds it, which the check reports as progress.
     if failure.code != MessageCode.outOfMemoryTooManyInit && failure.statistics != .first {

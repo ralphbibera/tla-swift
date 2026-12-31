@@ -165,35 +165,6 @@ func createCaseExhaustedError(_ expression: Expression) -> TlaEvaluationError {
   )
 }
 
-func bindArgumentValues(_ callee: Closure, _ step: TailCallStep, _ context: Context) throws
-  -> Scope?
-{
-  let args = step.expression.args
-  if args.count != callee.params.count { throw createArityError(callee, args.count) }
-  var scope = callee.scope
-  for index in 0..<args.count {
-    let param = callee.params[index]
-    let argument = args[index]
-    let binding: ScopeBinding
-    if param.arity > 0 {
-      binding = .operator(try evaluateOperatorArgument(argument, context))
-    } else if argument.kind == .identifier || argument.kind == .string
-      || argument.kind == .number
-    {
-      binding = try step.binders[index](context)
-    } else {
-      if step.values[index] == nil {
-        step.values[index] = try getEntryEvaluator(argument, context.environment)
-      }
-      binding = .value(
-        ValueBinding(
-          value: try step.values[index]!(context), argument: nil, isSelf: false))
-    }
-    scope = Scope(name: param.name, binding: binding, parent: scope)
-  }
-  return scope
-}
-
 func hasLetDefinitionNamed(_ definitions: [Definition], _ name: String) -> Bool {
   for index in 0..<definitions.count {
     if definitions[index].name == name { return true }
@@ -260,14 +231,13 @@ func compileTailStep(
   _ expression: Expression, _ name: String,
   _ operators: OrderedMap<String, Definition>,
   _ environment: Environment,
-  _ entries: OrderedMap<ObjectIdentifier, TailStep?>,
-  _ isRuntime: Bool
+  _ entries: OrderedMap<ObjectIdentifier, TailStep?>
 ) throws -> TailStep? {
   if expression.kind == .ifThenElse {
     let consequent = try compileTailStep(
-      expression.consequent!, name, operators, environment, entries, isRuntime)
+      expression.consequent!, name, operators, environment, entries)
     let alternative = try compileTailStep(
-      expression.alternative!, name, operators, environment, entries, isRuntime)
+      expression.alternative!, name, operators, environment, entries)
     if consequent == nil && alternative == nil { return nil }
     let condition = try getEntryEvaluator(expression.condition!, environment)
     let consequentStep: TailStep
@@ -290,38 +260,7 @@ func compileTailStep(
       consequent: consequentStep,
       alternative: alternativeStep)
   }
-  // A spec's CASE recursion nests as TLC's does, and overflows where the stack runs out.
-  if expression.kind == .caseOf && isRuntime {
-    let compile: (Expression) throws -> TailStep? = { body in
-      try compileTailStep(body, name, operators, environment, entries, isRuntime)
-    }
-    let arms = try expression.arms.map { arm in try compile(arm.body) }
-    let other: TailStep?
-    if let otherExpression = expression.other {
-      other = try compile(otherExpression)
-    } else {
-      other = nil
-    }
-    if arms.allSatisfy({ $0 == nil }) && other == nil { return nil }
-    let orOther: (TailStep?, Expression) throws -> TailStep = { step, body in
-      if let step { return step }
-      return .other(evaluator: try getEntryEvaluator(body, environment))
-    }
-    let caseArms = try expression.arms.enumerated().map { index, arm in
-      (
-        source: arm.condition,
-        condition: try getEntryEvaluator(arm.condition, environment),
-        body: try orOther(arms[index], arm.body)
-      )
-    }
-    let otherStep: TailStep?
-    if let otherExpression = expression.other {
-      otherStep = try orOther(other, otherExpression)
-    } else {
-      otherStep = nil
-    }
-    return .caseOf(expression: expression, arms: caseArms, other: otherStep)
-  }
+  // A spec's CASE recursion nests as TLC's does, and overflows where the stack runs out, so no step enters a CASE.
   if expression.kind == .letIn {
     if hasLetDefinitionNamed(expression.definitions, name) { return nil }
     let body = try compileTailStep(
@@ -329,8 +268,7 @@ func compileTailStep(
       name,
       withLetOperators(operators, expression),
       environment,
-      entries,
-      isRuntime)
+      entries)
     let definitions = getBoundDefinitions(expression, environment)
     if let body {
       return .letIn(definitions: definitions, sites: getLetSites(definitions), body: body)
@@ -345,7 +283,6 @@ func compileTailStep(
   let binders = try expression.args.map { argument in
     try compileArgumentBinder(argument, environment)
   }
-  let values = expression.args.map { _ in nil as Evaluator? }
   let evaluator = try getEntryEvaluator(expression, environment)
   let enteredStep: (body: Expression, step: TailStep)?
   if let operatorDef, let entered {
@@ -355,7 +292,7 @@ func compileTailStep(
   }
   return .call(
     TailCallStep(
-      expression: expression, binders: binders, values: values, evaluator: evaluator,
+      expression: expression, binders: binders, evaluator: evaluator,
       entered: enteredStep))
 }
 
@@ -364,14 +301,13 @@ func compileTailCalls(_ name: String, _ body: Expression, _ environment: Environ
 {
   let kind = body.kind
   if kind != .ifThenElse && kind != .caseOf && kind != .letIn && kind != .apply { return nil }
-  let isRuntime = isRuntimeBody(body, environment)
   let collected = OrderedMap<
     ObjectIdentifier, (`operator`: Definition, operators: OrderedMap<String, Definition>)
   >()
   collectTailOperators(body, name, emptyTailOperators, collected, WeakSet())
   if collected.size == 0 {
     return try compileTailStep(
-      body, name, emptyTailOperators, environment, emptyTailEntries, isRuntime)
+      body, name, emptyTailOperators, environment, emptyTailEntries)
   }
   let entries = OrderedMap<ObjectIdentifier, TailStep?>()
   for entry in collected.entries {
@@ -379,14 +315,10 @@ func compileTailCalls(_ name: String, _ body: Expression, _ environment: Environ
     entries.set(
       ObjectIdentifier(operatorDef),
       try compileTailStep(
-        operatorDef.body, name, entry.value.operators, environment, entries, isRuntime))
+        operatorDef.body, name, entry.value.operators, environment, entries))
   }
   return try compileTailStep(
-    body, name, emptyTailOperators, environment, entries, isRuntime)
-}
-
-func isRuntimeBody(_ body: Expression, _ environment: Environment) -> Bool {
-  environment.runtimeModules.has(body.location.range?.module ?? "")
+    body, name, emptyTailOperators, environment, entries)
 }
 
 func evaluateTailCalls(_ closure: Closure, _ body: TailStep, _ bodyContext: Context) throws
@@ -394,10 +326,8 @@ func evaluateTailCalls(_ closure: Closure, _ body: TailStep, _ bodyContext: Cont
 {
   var context = bodyContext
   var step = body
-  let isRuntime = isRuntimeBody(closure.body, bodyContext.environment)
-  let limit = isRuntime ? Int.max : tailCallLimit
   var turn = 0
-  while turn < limit {
+  while turn < tailCallLimit {
     switch step {
     case .ifThenElse(let expression, let condition, let consequent, let alternative):
       let value = try condition(context)
@@ -405,25 +335,6 @@ func evaluateTailCalls(_ closure: Closure, _ body: TailStep, _ bodyContext: Cont
         throw createConditionError(expression, value)
       }
       step = truth ? consequent : alternative
-    case .caseOf(let expression, let arms, let other):
-      var arm: (source: Expression, condition: Evaluator, body: TailStep)? = nil
-      for candidate in arms {
-        let value = try candidate.condition(context)
-        guard case .boolean(let truth) = value else {
-          throw createCaseConditionError(candidate.source, value)
-        }
-        if truth {
-          arm = candidate
-          break
-        }
-      }
-      if let arm {
-        step = arm.body
-      } else if let other {
-        step = other
-      } else {
-        throw createCaseExhaustedError(expression)
-      }
     case .letIn(let definitions, let sites, let bodyStep):
       context = withScope(
         context,
@@ -439,9 +350,7 @@ func evaluateTailCalls(_ closure: Closure, _ body: TailStep, _ bodyContext: Cont
       }
       context = withScope(
         context,
-        isRuntime
-          ? try bindArgumentValues(calleeClosure, call, context)
-          : try bindOperatorArguments(calleeClosure, call.expression.args, context, call.binders))
+        try bindOperatorArguments(calleeClosure, call.expression.args, context, call.binders))
       step = entered?.step ?? body
       turn += entered == nil ? 1 : 0
     case .other(let evaluator):

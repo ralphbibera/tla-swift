@@ -187,37 +187,6 @@ func mapAccumulate<State, Item, Result>(
   return (final, results)
 }
 
-func createContextMap<State>(
-  _ initial: State, _ step: @escaping (State, Hyp, Hyp) throws -> (State, Hyp?)
-) -> ContextMap<State> {
-  ContextMap(initial, step)
-}
-
-final class ContextMap<State> {
-  private let initial: State
-  private let step: (State, Hyp, Hyp) throws -> (State, Hyp?)
-
-  init(_ initial: State, _ step: @escaping (State, Hyp, Hyp) throws -> (State, Hyp?)) {
-    self.initial = initial
-    self.step = step
-  }
-
-  func callAsFunction(_ keys: [Hyp], _ inputs: [Hyp]? = nil) throws -> (
-    state: State, context: [Hyp]
-  ) {
-    let inputs = inputs ?? keys
-    var context: [Hyp] = []
-    var state = initial
-    for index in keys.indices {
-      guard inputs.indices.contains(index) else { throw TlapmBugError() }
-      let (next, hyp) = try step(state, inputs[index], keys[index])
-      state = next
-      if let hyp { context.append(hyp) }
-    }
-    return (state: state, context: context)
-  }
-}
-
 func getFresh(_ name: String, _ level: ProofLevel, _ shape: Shape = 0) -> Hyp {
   Hyp(.fresh(FreshHyp(name: name, shape: shape, level: level, domainVisibility: .visible)))
 }

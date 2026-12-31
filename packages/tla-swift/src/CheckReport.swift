@@ -286,13 +286,6 @@ extension StateSearch {
   }
 
   func reportInitialFailure(_ error: any Error, _ state: ValueArray? = nil) throws -> CheckResult {
-    func skipReplay() throws -> CheckResult {
-      try createFailureResult(
-        error, Behavior(trace: []),
-        FailureOptions(phase: .initial, initialState: state, isReplaySkipped: true))
-    }
-    // Deviation from TLC: a TypeScript check doesn't rerun Init to print TLC's nested positions, which point into generated modules, and exits as that rerun would.
-    if environment.runtimeModules.size > 0 { return try skipReplay() }
     // TLC's ModelChecker#doInit prints the initial state before it replays Init, which charges a lazy set's coverage again, and a state it can't print ends the run there.
     if let state, !(error is TlaModuleError) {
       do {
@@ -300,7 +293,9 @@ extension StateSearch {
           for index in 0..<state.length { _ = try formatValue(state[index]) }
         }
       } catch is TlaEvaluationError {
-        return try skipReplay()
+        return try createFailureResult(
+          error, Behavior(trace: []),
+          FailureOptions(phase: .initial, initialState: state, isReplaySkipped: true))
       }
     }
     let replay = try output.captureOutput { try replayInit() }

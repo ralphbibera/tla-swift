@@ -1,14 +1,5 @@
 /// tla-ts src/sany/core-modules.ts
 
-let tlcGetAll = #"""
-  (*                                                                         *)
-  (* TLCGet("all") collects the values of every worker thread, indexed by i  *)
-  (* and then by worker.  The other workers keep running while it does so,   *)
-  (* so the result is not an atomic snapshot: it may combine values that     *)
-  (* were never current at the same time.                                    *)
-
-  """#
-
 let tlcGetAllLineCount = 6
 
 nonisolated(unsafe) let sanyStandardModuleNames = OrderedSet<String>([

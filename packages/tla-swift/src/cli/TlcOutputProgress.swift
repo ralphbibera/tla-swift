@@ -284,8 +284,6 @@ func printCheckProgress(
     try printLivenessEnd(printer, timing)
   case .livenessSkipped(let statistics):
     try printProgress(printer, statistics)
-  case .endlessCounter:
-    return
   case .sequentialFallback(let string):
     writeStderr(
       "Warning: the search ordered the string \(quoteJsonString(string)) against another string it created, so tla-swift checks the model again with one worker. Workers don't agree on the order of strings the search creates.\n"

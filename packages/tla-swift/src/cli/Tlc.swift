@@ -672,12 +672,7 @@ private func runSwiftModule(
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
   options.allowsWideIntegers = true
-  var endlessCounter: EndlessCounter?
   options.onProgress = { progress in
-    if case .endlessCounter(let counter) = progress {
-      endlessCounter = counter
-      return
-    }
     try printCheckProgress(printer, progress, timing, directory)
   }
   func printFinished() throws {
@@ -726,7 +721,7 @@ private func runSwiftModule(
   }
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
   let result = try check(options, clock)
-  try printResult(result, printer, timing, endlessCounter)
+  try printResult(result, printer, timing)
   try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
 }
@@ -829,14 +824,14 @@ func checkSpecs(
       continue
     }
     let path: String
-    if input.isGlobbed || hasTlaOrCfg || isSwift || isProgram(input.path) {
+    if input.isGlobbed || hasTlaOrCfg || isSwift {
       path =
         input.path.hasSuffix(".cfg")
         ? "\(input.path.dropLast(4)).tla" : input.path
     } else {
       path = "\(input.path).tla"
     }
-    if isSwiftSourcePath(path) || isProgram(path) {
+    if isSwiftSourcePath(path) {
       specPaths.append(path)
       continue
     }
@@ -903,28 +898,15 @@ func checkSpecs(
     let isSwift = isSwiftSourcePath(path)
     let exitCode = try reportErrors(
       {
-        let isTypeScript = isProgram(path)
         if paths.count > 1 {
           writeStdout(
-            (isSwift || isTypeScript)
+            isSwift
               ? "Checking \(tlcBasename(path))\n"
               : "Checking \(tlcBasename(path)) with \(tlcBasename(path, ".tla")).cfg\n"
           )
         }
-        if isService(path),
-          parsed.mode != .modelCheck || parsed.dfidDepth != nil
-        {
-          throw TlaUnsupportedError(
-            "tla-swift can't check a service's calls in simulation or depth-first search: it compares them with the whole state graph"
-          )
-        }
         if isSwift {
           return try checkSwift([path], directory: nil, drawSeeds(parsed, 1), dump, printer)
-        }
-        if isTypeScript {
-          throw TlaUnsupportedError(
-            "tla-swift can't check TypeScript or JavaScript sources: \(path); use a .swift file"
-          )
         }
         try printWelcome(printer)
         do {

@@ -26,7 +26,6 @@ final class Environment {
   var variableLocations: [SourceLocation] = []
   var compiler: ExpressionCompiler!
   var facts: DefinitionFacts!
-  var deferredStartup = DeferredStartupTable(OrderedMap())
   var initRunners = WeakMap<Expression, Runner>()
   var nextRunners = WeakMap<Expression, Runner>()
   var getOperatorLevels: (_ name: String) throws -> OperatorLevels? = { _ in nil }
@@ -44,7 +43,6 @@ final class Environment {
   var definitionEvaluators = WeakMap<Definition, Evaluator>()
   var levelBounds = WeakMap<Definition, Int>()
   var recursiveSections = WeakMap<Definition, SectionMembers>()
-  var runtimeModules = OrderedSet<String>()
   var getLetOrder: (_ definitions: [Definition], _ instances: [Instance]) throws -> [String]
   var definitionThunks = WeakSet<Thunk>()
   var recursiveLetBodies = WeakSet<Expression>()
@@ -87,7 +85,6 @@ final class Environment {
     copy.variableLocations = variableLocations
     copy.compiler = compiler
     copy.facts = facts
-    copy.deferredStartup = deferredStartup
     copy.initRunners = initRunners
     copy.nextRunners = nextRunners
     copy.getOperatorLevels = getOperatorLevels
@@ -105,7 +102,6 @@ final class Environment {
     copy.definitionEvaluators = definitionEvaluators
     copy.levelBounds = levelBounds
     copy.recursiveSections = recursiveSections
-    copy.runtimeModules = runtimeModules
     copy.definitionThunks = definitionThunks
     copy.recursiveLetBodies = recursiveLetBodies
     copy.keptLazyExpressions = keptLazyExpressions

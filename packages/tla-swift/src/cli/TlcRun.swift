@@ -22,7 +22,6 @@ final class SpecCheckSession {
   var traceSpec: TraceSpecOptions?
   var traceSpecDirectory: String?
   var sany: ParsedSanyReport?
-  var endlessCounter: EndlessCounter?
   var isSanyPrinted = false
 
   init(
@@ -245,7 +244,6 @@ final class SpecCheckSession {
       return ExitStatus.specParseError
     }
     isSanyPrinted = deferredSany == nil
-    endlessCounter = nil
     do {
       let source = try tlcReadUtf8File(specPath)
       let runtimeInvariants:
@@ -320,10 +318,6 @@ final class SpecCheckSession {
       options.isWarningEnabled = args.isWarningEnabled
       options.version = version
       options.onProgress = { progress in
-        if case .endlessCounter(let counter) = progress {
-          self.endlessCounter = counter
-          return
-        }
         try printCheckProgress(self.printer, progress, self.timing, self.directory)
       }
       options.settings.readLine = readStandardInputLine
@@ -396,7 +390,7 @@ final class SpecCheckSession {
         (options.workers ?? 1) > 1
         ? try parallelCheckWithClock(options, clock)
         : try checkSequentially(options, Double(timing.startTime), clock)
-      try printResult(result, printer, timing, endlessCounter)
+      try printResult(result, printer, timing)
       try printFinished()
       try writeTraceExplorationSpec(result.traceSpec)
       return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error

@@ -127,13 +127,6 @@ final class APITests: XCTestCase {
         return XCTFail("expected TLA.ApiError.config, got \(error)")
       }
     }
-    XCTAssertThrowsError(
-      try TLA.compile(source: "let x = 1", fileName: "counter.ts")
-    ) { error in
-      guard case .unsupported? = error as? TLA.ApiError else {
-        return XCTFail("expected TLA.ApiError.unsupported, got \(error)")
-      }
-    }
   }
 
   func testEightChecksRunConcurrently() throws {

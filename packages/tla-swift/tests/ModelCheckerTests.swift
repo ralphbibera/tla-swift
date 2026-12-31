@@ -106,7 +106,7 @@ final class ModelCheckerTests: XCTestCase {
         }
         do {
           let result = try parallelCheckWithClock(effectiveOptions, Clock { 0 })
-          try printResult(result, printer, timing, nil)
+          try printResult(result, printer, timing)
           exitCode = result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
         } catch let error as TlaSyntaxError {
           let text = (try? formatSanyErrors(error, module)) ?? ((try? error.message) ?? "\(error)")

@@ -690,10 +690,6 @@ func getStepAtoms(_ solutions: [Solution]) -> OrderedSet<LiveAtom> {
   return atoms
 }
 
-func getLiveExpressions(_ solutions: [Solution]) -> [Expression] {
-  getLiveAtoms(solutions).flatMap { getAtomExpressions($0).map { $0.expression } }
-}
-
 private func getCheckedAtoms(_ formula: LiveExpression) -> [ScopedExpression] {
   let formulaAtoms = OrderedMap<ObjectIdentifier, LiveAtom>()
   collectAtoms(formula, formulaAtoms)

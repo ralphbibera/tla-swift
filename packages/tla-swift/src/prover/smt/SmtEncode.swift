@@ -217,12 +217,6 @@ private func encodeIndexOf(_ units: [UInt16], _ text: String, _ start: Int) -> I
   return -1
 }
 
-private func encodeStartsWith(_ units: [UInt16], _ text: String, _ start: Int) -> Bool {
-  let target = Array(text.utf16)
-  if start < 0 || start + target.count > units.count { return false }
-  return Array(units[start..<(start + target.count)]) == target
-}
-
 private func collectSymbols(
   _ entries: [Entry], _ encoder: SmtEncoder, _ isCompact: Bool
 ) throws -> (symbols: OrderedMap<String, SymbolSpec>, axioms: OrderedMap<String, Axiom>) {

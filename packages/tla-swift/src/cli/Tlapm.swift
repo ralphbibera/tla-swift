@@ -282,11 +282,6 @@ private func compilePrograms(_ files: [String]) throws -> (
       swiftFiles.append(file)
       continue
     }
-    if isProgramPath(file) {
-      throw TlaUnsupportedError(
-        "tla-swift can't prove TypeScript or JavaScript sources: \(file); use a .swift or .tla file"
-      )
-    }
   }
   if let file = swiftFiles.last {
     let url = URL(fileURLWithPath: file)

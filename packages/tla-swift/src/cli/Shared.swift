@@ -1,12 +1,6 @@
 /// tla-ts src/cli/shared.ts
 import Foundation
 
-let javaClassPathDelimiter = ":"
-
-private let programExtensions = [
-  ".js", ".ts", ".cjs", ".cts", ".mjs", ".mts", ".jsx", ".tsx",
-]
-
 private func hasGlobCharacters(_ text: String) -> Bool {
   for byte in text.utf8 {
     if byte == 0x2a || byte == 0x3f || byte == 0x5b || byte == 0x7b {
@@ -22,39 +16,9 @@ func hasUtf8Suffix(_ text: String, _ suffix: String) -> Bool {
   return bytes.count >= tail.count && bytes[(bytes.count - tail.count)...].elementsEqual(tail)
 }
 
-func isProgramPath(_ path: String) -> Bool {
-  for ext in programExtensions {
-    if hasUtf8Suffix(path, ext) {
-      return true
-    }
-  }
-  return false
-}
-
 private func isDirectory(_ path: String) -> Bool {
   var isDir: ObjCBool = false
   return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
-}
-
-func isService(_ path: String) -> Bool {
-  let files = FileManager.default
-  return !isProgramPath(path)
-    && !hasUtf8Suffix(path, ".tla")
-    && files.fileExists(atPath: path)
-    && !files.fileExists(atPath: "\(path).tla")
-    && isDirectory(path)
-}
-
-func isProgram(_ path: String) -> Bool {
-  isProgramPath(path) || isService(path)
-}
-
-private func isProgramArgument(_ argument: String) -> Bool {
-  isProgramPath(argument) || hasGlobCharacters(argument)
-}
-
-func isProgramRun(_ args: [String]) -> Bool {
-  args.contains(where: isProgramArgument)
 }
 
 struct InputPath {

@@ -41,7 +41,6 @@ final class StackThreadTests: XCTestCase {
     struct Report: Sendable {
       let stackSize: Int
       let limit: UInt
-      let hasParentPort: Bool
       let checkSucceeded: Bool
       let isMainThread: Bool
     }
@@ -80,12 +79,10 @@ final class StackThreadTests: XCTestCase {
       } catch {
         checkSucceeded = false
       }
-      let parentPort: Port<Int>? = getParentPort()
       context.outgoing.postMessage(
         Report(
           stackSize: Thread.current.stackSize,
           limit: engineStackLimit,
-          hasParentPort: parentPort != nil,
           checkSucceeded: checkSucceeded,
           isMainThread: Thread.isMainThread
         ))
@@ -100,7 +97,6 @@ final class StackThreadTests: XCTestCase {
     let report = reports[0]
     XCTAssertGreaterThanOrEqual(report.stackSize, minimumStackSize)
     XCTAssertGreaterThan(report.limit, 0)
-    XCTAssertTrue(report.hasParentPort)
     XCTAssertTrue(report.checkSucceeded)
     XCTAssertFalse(report.isMainThread)
     XCTAssertEqual(engineStackLimit, 0)

@@ -2,13 +2,6 @@ import Foundation
 
 /// tla-ts src/runtime.ts
 
-struct ExportChecks {
-  /// The startup definitions that check an export, by name, with the index of the export.
-  let tables: [String: Int]
-  /// Receives the index of the export whose check starts, or -1 once none runs.
-  let mark: (Int) -> Void
-}
-
 struct StateObject {
   let stateObject: AnyObject
   let state: ValueArray

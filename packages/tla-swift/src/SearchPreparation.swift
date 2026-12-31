@@ -70,8 +70,6 @@ func holdsLikeTlc(_ expression: Expression, _ context: Context, _ predicate: Exp
   throw TlaEvaluationError(getExpectedValue("boolean", expression, context.environment))
 }
 
-func ignorePossible() { return }
-
 func trackPossible(_ items: [NamedExpression], _ runtime: CheckerRuntime, _ context: Context) throws
 {
   for item in items {
@@ -224,10 +222,6 @@ final class OutputCapture {
 
 func createOutputCapture(_ onPrint: @escaping (String) -> Void) -> OutputCapture {
   OutputCapture(onPrint)
-}
-
-struct TraceSpecOutput {
-  var text: String
 }
 
 func createTraceSpecWriter(

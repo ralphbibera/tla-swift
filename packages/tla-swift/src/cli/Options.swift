@@ -110,7 +110,7 @@ func isSwiftSourcePath(_ path: String) -> Bool {
 }
 
 let usage = [
-  "Usage: tla <Spec.tla|Spec.cfg|spec.swift|spec.ts|spec.js|glob>... [-config <Spec.cfg>] [-calls <num>] [-checkDeadlock] [-checkTypes] [-continue] [-deadlock] [-dump [<format>] <file>] [-fp <num>] [-frame] [-github] [-lncheck <final|default|off>] [-maxSetSize <num>] [-metadir <directory>] [-nowarning] [-seed <num>] [-strictThrows] [-terse] [-tool] [-view] [-workers <count|auto>]",
+  "Usage: tla <Spec.tla|Spec.cfg|spec.swift|glob>... [-config <Spec.cfg>] [-calls <num>] [-checkDeadlock] [-continue] [-deadlock] [-dump [<format>] <file>] [-fp <num>] [-frame] [-github] [-lncheck <final|default|off>] [-maxSetSize <num>] [-metadir <directory>] [-nowarning] [-seed <num>] [-terse] [-tool] [-view] [-workers <count|auto>]",
   "       \(tlapmCommand.usage)",
   "       tla [<JVM option>]... tlc2.TLC <TLC option>... <Spec>",
   "       (-cp tla2tools.jar or -Dtla-ts.tlc=1.7.4 picks the TLC to reproduce)",

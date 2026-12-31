@@ -47,7 +47,7 @@ func getDefinitionEvaluator(_ definition: Definition, _ environment: Environment
   } else {
     evaluator = { context in
       if let value = startupValues.items[definitionId!] { return value }
-      if let value = try getDeferredValue(definition, definitionId!, environment) { return value }
+      try throwStartupError(definitionId!, environment)
       if body == nil { body = try compileDefinitionBody(definition, environment) }
       try checkEngineStack()
       return try body!(withScope(context, nil))
@@ -60,19 +60,6 @@ func getDefinitionEvaluator(_ definition: Definition, _ environment: Environment
 func getStartupValue(_ definition: Definition, _ environment: Environment) throws -> Value? {
   guard let definitionId = environment.facts.ids.get(ObjectIdentifier(definition)) else {
     return nil
-  }
-  let value = environment.startupValues.items[definitionId]
-  if value != nil { return value }
-  let deferralCode = environment.deferredStartup.states[definitionId]
-  if deferralCode == deferredNone { return value }
-  if deferralCode == deferredWithheld { throw TlaWithheldValueError(definition.name) }
-  environment.deferredStartup.states[definitionId] = deferredNone
-  environment.deferredStartup.count -= 1
-  do {
-    try evaluateAtStartup(definition, definitionId, environment)
-  } catch {
-    if !(error is TlaEvaluationError) && !isVirtualMachineError(error) { throw error }
-    keepStartupError(definition, definitionId, environment, error)
   }
   return environment.startupValues.items[definitionId]
 }
@@ -97,18 +84,13 @@ func keepStartupError(
   }
 }
 
-func getDeferredValue(_ definition: Definition, _ definitionId: Int, _ environment: Environment)
-  throws -> Value?
-{
-  let value =
-    environment.deferredStartup.states[definitionId] == deferredNone
-    ? nil : try getStartupValue(definition, environment)
+func throwStartupError(_ definitionId: Int, _ environment: Environment) throws {
   let errors = environment.startupErrors.items
-  let failure = definitionId < errors.count ? errors[definitionId] : nil
-  if value == nil, let failure, isStartupErrorRethrown(environment) {
+  if definitionId < errors.count, let failure = errors[definitionId],
+    isStartupErrorRethrown(environment)
+  {
     throw failure
   }
-  return value
 }
 
 func getBodyLiteral(_ body: Expression, _ environment: Environment) -> Value? {
@@ -129,11 +111,6 @@ func getLookupValue(_ definition: Definition, _ environment: Environment) throws
 }
 
 func hasStartupValue(_ definition: Definition, _ environment: Environment) throws -> Bool {
-  if let definitionId = environment.facts.ids.get(ObjectIdentifier(definition)) {
-    if environment.deferredStartup.states[definitionId] == deferredWithheld { return true }
-  } else if case .withheld? = environment.deferredStartup.get(definition) {
-    return true
-  }
   return try getStartupValue(definition, environment) != nil
 }
 
@@ -169,7 +146,6 @@ func evaluateAtStartup(
 
 func getPendingSubstitute(_ substitute: StartupSubstitute, _ environment: Environment) -> Int? {
   guard let definitionId = environment.facts.ids.get(ObjectIdentifier(substitute.definition)),
-    environment.deferredStartup.states[definitionId] != deferredWithheld,
     environment.startupValues.items[definitionId] == nil
       || isReevaluationShown(substitute.definition, environment)
   else { return nil }
@@ -183,67 +159,15 @@ func getPendingDefinition(_ entry: StartupDefinition, _ environment: Environment
   if environment.bodyValues.has(definition.body) { return nil }
   if !isEvaluatedAtStartup(definition, environment) { return nil }
   guard let definitionId = environment.facts.ids.get(ObjectIdentifier(definition)),
-    environment.deferredStartup.states[definitionId] != deferredWithheld,
     environment.startupValues.items[definitionId] == nil
       || (entry.isOverride && isReevaluationShown(definition, environment))
   else { return nil }
   return definitionId
 }
 
-func createStartupShown(_ environment: Environment) -> (Definition) -> Bool {
-  let decided = OrderedMap<ObjectIdentifier, Bool>()
-  let walking = OrderedSet<ObjectIdentifier>()
-  var isCut = false
-  func isShown(_ definition: Definition) -> Bool {
-    let known = decided.get(ObjectIdentifier(definition))
-    if known != nil { return known! }
-    let fastShown = hasShownExcept(definition, environment)
-    if fastShown != nil {
-      let result = fastShown! || isImpureDefinition(definition, environment, .varying)
-      decided.set(ObjectIdentifier(definition), result)
-      return result
-    }
-    if walking.has(ObjectIdentifier(definition)) {
-      isCut = true
-      return false
-    }
-    walking.add(ObjectIdentifier(definition))
-    let wasCut = isCut
-    isCut = false
-    func isReached(_ expression: Expression) -> Bool {
-      if expression.kind == .except { return true }
-      let name = getReferencedName(expression)
-      if let name, !isLocallyResolved(expression) {
-        let target = environment.substitutions.get(name) ?? name
-        let callee =
-          environment.definitions.get(target) ?? environment.replacedDefinitions.get(target)
-        if let callee, isShown(callee) { return true }
-      }
-      return getChildren(expression).contains(where: isReached)
-    }
-    let result =
-      isImpureDefinition(definition, environment, .varying) || isReached(definition.body)
-    walking.delete(ObjectIdentifier(definition))
-    if result || !isCut { decided.set(ObjectIdentifier(definition), result) }
-    isCut = isCut || wasCut
-    return result
-  }
-  return isShown
-}
-
 func evaluateStartupDefinitions(
-  _ modules: [StartupModule], _ environment: Environment,
-  _ options: StartupOptions = StartupOptions()
+  _ modules: [StartupModule], _ environment: Environment
 ) throws {
-  let isShown = createStartupShown(environment)
-  func isDeferred(_ definition: Definition) -> Bool {
-    if options.isDeferring == false { return false }
-    let module = getBodyModule(definition) ?? ""
-    return
-      (environment.runtimeModules.has(module)
-      || (module == "ProgramCode" && environment.runtimeModules.size > 0))
-      && !isShown(definition)
-  }
   for module in modules {
     for substitute in module.substitutes {
       let definitionId = getPendingSubstitute(substitute, environment)
@@ -263,27 +187,7 @@ func evaluateStartupDefinitions(
         )
       }
     }
-    if options.isDeferring != false, let deferredIds = module.deferredIds {
-      let states = environment.deferredStartup
-      let startupValues = environment.startupValues
-      var added = 0
-      for index in 0..<deferredIds.count {
-        let id = deferredIds[index]
-        if states.states[id] == deferredNone && startupValues.items[id] == nil {
-          states.states[id] = deferredPending
-          added += 1
-        }
-      }
-      environment.deferredStartup.count += added
-    }
-    let entries: [StartupDefinition]
-    if options.isDeferring == false, let getOrderedDefinitions = module.getOrderedDefinitions {
-      entries = getOrderedDefinitions()
-    } else {
-      entries = module.definitions
-    }
-    let deferredStates = environment.deferredStartup
-    for entry in entries {
+    for entry in module.definitions {
       if entry.isOverride {
         environment.evaluatedSubstitutes.delete(entry.definition)
         environment.evaluatedOverrides.add(entry.definition)
@@ -291,15 +195,6 @@ func evaluateStartupDefinitions(
       let definitionId = getPendingDefinition(entry, environment)
       if definitionId == nil { continue }
       let definition = entry.definition
-      if !entry.isOverride
-        && (deferredStates.states[definitionId!] != deferredNone || isDeferred(definition))
-      {
-        if deferredStates.states[definitionId!] == deferredNone {
-          deferredStates.states[definitionId!] = deferredPending
-          environment.deferredStartup.count += 1
-        }
-        continue
-      }
       do {
         try evaluateAtStartup(
           definition,

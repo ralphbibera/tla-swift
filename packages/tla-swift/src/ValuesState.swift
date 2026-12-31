@@ -189,9 +189,6 @@ var hasStreamedSet: Bool {
     yield &hasStreamedSetStorage
   }
 }
-let streamedSetMade = 2
-let typedModelValueMade = 4
-
 let maximumMarkDepth = 1000
 let maximumInsertionSortLength = 32
 

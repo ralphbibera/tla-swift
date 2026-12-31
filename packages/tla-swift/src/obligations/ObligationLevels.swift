@@ -93,8 +93,6 @@ private func getHypLevel(_ scope: ProofScope) throws -> LevelInfo {
   return info
 }
 
-nonisolated(unsafe) let levelStaticZero = staticInfos[0][0]
-
 let levelFlagSub = 1
 let levelFlagUnchanged = 2
 let levelFlagCommute = 4

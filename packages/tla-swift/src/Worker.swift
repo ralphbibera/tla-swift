@@ -11,10 +11,7 @@ import Foundation
 
 let checkStackMb = 8
 
-private let parentPortKey = "tla.worker.parentPort"
 private let defaultWorkerStackSize = checkStackMb * 1024 * 1024
-
-func getHeapLimitMb() -> Int? { nil }
 
 struct PortEvent<Message> {
   let data: Message
@@ -68,12 +65,6 @@ final class Port<Message>: @unchecked Sendable {
       listener(PortEvent(data: message))
     }
     return id
-  }
-
-  func removeEventListener(_ id: Int) {
-    condition.lock()
-    listeners.removeAll { $0.id == id }
-    condition.unlock()
   }
 
   func start() {
@@ -178,27 +169,11 @@ final class WorkerHandle: @unchecked Sendable {
   }
 }
 
-struct WorkerThreads {
-  func createChannel<Message>() -> MessageChannel<Message> {
-    MessageChannel<Message>()
-  }
-
-  func receiveMessageOnPort<Message>(_ port: Port<Message>) -> PortEvent<Message>? {
-    port.tryReceive().map { PortEvent(data: $0) }
-  }
-}
-
-func getWorkerThreads() -> WorkerThreads? { WorkerThreads() }
-
-func isWorkerSupported() -> Bool { true }
-
 enum WorkerThreadError: Error, CustomStringConvertible {
-  case missingWorkerEntry
   case invalidMessageType
 
   var description: String {
     switch self {
-    case .missingWorkerEntry: return "Worker entry closure is not configured."
     case .invalidMessageType: return "Worker received a message of an unexpected type."
     }
   }
@@ -215,13 +190,6 @@ final class WorkerContext<Incoming, Outgoing>: @unchecked Sendable {
     self.outgoing = outgoing
     self.isTerminated = isTerminated
   }
-}
-
-func spawnWorkers<Message>(
-  _ listeners: [(Message) -> Void],
-  _ onError: @escaping (any Error) -> Void
-) throws -> [WorkerHandle] {
-  throw WorkerThreadError.missingWorkerEntry
 }
 
 func spawnWorkers<Incoming, Outgoing>(
@@ -259,9 +227,7 @@ func spawnWorkers<Incoming, Outgoing>(
     let thread = Thread {
       configureEngineStackLimit(
         stackSize: workerStackSize, guardMargin: UInt(workerStackSize) / 2)
-      Thread.current.threadDictionary[parentPortKey] = toWorker.port2
       defer {
-        Thread.current.threadDictionary.removeObject(forKey: parentPortKey)
         resetEngineStackLimit()
         handle.markDone()
       }
@@ -278,14 +244,6 @@ func spawnWorkers<Incoming, Outgoing>(
   return workers
 }
 
-func getParentPort<Message>() -> Port<Message>? {
-  Thread.current.threadDictionary[parentPortKey] as? Port<Message>
-}
-
 func createBreak() throws -> () throws -> Void {
   { _ = sched_yield() }
 }
-
-private let entryKeys = ["mainModule"]
-
-func listProcessKeys() -> [String] { entryKeys }

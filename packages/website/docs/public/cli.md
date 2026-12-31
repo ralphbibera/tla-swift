@@ -38,7 +38,6 @@ These options change how the check runs:
 | `-dfid <depth>` | Check depth first, up to the given maximum depth (supported on both `.tla` and `.swift` inputs) |
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
-| `-checkTypes` | Accepted for compatibility; Swift's static types are checked when a Swift file is translated |
 
 The default is one worker. Set `-workers` to a number or `auto`.
 

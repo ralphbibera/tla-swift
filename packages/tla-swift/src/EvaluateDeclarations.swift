@@ -14,10 +14,6 @@ struct ExpressionCompiler {
     (_ first: Expression, _ second: Expression, _ context: Context) throws -> Bool
 }
 
-struct StartupOptions {
-  var isDeferring: Bool? = nil
-}
-
 typealias ArgumentBinder = (Context) throws -> ScopeBinding
 
 enum CompiledStep {
@@ -161,8 +157,6 @@ struct StartupDefinition {
 struct StartupModule {
   let substitutes: [StartupSubstitute]
   let definitions: [StartupDefinition]
-  var deferredIds: [Int]? = nil
-  var getOrderedDefinitions: (() -> [StartupDefinition])? = nil
 }
 
 let tailCallLimit = 1 << 20
@@ -170,9 +164,6 @@ let tailCallLimit = 1 << 20
 indirect enum TailStep {
   case ifThenElse(
     expression: Expression, condition: Evaluator, consequent: TailStep, alternative: TailStep)
-  case caseOf(
-    expression: Expression, arms: [(source: Expression, condition: Evaluator, body: TailStep)],
-    other: TailStep?)
   case letIn(definitions: [Definition], sites: [CodeSite?]?, body: TailStep)
   case call(TailCallStep)
   case other(evaluator: Evaluator)
@@ -181,18 +172,16 @@ indirect enum TailStep {
 final class TailCallStep {
   let expression: Expression
   let binders: [ArgumentBinder]
-  var values: [Evaluator?]
   let evaluator: Evaluator
   let entered: (body: Expression, step: TailStep)?
 
   init(
-    expression: Expression, binders: [ArgumentBinder], values: [Evaluator?],
+    expression: Expression, binders: [ArgumentBinder],
     evaluator: @escaping Evaluator,
     entered: (body: Expression, step: TailStep)?
   ) {
     self.expression = expression
     self.binders = binders
-    self.values = values
     self.evaluator = evaluator
     self.entered = entered
   }

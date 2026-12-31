@@ -55,10 +55,3 @@ func getJavaLaunch(_ args: [String]) -> JavaLaunch? {
   }
   return nil
 }
-
-func isServiceChecked(_ args: [String]) throws -> Bool {
-  if args.first == "tlapm" { return false }
-  let launch = getJavaLaunch(args)
-  if let launch, launch.mainClass != "tlc2.TLC" { return false }
-  return try getSpecArguments(launch?.args ?? args).contains(where: isService)
-}

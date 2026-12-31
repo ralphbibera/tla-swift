@@ -100,8 +100,6 @@ struct ProverSettings {
   var smtCommand: String?
 }
 
-let defaultSettings = ProverSettings()
-
 struct ObligationsOptions {
   var defaultMethods: [Method]?
   var stretch: Double = 1
@@ -418,22 +416,4 @@ func encodeProofTheory(
     }
   }
   return try encodeIsabelleTheory(name, proofs)
-}
-
-func encodeForBackend(
-  _ obligation: PrintedObligation, _ prover: Backend, _ session: EncodingSession
-) throws -> String {
-  let methods = try findMethods(try getMethodObligation(obligation))
-  let method =
-    methods.provers.first(where: { $0.prover == prover })
-    ?? Method(prover: prover, timeLimitMs: .infinity)
-  var chunks: [String] = []
-  let sequent = try normalizeExpand(try getExpandedObligation(obligation), methods)
-  let input = BackendInput(
-    obligation: obligation, sequent: sequent,
-    getShipped: { try shipFirstOrder(sequent, defaultSettings.isFlattened) },
-    method: method, session: session, name: getTemporaryName(), settings: defaultSettings,
-    isHeaderOmitted: false, write: { chunks.append($0) })
-  try getEncoder(prover, "z3").encode(input)
-  return chunks.joined()
 }

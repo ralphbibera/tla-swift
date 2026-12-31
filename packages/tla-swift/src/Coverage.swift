@@ -88,15 +88,6 @@ struct CoverageReport {
   let relations: [CoverageRelationReport]
 }
 
-struct CoverageOutput {
-  enum Kind: String {
-    case coverage
-  }
-
-  let kind: Kind
-  let coverage: CoverageReport
-}
-
 struct CoverageVariable {
   let label: String
   let distinct: Double
@@ -443,10 +434,7 @@ func buildCoverage(_ coverage: Coverage, _ environment: Environment, _ primedRan
       ?? environment.configuredDefinitions.get(name)
       ?? environment.replacedDefinitions.get(name)
     let module = definition?.location.range?.module ?? definition?.body.location.range?.module
-    // Deviation from TLC: CostModelCreator expands every non-recursive operator per call path, which runs out of memory on JS.tla, so its operators stay unexpanded like a standard module's.
-    guard let definition, !standardModules.has(module ?? ""),
-      !environment.runtimeModules.has(module ?? "")
-    else { return nil }
+    guard let definition, !standardModules.has(module ?? "") else { return nil }
     return CoverageResolved(definition: definition, scope: nil)
   }
 

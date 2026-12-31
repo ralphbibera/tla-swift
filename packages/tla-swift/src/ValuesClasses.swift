@@ -58,21 +58,6 @@ nonisolated(unsafe) private var shapeKeyFingerprintMulsStorage: [[Int32]] = [[]]
 nonisolated(unsafe) private let shapeTrieRoot = ShapeTrieNode()
 nonisolated(unsafe) private var fieldSlotsStorage: [TlaString: [Int]] = [:]
 
-var shapeNames: [[TlaString]] {
-  _read {
-    let shouldLock = isEngineMultiThreaded()
-    if shouldLock { shapeLock.lock() }
-    defer { if shouldLock { shapeLock.unlock() } }
-    yield shapeNamesStorage
-  }
-  _modify {
-    let shouldLock = isEngineMultiThreaded()
-    if shouldLock { shapeLock.lock() }
-    defer { if shouldLock { shapeLock.unlock() } }
-    yield &shapeNamesStorage
-  }
-}
-
 var shapeKeyHashes: [[Int32]] {
   _read {
     let shouldLock = isEngineMultiThreaded()
@@ -238,29 +223,6 @@ func isTupleAgainstConvertedLambda(_ left: FunctionValue, _ right: Value) -> Boo
 }
 
 func isCachedSet(_ value: ObjectValue) -> Bool { isLazySet(value) && value.asLazySet.isCached }
-
-func getValueFlags() -> Int {
-  let shouldLock = isEngineMultiThreaded()
-  if shouldLock { valuesRegistryLock.lock() }
-  defer { if shouldLock { valuesRegistryLock.unlock() } }
-  return (hasStreamedSetStorage ? streamedSetMade : 0)
-    | (isTypedModelValueCreatedStorage ? typedModelValueMade : 0)
-}
-
-func raiseValueFlags(_ flags: Int) {
-  let shouldLock = isEngineMultiThreaded()
-  if shouldLock { valuesRegistryLock.lock() }
-  defer { if shouldLock { valuesRegistryLock.unlock() } }
-  hasStreamedSetStorage = hasStreamedSetStorage || (flags & streamedSetMade) != 0
-  isTypedModelValueCreatedStorage =
-    isTypedModelValueCreatedStorage || (flags & typedModelValueMade) != 0
-}
-
-func getModelValueCount() -> Int {
-  valuesRegistryLock.lock()
-  defer { valuesRegistryLock.unlock() }
-  return modelValuesStorage.count
-}
 
 func markStreamedSet<Streamed: ConvertibleSetValue>(_ value: Streamed) -> Streamed {
   let shouldLock = isEngineMultiThreaded()

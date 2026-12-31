@@ -86,12 +86,6 @@ private enum DefOrInstance {
   case instance(Instance)
 }
 
-private enum NewMethodSetting {
-  case defaultValue
-  case string(String)
-  case float(Double)
-}
-
 private let postfixPrecedence = Precedence(low: 15, high: 15)
 private let functionPrecedence = Precedence(low: 16, high: 16)
 private let negationPrecedence = 12

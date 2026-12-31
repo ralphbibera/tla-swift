@@ -231,9 +231,6 @@ public enum TLA {
         throw ApiError.general(describeEngineError(error))
       }
     }
-    if isProgramPath(fileName) {
-      throw ApiError.unsupported("tla-swift can't compile TypeScript or JavaScript sources yet")
-    }
     let parsed = try parseModule(source)
     if let config {
       _ = try parseConfig(config)

@@ -37,11 +37,6 @@ func createBlock(_ tag: Int, _ fields: [OcamlValue]) -> OcamlBlock {
   return OcamlBlock(tag: tag, fields: fields)
 }
 
-func isBlock(_ value: OcamlValue) -> Bool {
-  if case .block = value { return true }
-  return false
-}
-
 private struct MarshalReader {
   let bytes: [UInt8]
   let end: Int

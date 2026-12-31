@@ -80,8 +80,6 @@ func checkSequentially(_ options: CheckOptions, _ startedAt: Double, _ clock: Cl
 }
 
 let periodicStart: Double = 3000
-let longSearchStates = 50_000
-let counterTries = 100
 let progressInterval: Double = 60_000
 let livenessGrowth = 0.1
 let livenessRatio = 0.2
@@ -162,7 +160,6 @@ final class StateSearch {
   var hasPeriodicWork = false
   var periodic: PeriodicWork!
   var idleWorker: IdleWorker?
-  var counterTriesRemaining = 0
 
   init(
     _ options: CheckOptions, _ stateWriter: StateWriter?, _ livenessDump: LivenessDump?,
@@ -273,22 +270,6 @@ final class StateSearch {
     idleWorker = idle
     runtime.idleWorker = idle
 
-    counterTriesRemaining =
-      environment.runtimeModules.size > 0 && !environment.runtimeModules.has("ESNative")
-        && !isNextSplit
-        && coverage == nil
-        && stateWriter == nil
-        && liveness == nil
-        && !search.isConstrained
-        && !search.isSymmetric
-        && !search.isViewed
-        && !hasPostconditions
-        && options.isContinued != true
-        && config.properties.isEmpty
-        && (options.settings.runtimeInvariants ?? []).isEmpty
-        && config.periodic == nil
-      ? counterTries : 0
-
     if let searched = try searchQueue(next) { return searched }
 
     current.index = -1
@@ -395,144 +376,12 @@ final class StateSearch {
     options.onProgress.map { onProgress in { try onProgress(.initialStatesProgress($0)) } }
   }
 
-  func findFirstCounter(_ parent: ValueArray, _ first: Int) throws -> StateCounter? {
-    for index in first..<states.count {
-      if let counter = try findCounter(parent, states[index]) {
-        return counter
-      }
-    }
-    return nil
-  }
-
-  func runProof(
-    _ counter: StateCounter, _ first: Int,
-    _ expand:
-      @escaping (
-        [ValueArray], [Int], Int, (Int32, Int32, Int32) -> Bool, (Successor?) throws -> Void
-      ) throws -> Int
-  ) throws -> CounterProof {
-    let rankedCount = getRankedCount()
-    let proved = try output.captureOutput { () throws -> CounterProof in
-      defer { truncateStringOrder(rankedCount) }
-      return try proveCounter(
-        counter,
-        CounterSearch(
-          roots: states.dropFirst(first).enumerated().map { offset, state in
-            (state: state, level: depths[first + offset])
-          },
-          expand: expand,
-          isViolated: { [weak self] state in
-            guard let self else { return false }
-            return try self.search.findViolatedInvariant(state) != nil
-          },
-          isDeadlockChecked: config.checkDeadlock))
-    }
-    return proved.lines.isEmpty ? proved.result : .unproved
-  }
-
-  func runTrial(_ counter: StateCounter, _ first: Int, _ next: Expression) throws -> CounterProof {
-    let tried = OrderedMap<ObjectIdentifier, OrderedMap<String, [Value]>>()
-    let calls = nextActions.filter { action in
-      let key = ObjectIdentifier(action.expression)
-      var isUntried = !tried.has(key)
-      let triedValues = tried.get(key) ?? OrderedMap<String, [Value]>()
-      tried.set(key, triedValues)
-      for (name, value) in action.context {
-        var values = triedValues.get(name) ?? []
-        if !values.contains(where: { $0 === value }) {
-          isUntried = true
-          values.append(value)
-          triedValues.set(name, values)
-        }
-      }
-      return isUntried
-    }
-    return try runProof(counter, first) { [weak self] unknownStates, _, position, _, onSuccessor in
-      guard let self else { return 0 }
-      var count = 0
-      for call in calls {
-        count += try forEachSuccessor(
-          call.expression, unknownStates[position], self.environment,
-          { successor in
-            try onSuccessor(successor)
-            return false
-          }, call.scope)
-      }
-      return count
-    }
-  }
-
-  func proveEndlessCounter(_ counter: StateCounter, _ first: Int, _ next: Expression) throws
-    -> CounterProof
-  {
-    if case .unproved = try runTrial(counter, first, next) { return .unproved }
-    return try runProof(counter, first) { [weak self] unknownStates, _, position, _, onSuccessor in
-      guard let self else { return 0 }
-      return try forEachSuccessor(
-        next, unknownStates[position], self.environment,
-        { successor in
-          try onSuccessor(successor)
-          return false
-        }, self.search.spec.scope)
-    }
-  }
-
-  func replayCounterFault(_ first: Int, _ fault: CounterFault, _ next: Expression) throws
-    -> CheckResult
-  {
-    var index = first + fault.root
-    for step in fault.steps {
-      let state = states[index]
-      var position = 0
-      var taken: Successor?
-      _ = try forEachSuccessor(
-        next, state, environment,
-        { successor in
-          if position == step { taken = successor }
-          let isTarget = position == step
-          position += 1
-          return isTarget
-        }, search.spec.scope)
-      guard let taken else { throw TlaCounterProofError() }
-      let existing = try lookUpSuccessor(state, taken).existing
-      if existing == -1, let stopped = try visitSuccessor(index, taken, SharedList(), nil, nil) {
-        return stopped
-      }
-      index = existing == -1 ? states.count - 1 : existing
-    }
-    guard let faulted = try expandQueued(index, next) else { throw TlaCounterProofError() }
-    return faulted
-  }
-
   func searchQueue(_ next: Expression) throws -> CheckResult? {
     var index = 0
     while index < states.count && !runtime.isStopped {
-      let generated = runtime.generatedStates
       outcome = try expandQueued(index, next)
       if let outcome { return outcome }
       outDegrees[getOutDegreeBucket()] += 1
-      let isCounterThreshold =
-        runtime.generatedStates - generated >= countedSuccessors
-        || runtime.generatedStates >= countedStates
-      if counterTriesRemaining > 0 && newStateCount > 0 && isCounterThreshold {
-        counterTriesRemaining -= 1
-        if let counter = try findFirstCounter(states[index], states.count - newStateCount) {
-          counterTriesRemaining = 0
-          let proof = try proveEndlessCounter(counter, index + 1, next)
-          if case .proved(let fault) = proof {
-            if let fault { return try replayCounterFault(index + 1, fault, next) }
-            try options.onProgress?(
-              .endlessCounter(
-                EndlessCounter(
-                  name: try getCounterName(
-                    states[index], counter,
-                    variableNames: []),
-                  isCountingUp: counter.step > 0))
-            )
-            return try createResult(.success)
-          }
-        }
-      }
       newStateCount = 0
       if hasPeriodicWork && clock.now() >= periodic.at {
         if let periodicOutcome = try runPeriodicWork() { return periodicOutcome }

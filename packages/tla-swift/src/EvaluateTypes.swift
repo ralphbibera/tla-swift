@@ -60,11 +60,6 @@ final class CodeSite {
 
 func createCodeSite(_ expression: Expression) -> CodeSite { CodeSite(expression) }
 
-enum StartupDeferral {
-  case deferred
-  case withheld
-}
-
 /// `CodeSite | number | undefined`
 enum ThunkSite {
   case code(CodeSite)
@@ -206,59 +201,6 @@ final class Scope {
     self.binding = binding
     self.parent = parent
     self.frame = frame
-  }
-}
-
-let deferredNone: UInt8 = 0
-let deferredPending: UInt8 = 1
-let deferredWithheld: UInt8 = 2
-
-final class DeferredStartupTable {
-  var states: [UInt8]
-  let ids: OrderedMap<ObjectIdentifier, Int>
-  var count = 0
-  private var fallback: [ObjectIdentifier: StartupDeferral]?
-
-  init(_ ids: OrderedMap<ObjectIdentifier, Int>) {
-    self.ids = ids
-    states = [UInt8](repeating: deferredNone, count: ids.size)
-  }
-
-  var size: Int { count + (fallback?.count ?? 0) }
-
-  func get(_ definition: Definition) -> StartupDeferral? {
-    if let id = ids.get(ObjectIdentifier(definition)) {
-      let code = states[id]
-      return code == deferredNone ? nil : code == deferredPending ? .deferred : .withheld
-    }
-    return fallback?[ObjectIdentifier(definition)]
-  }
-
-  func has(_ definition: Definition) -> Bool {
-    if let id = ids.get(ObjectIdentifier(definition)) { return states[id] != deferredNone }
-    return fallback?[ObjectIdentifier(definition)] != nil
-  }
-
-  func set(_ definition: Definition, _ value: StartupDeferral) {
-    if let id = ids.get(ObjectIdentifier(definition)) {
-      let previous = states[id]
-      states[id] = value == .deferred ? deferredPending : deferredWithheld
-      if previous == deferredNone { count += 1 }
-      return
-    }
-    if fallback == nil { fallback = [:] }
-    fallback![ObjectIdentifier(definition)] = value
-  }
-
-  @discardableResult
-  func delete(_ definition: Definition) -> Bool {
-    if let id = ids.get(ObjectIdentifier(definition)) {
-      if states[id] == deferredNone { return false }
-      states[id] = deferredNone
-      count -= 1
-      return true
-    }
-    return fallback?.removeValue(forKey: ObjectIdentifier(definition)) != nil
   }
 }
 

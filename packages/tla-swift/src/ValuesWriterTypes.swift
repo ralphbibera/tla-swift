@@ -10,15 +10,6 @@ final class KeptValues {
   var count = 0
 }
 
-struct ValueOrder {
-  struct RankedModelValue {
-    let name: TlaString
-    let rank: Int
-  }
-  let strings: [TlaString]
-  let modelValues: [RankedModelValue]
-}
-
 struct ExceptScan {
   let functionValue: FunctionValue
   let key: Value

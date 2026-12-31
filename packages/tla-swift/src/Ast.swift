@@ -18,80 +18,6 @@ extension PositionTable {
   func getEndColumn(_ index: Int) -> Int { Int(endColumns[index]) }
 }
 
-final class DeferredPositionTable: PositionTable {
-  let module: String
-  private let prefixCount: Int
-  private let prefixLineOffset: Int
-  private let prefixLines: [Int32]
-  private let prefixColumns: [Int32]
-  private let prefixEndColumns: [Int32]
-  private let tailLines: [Int32]
-  private let tailColumns: [Int32]
-  private let tailEndColumns: [Int32]
-  private let totalCount: Int
-  private var materializedLines: [Int32]?
-  private var materializedColumns: [Int32]?
-  private var materializedEndColumns: [Int32]?
-
-  init(
-    module: String, prefixLineOffset: Int, prefixLines: [Int32], prefixColumns: [Int32],
-    prefixEndColumns: [Int32], tailLines: [Int32], tailColumns: [Int32],
-    tailEndColumns: [Int32]
-  ) {
-    self.module = module
-    self.prefixLineOffset = prefixLineOffset
-    self.prefixLines = prefixLines
-    self.prefixColumns = prefixColumns
-    self.prefixEndColumns = prefixEndColumns
-    self.tailLines = tailLines
-    self.tailColumns = tailColumns
-    self.tailEndColumns = tailEndColumns
-    prefixCount = prefixLines.count
-    totalCount = prefixLines.count + tailLines.count
-  }
-
-  func getLine(_ index: Int) -> Int {
-    index < prefixCount
-      ? Int(prefixLines[index]) + prefixLineOffset : Int(tailLines[index - prefixCount])
-  }
-
-  func getColumn(_ index: Int) -> Int {
-    index < prefixCount ? Int(prefixColumns[index]) : Int(tailColumns[index - prefixCount])
-  }
-
-  func getEndColumn(_ index: Int) -> Int {
-    index < prefixCount
-      ? Int(prefixEndColumns[index]) : Int(tailEndColumns[index - prefixCount])
-  }
-
-  var lines: [Int32] {
-    if let materializedLines { return materializedLines }
-    var out = [Int32](repeating: 0, count: totalCount)
-    for index in 0..<prefixCount {
-      out[index] = prefixLines[index] + Int32(prefixLineOffset)
-    }
-    for index in 0..<tailLines.count {
-      out[prefixCount + index] = tailLines[index]
-    }
-    materializedLines = out
-    return out
-  }
-
-  var columns: [Int32] {
-    if let materializedColumns { return materializedColumns }
-    let out = prefixColumns + tailColumns
-    materializedColumns = out
-    return out
-  }
-
-  var endColumns: [Int32] {
-    if let materializedEndColumns { return materializedEndColumns }
-    let out = prefixEndColumns + tailEndColumns
-    materializedEndColumns = out
-    return out
-  }
-}
-
 protocol SourceLocation: AnyObject {
   var line: Int { get }
   var column: Int { get }
@@ -1051,18 +977,6 @@ final class Module {
 }
 
 // MARK: - Helpers
-
-func getModuleUnitLocation(_ unit: ModuleUnit) -> SourceLocation {
-  switch unit.kind {
-  case .definition: return unit.definition?.location ?? unit.location
-  case .instance: return unit.instance?.location ?? unit.location
-  case .assumption: return unit.assumption?.location ?? unit.location
-  case .theorem: return unit.theorem?.location ?? unit.location
-  case .use: return unit.use?.location ?? unit.location
-  case .module: return unit.module?.location ?? unit.location
-  default: return unit.location
-  }
-}
 
 func getRecursiveDeclarations(_ module: Module) -> [Declaration] {
   var declarations: [Declaration] = []

@@ -114,11 +114,6 @@ private struct TypedCompileContext {
   var isInit = false
 }
 
-private struct TypedVarSlot {
-  let index: Int
-  let typeVar: TypedTypeVar
-}
-
 final class TypedCompiler {
   private let search: Search
   private let environment: Environment
@@ -3980,7 +3975,6 @@ func isTypedTierEligible(
   }
   let environment = search.environment
   if environment.variables.isEmpty || environment.variables.count > 64
-    || environment.runtimeModules.size > 0
     || options.allowsWideIntegers
   {
     return false

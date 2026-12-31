@@ -119,11 +119,6 @@ func isParam(_ symbol: SymbolNode) -> Bool {
   }
 }
 
-func isLevelNode(_ node: SemanticNode) -> Bool {
-  if case .module = node { return false }
-  return true
-}
-
 func isAnyDef(_ symbol: SymbolNode) -> Bool {
   switch symbol {
   case .opDef, .thmOrAssumpDef: return true

@@ -1,11 +1,5 @@
 import Foundation
 
-enum SanyLexerFailure: Error {
-  case unknownTokenKind(String)
-}
-
-// An emulation of the token manager that JavaCC generates for SANY's grammar, javacc/tla+.jj.
-
 final class SanyToken {
   var kind: Int
   let image: String
