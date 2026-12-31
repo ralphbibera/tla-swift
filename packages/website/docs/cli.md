@@ -34,7 +34,7 @@ These options change how the check runs:
 | `-continue` | Continue after an invariant violation instead of stopping |
 | `-nowarning` | Suppress warnings |
 | `-inv <expr>` | Check an extra runtime invariant expression (supported on both `.tla` and `.swift` inputs) |
-| `-simulate` / `-generate` | Run random simulation / trace generation (supported on both `.tla` and `.swift` inputs) |
+| `-simulate` / `-generate` | Run random simulation / trace generation (supported on both `.tla` and `.swift` inputs). Random runs can miss reachable states |
 | `-dfid <depth>` | Check depth first, up to the given maximum depth (supported on both `.tla` and `.swift` inputs) |
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |

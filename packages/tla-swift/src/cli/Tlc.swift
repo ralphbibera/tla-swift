@@ -587,11 +587,21 @@ private func checkSwift(
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
   if let directory { try write(model, to: directory) }
+  // A random run ends at its depth, and TLC has no count of distinct states there.
+  let config =
+    args.mode == .modelCheck
+    ? model.config
+    : model.config.replacingOccurrences(of: "CONSTRAINT SilWithinStates\n", with: "")
   printer.actionLabels = model.actionLabels
   try printWelcome(printer)
   try printStartupBanner(printer, args)
   return try runSwiftModule(
-    "Program", (model.module, model.config), notes: model.notes,
+    "Program", (model.module, config),
+    notes: args.mode == .modelCheck
+      ? model.notes
+      : model.notes.map {
+        $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
+      },
     modules: model.modules,
     tlcDirname(paths[0]), args, dump, printer
   ) { options, clock in

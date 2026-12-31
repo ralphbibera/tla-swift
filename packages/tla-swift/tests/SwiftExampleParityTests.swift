@@ -4,13 +4,12 @@ import XCTest
 @testable import TLA
 
 final class SwiftExampleParityTests: XCTestCase {
-  func testBuiltProgramChecksCounterExample() throws {
+  private func run(_ arguments: [String]) throws -> (status: Int32, output: String) {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-    let example = root.appendingPathComponent("examples/swift-source/Counter.swift")
     var tla: URL?
     let starts = [
       Bundle.main.executableURL,
@@ -32,7 +31,7 @@ final class SwiftExampleParityTests: XCTestCase {
     let executable = try XCTUnwrap(tla, "built tla executable not found")
     let process = Process()
     process.executableURL = executable
-    process.arguments = [example.path]
+    process.arguments = arguments
     process.currentDirectoryURL = root
     let pipe = Pipe()
     process.standardOutput = pipe
@@ -40,7 +39,21 @@ final class SwiftExampleParityTests: XCTestCase {
     try process.run()
     let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     process.waitUntilExit()
-    XCTAssertEqual(process.terminationStatus, 0, output)
+    return (process.terminationStatus, output)
+  }
+
+  func testBuiltProgramChecksCounterExample() throws {
+    let (status, output) = try run(["examples/swift-source/Counter.swift"])
+    XCTAssertEqual(status, 0, output)
     XCTAssertTrue(output.contains("4 distinct states found"), output)
+  }
+
+  func testSimulatesSwiftWithoutClaimingEveryState() throws {
+    let (status, output) = try run([
+      "-simulate", "num=3", "examples/swift-source/Counter.swift",
+    ])
+    XCTAssertEqual(status, 0, output)
+    XCTAssertTrue(output.contains("search: random runs"), output)
+    XCTAssertFalse(output.contains("all reachable states"), output)
   }
 }
