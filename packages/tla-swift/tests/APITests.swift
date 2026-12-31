@@ -405,4 +405,28 @@ final class APIErrorTests: XCTestCase {
       }
     }
   }
+
+  func testCompileReadsSwiftFilesTogether() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { do { try FileManager.default.removeItem(at: folder) } catch { XCTFail("\(error)") } }
+    func write(_ name: String, _ text: String) throws -> String {
+      let file = folder.appendingPathComponent(name)
+      try text.write(to: file, atomically: true, encoding: .utf8)
+      return file.path
+    }
+    let app = try write(
+      "Counter.swift", "var n = 0\nfunc up() { if n < 3 { n += 1 } }\n")
+    let rules = try write("Rules.swift", "/// @always\nfunc isPositive() -> Bool { n >= 0 }\n")
+    let tight = try write("Tight.swift", "/// @always\nfunc isLow() -> Bool { n < 3 }\n")
+    let spec = try TLA.compile(files: [app, rules])
+    XCTAssertEqual(TLA.check(spec).status, .success)
+    let violation = TLA.check(try TLA.compile(files: [app, tight])).violation
+    XCTAssertEqual(violation?.name, "isLow")
+    XCTAssertEqual(violation?.trace.count, 4)
+    let notes = try await TLA.prove(spec, options: .init(isCacheDisabled: true)).notes
+    XCTAssertTrue(notes.contains { $0.contains("completed calls") }, "\(notes)")
+    XCTAssertThrowsError(try TLA.compile(files: []))
+    XCTAssertThrowsError(try TLA.compile(files: ["Counter.tla"]))
+  }
 }
