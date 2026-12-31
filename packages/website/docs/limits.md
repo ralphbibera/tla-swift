@@ -27,6 +27,8 @@ The checker supports actors, `@MainActor` classes, functions and variables, `asy
 - Resuming a continuation twice counts as a crash. The rule `ContinuationsAreResumed` fails when a call waits for a continuation that the program has dropped. It doesn't report one that the program still holds and never resumes.
 - `AsyncStream` and recursive async functions are refused.
 
+Rules about the future work with async calls when the state is finite. A call or a task that has started goes on when it can. Nothing makes a call start, unless its function has `@fair`. The search has no call bound, so a counter that only grows is refused.
+
 An async function is never left out. If the checker can't try values for its parameters, it refuses the program, because a call that is missing could hide a violation.
 
 ## Text

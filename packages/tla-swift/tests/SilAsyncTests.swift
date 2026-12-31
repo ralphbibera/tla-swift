@@ -1134,4 +1134,64 @@ final class SilAsyncTests: XCTestCase {
     XCTAssertTrue(try compile(source, calls: 2).narrowed.isEmpty)
     XCTAssertFalse(try compile(source, calls: nil).narrowed.isEmpty)
   }
+
+  func testRulesAboutTheFutureFollowStartedCalls() throws {
+    let load = """
+      @MainActor var isLoading = false
+      @MainActor var isDone = false
+      @MainActor private func fetch() async { await Task.yield() }
+      /// @fair
+      @MainActor func load() async {
+        if isLoading || isDone { return }
+        isLoading = true
+        await fetch()
+        isDone = true
+      }
+      /// TAG
+      @MainActor func RULE() -> Bool { SHOWN }
+      @MainActor func loaded() -> Bool { isDone }
+      """
+    func rule(_ tag: String, _ name: String, _ shown: String) -> String {
+      load.replacingOccurrences(of: "TAG", with: tag).replacingOccurrences(of: "RULE", with: name)
+        .replacingOccurrences(of: "SHOWN", with: shown)
+    }
+    let eventually = rule("@eventually", "finishes", "isDone")
+    XCTAssertEqual(try check(eventually).status, .success)
+    // Nothing makes a call start, but one that started goes on.
+    let unfair = eventually.replacingOccurrences(of: "/// @fair\n", with: "")
+    XCTAssertEqual(try check(unfair).violation?.name, "finishes")
+    let leads = rule("@leadsTo loaded", "loading", "isLoading")
+      .replacingOccurrences(of: "/// @fair\n", with: "")
+    try assertFixed(
+      leads.replacingOccurrences(of: "isDone = true", with: "if !isLoading { isDone = true }"),
+      by: "if !isLoading { isDone = true }", "isDone = true", rule: "loading")
+  }
+
+  func testRuleAboutTheFutureSeesTasksAndEveryCall() throws {
+    try assertFixed(
+      """
+      actor Seat {
+        private var isTaken = false
+        func sit() {
+          if isTaken { return }
+          isTaken = true
+          Task { await Task.yield(); if !isTaken { isTaken = false } }
+        }
+        /// @alwaysEventually
+        func isFree() -> Bool { !isTaken }
+      }
+      """, by: "if !isTaken { isTaken = false }", "isTaken = false", rule: "isFree")
+    let endless = try check(
+      """
+      actor Counter {
+        private var count = 0
+        func add() async { await Task.yield(); count += 1 }
+        /// @eventuallyAlways
+        func valid() -> Bool { count >= 0 }
+      }
+      """)
+    XCTAssertEqual(endless.status, .error)
+    XCTAssertTrue(
+      endless.failure?.message.contains("liveness requires a finite state graph") == true)
+  }
 }

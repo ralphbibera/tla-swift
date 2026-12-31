@@ -1856,8 +1856,10 @@ func makeSilModel(
     initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
   }
   let scheduled = (hasGlobals ? "G" : "0") + ", " + (hasHeap ? "H" : "0")
+  let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
   var schedule = SilSchedule(
-    hasChildren: hasChildren, slots: slots, starts: asyncStarts, memory: scheduled,
+    hasChildren: hasChildren, slots: slots, starts: hasLiveness ? nil : asyncStarts,
+    memory: scheduled,
     isOrderChecked: isOrderChecked)
   if isScheduled { body.append(translator.scheduler.definitions) }
 
@@ -1866,7 +1868,6 @@ func makeSilModel(
   }
   var fairness: [String] = []
   let tuple = "<<\(variables.joined(separator: ", "))>>"
-  let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
   var steps: [String] = []
   var usedNames = Set(tagged.map(shortName))
   /// What is true in the state after a call.
@@ -1974,13 +1975,14 @@ func makeSilModel(
         "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
           + updates.joined(separator: "\n  /\\ "))
       steps.append(prefix + head)
-      if let kind {
-        guard sets.allSatisfy({ $0.needs.isEmpty }) else {
-          throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
-        }
-        fairness.append(
-          "(\(choice.quantify("\\A", names))\(kind)_SilVars(\(head)))")
+    }
+    if let kind {
+      guard sets.allSatisfy({ $0.needs.isEmpty }) else {
+        throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
       }
+      let start = isTask ? schedule.starts(name, arguments) : head
+      fairness.append(
+        "(\(choice.quantify("\\A", names))\(kind)_SilVars(\(start)))")
     }
   }
   if hasChildren {
@@ -2193,6 +2195,10 @@ func makeSilModel(
     config += "INVARIANT \(silLeakRule)\n"
   }
   if isOrderChecked { config += "INVARIANT \(silOrderRule)\n" }
+  if hasLiveness {
+    // Swift runs a call that has started for as long as it can go on.
+    fairness += schedule.continuing.map { "WF_SilVars(\($0))" }
+  }
   if !fairness.isEmpty {
     body.append("SilVars == \(tuple)")
     body.append(
@@ -2379,19 +2385,16 @@ func makeSilModel(
     config +=
       "\(property.isTemporal ? "PROPERTY" : property == .constraint ? "CONSTRAINT" : "INVARIANT") \(name)\n"
   }
-  if hasLiveness && isScheduled {
-    throw SilError(description: "rules about the future with async calls are not translated yet")
-  }
   let isBounded = stateType != nil && !hasLiveness
   if !hasLiveness && !isScheduled { body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)") }
-  if !isBounded && !isScheduled && !isStateless {
+  if !isBounded && (!isScheduled || hasLiveness) && !isStateless {
     let message =
       hasLiveness
       ? "liveness requires a finite state graph, search exceeded 10000 distinct states"
       : silSearchLimit
     body.append("SilWithinStates == Assert(TLCGet(\"distinct\") <= 10000, \"\(message)\")")
   }
-  if !isScheduled && !isStateless {
+  if (!isScheduled || hasLiveness) && !isStateless {
     config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
   }
 
@@ -2399,7 +2402,7 @@ func makeSilModel(
   let canReduce =
     switch rung {
     case .all, .short: domains.joined().contains { !$0.isPinned && $0.fewSize < $0.size }
-    case .few: givenCalls == nil
+    case .few: givenCalls == nil && !hasLiveness
     case .fewCalls: false
     }
   let canNarrow =
@@ -2528,6 +2531,9 @@ func makeSilModel(
   }
   let checkedRules = checks + (tags.linearizable == nil ? [] : [silOrderRule])
   notes.append("rules: \(checkedRules.isEmpty ? "none" : checkedRules.joined(separator: ", "))")
+  if hasLiveness, isScheduled {
+    notes.append("a call that has started goes on when it can, as Swift's runtime runs it")
+  }
   if tags.linearizable != nil, !isScheduled {
     notes.append("\(silOrderRule) holds because no call waits, so the checker runs one at a time")
   } else if isOrderChecked {
@@ -2640,7 +2646,7 @@ func makeSilModel(
   }
   if isStateless {
     notes.append("search: only the values tried")
-  } else if isBounded || isScheduled {
+  } else if isBounded || (isScheduled && !hasLiveness) {
     notes.append("search: every order of up to \(isScheduled ? asyncStarts : calls) calls")
   } else if hasLiveness {
     notes.append("search: all reachable states, without a call bound")

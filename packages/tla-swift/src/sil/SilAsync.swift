@@ -794,8 +794,8 @@ struct SilSchedule {
   let hasChildren: Bool
   /// The most calls of each async function at the same time.
   let slots: Int
-  /// The most calls in all.
-  let starts: Int
+  /// The most calls in all, or nil when a rule about the future needs every one.
+  let starts: Int?
   var definitions: [String] = []
   var steps: [String] = []
   var labels: [String: String] = [:]
@@ -807,6 +807,13 @@ struct SilSchedule {
     return names.isEmpty
       ? "<<>>" : "[" + names.map { "\($0) |-> <<\(idle)>>" }.joined(separator: ", ") + "]"
   }
+
+  private var canStart: String { starts.map { "SilStarted < \($0)" } ?? "TRUE" }
+  private var started: String {
+    "SilStarted' = SilStarted" + (starts == nil ? "" : " + 1")
+  }
+  /// The steps that Swift takes on its own once a call has started.
+  private(set) var continuing: [String] = []
 
   private func join(_ updates: [String]) -> String { updates.joined(separator: "\n     /\\ ") }
 
@@ -847,8 +854,8 @@ struct SilSchedule {
            /\\ \(join(same))
       """)
     labels["SilCancelChild"] = "cancellation reaches a child task"
-    steps.append("SilRunChild")
-    steps.append("SilCancelChild")
+    steps += ["SilRunChild", "SilCancelChild"]
+    continuing += ["SilRunChild", "SilCancelChild"]
     for name in ["SilRunChild", "SilHeldChild", "SilLooseChild"] {
       labels[name] = "child task runs"
     }
@@ -889,7 +896,7 @@ struct SilSchedule {
   ) {
     let invocation = call
     addAlone(name, alone, SilPlace.anywhere)
-    var updates = updates + ["SilStarted' = SilStarted + 1", "SilTasks' = SilTasks"]
+    var updates = updates + [started, "SilTasks' = SilTasks"]
     if hasChildren {
       updates.append(
         "SilChildren' = IF \"kids\" \\in DOMAIN done THEN SilForward([k |-> done.k, hasStarted |-> TRUE, kids |-> SilRest(done.kids), g |-> 0, h |-> 0]).kids ELSE SilChildren"
@@ -900,11 +907,16 @@ struct SilSchedule {
     definitions.append(
       """
       \(name)\(arguments) ==
-        /\\ SilStarted < \(starts)
+        /\\ \(canStart)
         /\\ LET done == \(invocation) IN
            /\\ \(join(updates))
       """)
     steps.append(quantify + name + arguments)
+  }
+
+  /// The step that starts an async function in any slot.
+  func starts(_ name: String, _ arguments: String) -> String {
+    (1...slots).map { "\(name)_call\($0)_starts\(arguments)" }.joined(separator: " \\/ ")
   }
 
   /// Adds an async function. `executor` is what its first piece of code runs on.
@@ -926,13 +938,13 @@ struct SilSchedule {
       definitions.append(
         """
         \(start)\(arguments) ==
-          /\\ SilStarted < \(starts) /\\ \(earlier)\(task).stack = <<>>
+          /\\ \(canStart) /\\ \(earlier)\(task).stack = <<>>
           /\\ LET done == \(call)
                  next == \(hasChildren ? "SilForward" : "")(SilThen(done, <<>>, \(executor), \(children(on: executor)), \(memory)))
              IN
              /\\ done.k # "skip"
              /\\ next.k # "skip"
-             /\\ \(join(updates + ["SilStarted' = SilStarted + 1", change] + begun))
+             /\\ \(join(updates + [started, change] + begun))
         """)
       labels[start] = "\(name) (call \(slot)) starts"
       steps.append(quantify + start + arguments)
@@ -951,6 +963,7 @@ struct SilSchedule {
         """)
       labels[resume] = "\(name) (call \(slot)) resumes"
       steps.append(resume)
+      continuing.append(resume)
     }
   }
 }

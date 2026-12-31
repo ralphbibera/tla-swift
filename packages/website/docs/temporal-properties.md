@@ -76,4 +76,4 @@ Place `/// @refines Abstract.tla` above a synchronous, nonthrowing Swift functio
 
 The initial mapping must satisfy the abstract initial predicate. Each call must follow the abstract next-state relation or leave the mapped state unchanged. The checker uses `Init` and `Next` by default and reads constants and either `INIT` and `NEXT` or `SPECIFICATION` from an adjacent `.cfg` file. Separate invariants listed in that config are outside this check.
 
-Use a finite state graph and a self-contained TLA+ module with standard library imports. Heap objects and scheduled async calls are unsupported. To check against another Swift program, see [Separate models](/separate-models).
+Use a finite state graph and a self-contained TLA+ module with standard library imports. For a `.tla` contract, heap objects and async calls are unsupported. To check against another Swift program, see [Separate models](/separate-models).
