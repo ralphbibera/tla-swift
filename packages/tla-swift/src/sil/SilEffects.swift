@@ -480,6 +480,10 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSS19stringInterpolationSSs013DefaultStringB0V_tcfC":
     return SilEffect(result: "$0")
 
+  case "@$ss17FixedWidthIntegerPsE18truncatingIfNeededxqd___tcSzRd__lufC":
+    guard let bits = integerBitWidth(type), let from = integerBitWidth(source) else { return nil }
+    let value = isUnsignedIntegerType(source) && from < 64 ? "SilU($0, \(from))" : "$0"
+    return SilEffect(result: "SilNarrow(\(value), \(bits))")
   case "@$ss17FixedWidthIntegerPsE8clampingxqd___tcSzRd__lufC":
     let isUnsigned = isUnsignedIntegerType(source)
     guard let result = clampedInteger(type, isSourceUnsigned: isUnsigned),
