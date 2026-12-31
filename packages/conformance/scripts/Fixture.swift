@@ -281,7 +281,7 @@ func replays(in file: URL) throws -> [Replay] {
     }
     return try Replay(
       context: name, source: module, config: config + metadata.scalar("config"),
-      args: metadata.list("args"), includes: metadata.list("includes"),
+      args: metadata.list("args"), includes: Set(metadata.list("includes")).sorted(),
       isExitOnly: flags.contains("exit-only"), exitCode: code,
       transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"),
       files: try expected.mapping("files") ?? [])

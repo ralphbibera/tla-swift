@@ -34,6 +34,7 @@ final class ConformanceShardTests: XCTestCase {
     outcome: success
     includes:
       - Included.tla
+      - Included.tla
     ---*)
     ---- MODULE Case ----
     ====

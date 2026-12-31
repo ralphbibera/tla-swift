@@ -92,7 +92,7 @@ func check(_ replay: Replay, file: URL, options: Options, worker: CheckerWorker?
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: directory) }
-  for name in replay.includes.sorted() {
+  for name in replay.includes {
     guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else {
       throw ReplayError("Invalid include path: \(name)")
     }
