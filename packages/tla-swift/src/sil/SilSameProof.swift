@@ -219,9 +219,13 @@ struct SilModelQuery {
       "(assert (<= (- 100) |\($0.name)| 100))"
     }
     // tla-ts limits the steps of Z3 too.
-    return
-      (["(set-option :rlimit 2000000)"] + declared + assertions.map { "(assert \($0))" } + small
-      + ["(check-sat)"] + sorts.map { "(get-value (|\($0.name)|))" }).joined(separator: "\n") + "\n"
+    var lines = ["(set-option :rlimit 2000000)"]
+    lines.append(contentsOf: declared)
+    lines.append(contentsOf: assertions.map { "(assert \($0))" })
+    lines.append(contentsOf: small)
+    lines.append("(check-sat)")
+    lines.append(contentsOf: sorts.map { "(get-value (|\($0.name)|))" })
+    return lines.joined(separator: "\n") + "\n"
   }
 
   /// The arguments of the answer as TLA+, or nil without one.
@@ -255,7 +259,7 @@ struct SilModelQuery {
       return all(fields.map(\.value)).map { items in
         "[\(zip(fields, items).map { "\($0.name) |-> \($1)" }.joined(separator: ", "))]"
       }
-    case .missing, .array: return nil
+    case .missing, .array, .map: return nil
     }
   }
 }

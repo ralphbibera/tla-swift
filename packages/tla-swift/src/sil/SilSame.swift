@@ -35,6 +35,13 @@ private struct ComparedFunction {
     parameters = SilTranslator.parameterTypes(match.type).map { removeAttributes($0).type }
     translator = SilTranslator(module, prefix: prefix)
     maker = try SilProofMaker(module, prefix: prefix)
+    // The translation can't tell a loop that has no way out from a crash.
+    for body in findReachable([match.symbol], in: module) where !body.isLibrary {
+      let ending = Set(maker.completedBlocks(body).map(\.label))
+      guard try ending.isSuperset(of: body.findLoopHeads()) else {
+        throw SilError(description: "a loop in \(body.name) never ends")
+      }
+    }
     for body in try maker.completedBodies(of: match) {
       for instruction in maker.completedInstructions(body) {
         let isGlobal =
