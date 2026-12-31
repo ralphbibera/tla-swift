@@ -17,7 +17,9 @@ For a struct, these nonprivate functions are candidate actions:
 
 A `NOT COVERED` line names each function that can change the state but can't be called, with the reason. The line after them counts what was called. A helper can still run as part of a call to another method. A guard that returns early can leave the state unchanged. A method can also return a value, such as a token, for use by later calls.
 
-For [global state](/concepts), write a rule without parameters. Nonprivate top-level functions other than rules and their targets are candidate actions, and so are nonprivate static functions that use a global variable. Make helpers private if callers cannot invoke them directly.
+For [global state](/concepts), write a rule without parameters. Nonprivate top-level functions other than rules and their targets are candidate actions, and so is every other nonprivate declaration whose code can change a global variable or an object in one: methods of any type, computed properties, subscripts, inits, and setters with an observer. The checker makes the values and objects they are called on. Make helpers private if callers cannot invoke them directly.
+
+A `NOT COVERED` line names what it can't call: a deinit, a generic method, a method of a protocol extension, an actor's synchronous method, a method of a class with subclasses, and a closure that callers can get. An async method that can't be called stops the check. Code outside that sets a nonprivate `var` itself isn't tried. Mark it `private(set)` when only your functions change it.
 
 ## Overlapping calls
 

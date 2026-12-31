@@ -12,147 +12,157 @@ swift build
 .build/debug/tla tlapm examples/swift-source/ProvableLedger.swift
 ```
 
+Each output below leaves out the first two lines, which name the version, the seed and the machine. Line numbers in traces depend on the version of the Swift compiler.
+
 ## `Counter.swift`
 
-A bounded counter with `@always` invariants and early-return preconditions. Output:
+A counter that stops at zero and three. Both `@always` rules hold in all four states.
 
 ```text
-TLA-swift checked for count numbers in -3..3
-Starting... (2026-12-30 12:54:48)
+state: count
+actions: increment(), decrement()
+rules: nonNegative, atMostThree
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 00:11:13)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 12:54:48.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 00:11:13.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 6.5E-19
-7 states generated, 4 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 1.1E-18
+9 states generated, 4 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 4.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
-Finished in 00s at (2026-12-30 12:54:48)
+Finished in 00s at (2027-01-01 00:11:13)
 ```
 
 Exit status: `0`.
 
 ## `Race.swift`
 
-Two writers snapshot `value` before either writes it back. The `@always` invariant `writesReflectValue` fails when both writes complete from the same stale snapshot. Output:
+Two writers read `value` before either writes it back. The rule `writesReflectValue` fails when both write from the same old value.
 
 ```text
-Starting... (2026-12-30 12:54:48)
+state: value, leftRead, rightRead, leftPending, rightPending, leftBegan, rightBegan, writes
+actions: beginLeft(), beginRight(), commitLeft(), commitRight()
+rules: writesReflectValue
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 00:11:15)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 12:54:48.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 00:11:15.
 Error: Invariant writesReflectValue is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ rightPending = FALSE
-/\ rightBegan = FALSE
-/\ leftPending = FALSE
-/\ value = 0
-/\ leftBegan = FALSE
-/\ writes = 0
-/\ leftRead = 0
-/\ rightRead = 0
+G = [ leftBegan |-> FALSE,
+  value |-> 0,
+  leftRead |-> 0,
+  leftPending |-> FALSE,
+  rightBegan |-> FALSE,
+  rightRead |-> 0,
+  rightPending |-> FALSE,
+  writes |-> 0 ]
 
-State 2: <beginLeft line 62, col 14 to line 62, col 202 of module Race>
-/\ rightPending = FALSE
-/\ rightBegan = FALSE
-/\ leftPending = TRUE
-/\ value = 0
-/\ leftBegan = TRUE
-/\ writes = 0
-/\ leftRead = 0
-/\ rightRead = 0
+State 2: <beginLeft line 189, col 3 to line 190, col 16 of module Program>
+G = [ leftBegan |-> TRUE,
+  value |-> 0,
+  leftRead |-> 0,
+  leftPending |-> TRUE,
+  rightBegan |-> FALSE,
+  rightRead |-> 0,
+  rightPending |-> FALSE,
+  writes |-> 0 ]
 
-State 3: <beginRight line 64, col 15 to line 64, col 204 of module Race>
-/\ rightPending = TRUE
-/\ rightBegan = TRUE
-/\ leftPending = TRUE
-/\ value = 0
-/\ leftBegan = TRUE
-/\ writes = 0
-/\ leftRead = 0
-/\ rightRead = 0
+State 3: <beginRight line 194, col 3 to line 195, col 16 of module Program>
+G = [ leftBegan |-> TRUE,
+  value |-> 0,
+  leftRead |-> 0,
+  leftPending |-> TRUE,
+  rightBegan |-> TRUE,
+  rightRead |-> 0,
+  rightPending |-> TRUE,
+  writes |-> 0 ]
 
-State 4: <commitLeft line 66, col 15 to line 66, col 226 of module Race>
-/\ rightPending = TRUE
-/\ rightBegan = TRUE
-/\ leftPending = FALSE
-/\ value = 1
-/\ leftBegan = TRUE
-/\ writes = 1
-/\ leftRead = 0
-/\ rightRead = 0
+State 4: <commitLeft line 199, col 3 to line 200, col 16 of module Program>
+G = [ leftBegan |-> TRUE,
+  value |-> 1,
+  leftRead |-> 0,
+  leftPending |-> FALSE,
+  rightBegan |-> TRUE,
+  rightRead |-> 0,
+  rightPending |-> TRUE,
+  writes |-> 1 ]
 
-State 5: <commitRight line 68, col 16 to line 68, col 229 of module Race>
-/\ rightPending = FALSE
-/\ rightBegan = TRUE
-/\ leftPending = FALSE
-/\ value = 1
-/\ leftBegan = TRUE
-/\ writes = 2
-/\ leftRead = 0
-/\ rightRead = 0
+State 5: <commitRight line 204, col 3 to line 205, col 16 of module Program>
+G = [ leftBegan |-> TRUE,
+  value |-> 1,
+  leftRead |-> 0,
+  leftPending |-> FALSE,
+  rightBegan |-> TRUE,
+  rightRead |-> 0,
+  rightPending |-> FALSE,
+  writes |-> 2 ]
 
-12 states generated, 11 distinct states found, 3 states left on queue.
+29 states generated, 11 distinct states found, 3 states left on queue.
 The depth of the complete state graph search is 5.
-Finished in 00s at (2026-12-30 12:54:48)
+Finished in 00s at (2027-01-01 00:11:15)
 ```
 
 Exit status: `12`.
 
 ## `BankTransfer.swift`
 
-Two accounts transfer an `Int` amount guarded only against exceeding the sender's balance. Because `amount <= 0` is missing, `tla` catches a negative transfer (`-3`) violating `noOverdraft` in one step while `keepsTotal` still holds. Output:
+A transfer checks only that the amount isn't more than the balance. A transfer of -3 breaks `noOverdraft` in one step, while `keepsTotal` still holds.
 
 ```text
-TLA-swift calls transferToSavings with numbers in -3..3
-TLA-swift calls transferToChecking with numbers in -3..3
-TLA-swift checked for checking numbers in -3..3
-TLA-swift checked for savings numbers in -3..3
-Starting... (2026-12-30 12:54:48)
+state: checking, savings
+actions: transferToSavings(amount:), transferToChecking(amount:)
+rules: keepsTotal, noOverdraft
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 00:11:17)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 12:54:48.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 00:11:18.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ checking = 2
-/\ savings = 2
+G = [checking |-> 2, savings |-> 2]
 
-State 2: <transferToSavings(-3) line 62, col 30 to line 62, col 119 of module BankTransfer>
-/\ checking = 5
-/\ savings = -1
+State 2: <transferToSavings(-3) line 120, col 3 to line 121, col 16 of module Program>
+G = [checking |-> 5, savings |-> -1]
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.
-Finished in 00s at (2026-12-30 12:54:48)
+Finished in 00s at (2027-01-01 00:11:18)
 ```
 
 Exit status: `12`.
 
 ## `BoundedQueue.swift`
 
-A bounded FIFO queue storing an `enum Job` in an `Array` with capacity and emptiness guards. Output:
+A queue in an array with guards for a full and an empty queue.
 
 ```text
-TLA-swift checked for queue arrays up to length 3
-Starting... (2026-12-30 12:54:48)
+state: queue, lastDequeued
+actions: enqueue(job:), dequeue()
+rules: withinCapacity, emptyQueueHasNoHead
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Starting... (2027-01-01 00:11:22)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 12:54:48.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 00:11:22.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 1.3E-15
-313 states generated, 160 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 4.2E-15
+641 states generated, 160 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 6.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 4).
-Finished in 00s at (2026-12-30 12:54:48)
+Finished in 00s at (2027-01-01 00:11:22)
 ```
 
 Exit status: `0`.
 
 ## `AsyncCache.swift`
 
-A Swift `actor` checks `hasEntry`, suspends inside `await fetchFromNetwork()`, and then records the load. Two concurrent calls pass the guard before either sets `hasEntry = true`, violating `loadsAtMostOnce`. Output:
+An actor checks `hasEntry`, waits at `await fetchFromNetwork()`, and then records the load. Two calls pass the check before either sets `hasEntry`. The output is shortened: `H` holds the fields of the actor, and `...` stands for the other variables.
 
 ```text
 state: ImageCache
@@ -160,135 +170,51 @@ actions: ImageCache.fetchFromNetwork(), ImageCache.load()
 rules: loadsAtMostOnce
 search: every order of up to 6 calls
 up to 2 calls of each async function at once, interleaved where an await can let other code run
-Starting... (2026-12-31 15:41:20)
+Starting... (2027-01-01 00:11:24)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-31 15:41:20.
+Finished computing initial states: 1 distinct state generated at 2027-01-01 00:11:24.
 Error: Invariant loadsAtMostOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ SilStarted = 0
+...
 /\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
-/\ state = 1
-/\ SilTasks = [ fetchFromNetwork |->
-      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
-  load |-> <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>> ]
-
+...
 State 2: <load (call 1) starts>
-/\ SilStarted = 1
+...
 /\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
-/\ state = 1
-/\ SilTasks = [ fetchFromNetwork |->
-      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
-  load |->
-      << [ stack |->
-               << [ pc |-> "F1_fetchFromNetwork_resume1",
-                    live |-> <<>>,
-                    on |-> 1 ],
-                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
-           reply |-> 0 ],
-         [stack |-> <<>>, reply |-> 0] >> ]
-
+...
 State 3: <load (call 2) starts>
-/\ SilStarted = 2
+...
 /\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
-/\ state = 1
-/\ SilTasks = [ fetchFromNetwork |->
-      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
-  load |->
-      << [ stack |->
-               << [ pc |-> "F1_fetchFromNetwork_resume1",
-                    live |-> <<>>,
-                    on |-> 1 ],
-                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
-           reply |-> 0 ],
-         [ stack |->
-               << [ pc |-> "F1_fetchFromNetwork_resume1",
-                    live |-> <<>>,
-                    on |-> 1 ],
-                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
-           reply |-> 0 ] >> ]
-
+...
 State 4: <load (call 1) resumes>
-/\ SilStarted = 2
+...
 /\ H = <<[hasEntry |-> TRUE, loads |-> 1, cls |-> "ImageCache"]>>
-/\ state = 1
-/\ SilTasks = [ fetchFromNetwork |->
-      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
-  load |->
-      << [stack |-> <<>>, reply |-> 0],
-         [ stack |->
-               << [ pc |-> "F1_fetchFromNetwork_resume1",
-                    live |-> <<>>,
-                    on |-> 1 ],
-                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
-           reply |-> 0 ] >> ]
-
+...
 State 5: <load (call 2) resumes>
-/\ SilStarted = 2
+...
 /\ H = <<[hasEntry |-> TRUE, loads |-> 2, cls |-> "ImageCache"]>>
-/\ state = 1
-/\ SilTasks = [ fetchFromNetwork |->
-      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
-  load |-> <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>> ]
+...
 
-48 states generated, 30 distinct states found, 13 states left on queue.
+31 states generated, 20 distinct states found, 7 states left on queue.
 The depth of the complete state graph search is 5.
-Finished in 00s at (2026-12-31 15:41:20)
+Finished in 00s at (2027-01-01 00:11:24)
 ```
 
 Exit status: `12`.
 
 ## `ProvableLedger.swift`
 
-An unbounded deposit/withdrawal ledger whose invariants (`nonNegativeBalance` and `totalsNonNegative`) are inductive over all integers. Finite model checking does not terminate because `totalDeposited` has no upper bound; `tla tlapm` proves the inductive step obligations with Z3 and uses `PTL` (LS4, shipped with TLAPS) for the final temporal-induction theorems.
-
-On a machine with Z3 on `PATH` and without LS4 (`ptl_to_trp`), 19 of the 22 obligations are proved by Z3 and only the 3 `PTL` obligations fail (path abbreviated below):
+A ledger whose totals have no upper bound. `tla tlapm` proves with Z3 that each completed call keeps the rules, for every integer. It treats `Int` as unbounded, so it doesn't prove that the totals never overflow.
 
 ```text
-Executable "ptl_to_trp" not found in this PATH:
-...
-LS4 is not installed. It comes with TLAPS: get TLAPS from https://github.com/tlaplus/tlapm/releases and put tlapm on the PATH.
 (* created new ".tlacache/ProvableLedger.tlaps/ProvableLedger.thy" *)
 (* fingerprints written in ".tlacache/ProvableLedger.tlaps/fingerprints" *)
-File "/path/to/ProvableLedger.tla", line 47, characters 37-38:
-[ERROR]: Could not prove or check:
-           ASSUME NEW VARIABLE totalDeposited,
-                  NEW VARIABLE totalWithdrawn,
-                  Inv == /\ TypeOK
-                         /\ nonNegativeBalance
-                         /\ totalsNonNegative,
-                  Invariance ,
-                  PTL
-           PROVE  Spec => []totalsNonNegative
-File "/path/to/ProvableLedger.tla", line 45, characters 38-39:
-[ERROR]: Could not prove or check:
-           ASSUME NEW VARIABLE totalDeposited,
-                  NEW VARIABLE totalWithdrawn,
-                  Inv == /\ TypeOK
-                         /\ nonNegativeBalance
-                         /\ totalsNonNegative,
-                  Invariance ,
-                  PTL
-           PROVE  Spec => []nonNegativeBalance
-File "/path/to/ProvableLedger.tla", line 43, characters 10-11:
-[ERROR]: Could not prove or check:
-           ASSUME NEW VARIABLE totalDeposited,
-                  NEW VARIABLE totalWithdrawn,
-                  Spec == Init /\ [][Next]_vars,
-                  <1>1 ,
-                  <1>2 ,
-                  PTL
-           PROVE  Spec => []Inv
-File "/path/to/ProvableLedger.tla", line 1, character 1 to line 49, character 4:
-[ERROR]: 3/22 obligations failed.
-There were backend errors processing module `"ProvableLedger"`.
- tlapm ending abnormally with Failure("backend errors: there are unproved obligations")
-Raised at Stdlib.failwith in file "stdlib.ml", line 29, characters 17-33
-Called from Tlapm_lib.process_module in file "src/tlapm_lib.ml", lines 492-493, characters 12-37
-Called from Tlapm_lib.main.f in file "src/tlapm_lib.ml", line 640, characters 23-43
-Called from Stdlib__List.fold_left in file "list.ml", line 125, characters 24-34
-Called from Tlapm_lib.main in file "src/tlapm_lib.ml", line 643, characters 13-40
-Called from Tlapm_lib.init in file "src/tlapm_lib.ml", line 659, characters 8-59
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+NOT COVERED by this result: code outside that sets totalDeposited directly
+NOT COVERED by this result: code outside that sets totalWithdrawn directly
+File "/path/to/ProvableLedger.tla", line 1, character 1 to line 23, character 4:
+[INFO]: All 6 obligations proved.
 ```
 
-Exit status: `3` (missing LS4 for the 3 `PTL` obligations; all 19 Z3 obligations passed). Install TLAPS so `ptl_to_trp` and `ls4` are on `PATH` to discharge all 22 obligations. Note also that `tla tlapm` models `Int` as unbounded integers, so it does not prove absence of `Int` overflow at runtime.
+Exit status: `0`.

@@ -94,6 +94,8 @@ A function whose argument can't be made is named in a `NOT COVERED` line, such a
 | 12 | A rule is false. The trace lists the calls in order |
 | 13 | A rule about the future, or about two states, is false |
 | 14 | A call crashes: an index out of range, a division by zero, an overflow |
+| 75 | The check stopped before the first call, for example because a first value crashes. `tla same` also uses it when it can't tell. This is not a pass |
+| 76 | A rule itself crashed, for example on an index out of range. This is not a pass |
 | 255 | The code or a tag can't be checked. The message says why. This is not a pass |
 
 For a failure, map each step of the trace to the app's code, and decide whether the code or the rule is wrong. If you fix the code, add a regression test and run `tla` again.
