@@ -99,7 +99,11 @@ private func readCheckerOutcome(_ run: CommandResult) -> Outcome {
       let rest = line.dropFirst(6).drop { $0.isNumber }
       return rest.hasPrefix(":") && rest.count < line.count - 6
     }.count
-    return .counted(states: states, trace: status == 0 ? 0 : trace, isViolated: status == 12)
+    // Each state of the program appears once for every order that the next call can see.
+    let orders = run.allOutput.contains("NOT COVERED by this result: some orders of a set") ? 6 : 1
+    return .counted(
+      states: states.map { $0.isMultiple(of: orders) ? $0 / orders : $0 },
+      trace: status == 0 ? 0 : trace, isViolated: status == 12)
   case 255:
     return .refused(output.first { $0.hasPrefix("Error:") } ?? output.first ?? "")
   default:
