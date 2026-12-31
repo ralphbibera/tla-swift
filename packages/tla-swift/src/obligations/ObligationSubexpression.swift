@@ -13,7 +13,7 @@ private struct LabelMatch {
   var indices: [ProofLabelIndex]
 }
 
-nonisolated(unsafe) private let unresolved = Expr(.opaque("$Bad"))
+private var unresolved: Expr { Expr(.opaque("$Bad")) }
 
 private func isUnresolved(_ expression: Expr) -> Bool {
   if case .opaque(let name) = expression.core { return name == "$Bad" }

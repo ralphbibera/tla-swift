@@ -67,75 +67,77 @@ private func defineBuiltin(_ arity: Int, _ name: String, _ builtin: ProofBuiltin
     location: nil)
 }
 
-nonisolated(unsafe) private let naturals: [ObligationModuleUnit] = [
-  defineBuiltin(0, "Nat", .nat),
-  defineBuiltin(2, "+", .plus),
-  defineBuiltin(2, "-", .minus),
-  defineBuiltin(2, "*", .times),
-  defineBuiltin(2, "^", .exp),
-  defineBuiltin(2, "<", .lt),
-  defineBuiltin(2, ">", .gt),
-  defineBuiltin(2, "=<", .lteq),
-  defineBuiltin(2, ">=", .gteq),
-  defineBuiltin(2, "%", .remainder),
-  defineBuiltin(2, "\\div", .quotient),
-  defineBuiltin(2, "..", .range),
-]
-
-nonisolated(unsafe) private let integers: [ObligationModuleUnit] =
-  naturals + [
-    defineBuiltin(0, "Int", .int),
-    defineBuiltin(1, "-.", .uminus),
-  ]
-
-nonisolated(unsafe) private let reals: [ObligationModuleUnit] =
-  integers + [
-    defineBuiltin(0, "Real", .real),
-    defineBuiltin(2, "/", .ratio),
-    defineBuiltin(0, "Infinity", .infinity),
-  ]
-
-nonisolated(unsafe) private let sequences: [ObligationModuleUnit] = [
-  defineBuiltin(1, "Seq", .seq),
-  defineBuiltin(1, "Len", .len),
-  defineBuiltin(2, "BSeq", .bSeq),
-  defineBuiltin(2, "\\o", .cat),
-  defineBuiltin(2, "Append", .append),
-  defineBuiltin(1, "Head", .head),
-  defineBuiltin(1, "Tail", .tail),
-  defineBuiltin(3, "SubSeq", .subSeq),
-  defineBuiltin(2, "SelectSeq", .selectSeq),
-]
-
-nonisolated(unsafe) private let tlc: [ObligationModuleUnit] = [
-  defineBuiltin(2, "Print", .print),
-  defineBuiltin(1, "PrintT", .printT),
-  defineBuiltin(2, "Assert", .assert),
-  defineBuiltin(0, "JavaTime", .javaTime),
-  defineBuiltin(1, "TLCGet", .tlcGet),
-  defineBuiltin(2, "TLCSet", .tlcSet),
-  defineBuiltin(2, ":>", .oneArg),
-  defineBuiltin(2, "@@", .extend),
-  defineBuiltin(1, "Permutations", .permutations),
-  defineBuiltin(2, "SortSeq", .sortSeq),
-  defineBuiltin(1, "RandomElement", .randomElement),
-  defineBuiltin(0, "Any", .any),
-  defineBuiltin(1, "ToString", .toString),
-]
-
 private func getStandardModule(_ name: String, _ body: [ObligationModuleUnit]) -> Mule {
   Mule(
     name: name, extendees: [], extendeeLocations: nil, body: body, isImportant: false,
     isStandard: true, depth: nil, location: nil)
 }
 
-nonisolated(unsafe) let obligationStandardModules: OrderedMap<String, Mule> = OrderedMap([
-  (key: "Naturals", value: getStandardModule("Naturals", naturals)),
-  (key: "Integers", value: getStandardModule("Integers", integers)),
-  (key: "Reals", value: getStandardModule("Reals", reals)),
-  (key: "Sequences", value: getStandardModule("Sequences", sequences)),
-  (key: "TLC", value: getStandardModule("TLC", tlc)),
-])
+func createObligationStandardModules() -> OrderedMap<String, Mule> {
+  let naturals: [ObligationModuleUnit] = [
+    defineBuiltin(0, "Nat", .nat),
+    defineBuiltin(2, "+", .plus),
+    defineBuiltin(2, "-", .minus),
+    defineBuiltin(2, "*", .times),
+    defineBuiltin(2, "^", .exp),
+    defineBuiltin(2, "<", .lt),
+    defineBuiltin(2, ">", .gt),
+    defineBuiltin(2, "=<", .lteq),
+    defineBuiltin(2, ">=", .gteq),
+    defineBuiltin(2, "%", .remainder),
+    defineBuiltin(2, "\\div", .quotient),
+    defineBuiltin(2, "..", .range),
+  ]
+
+  let integers: [ObligationModuleUnit] =
+    naturals + [
+      defineBuiltin(0, "Int", .int),
+      defineBuiltin(1, "-.", .uminus),
+    ]
+
+  let reals: [ObligationModuleUnit] =
+    integers + [
+      defineBuiltin(0, "Real", .real),
+      defineBuiltin(2, "/", .ratio),
+      defineBuiltin(0, "Infinity", .infinity),
+    ]
+
+  let sequences: [ObligationModuleUnit] = [
+    defineBuiltin(1, "Seq", .seq),
+    defineBuiltin(1, "Len", .len),
+    defineBuiltin(2, "BSeq", .bSeq),
+    defineBuiltin(2, "\\o", .cat),
+    defineBuiltin(2, "Append", .append),
+    defineBuiltin(1, "Head", .head),
+    defineBuiltin(1, "Tail", .tail),
+    defineBuiltin(3, "SubSeq", .subSeq),
+    defineBuiltin(2, "SelectSeq", .selectSeq),
+  ]
+
+  let tlc: [ObligationModuleUnit] = [
+    defineBuiltin(2, "Print", .print),
+    defineBuiltin(1, "PrintT", .printT),
+    defineBuiltin(2, "Assert", .assert),
+    defineBuiltin(0, "JavaTime", .javaTime),
+    defineBuiltin(1, "TLCGet", .tlcGet),
+    defineBuiltin(2, "TLCSet", .tlcSet),
+    defineBuiltin(2, ":>", .oneArg),
+    defineBuiltin(2, "@@", .extend),
+    defineBuiltin(1, "Permutations", .permutations),
+    defineBuiltin(2, "SortSeq", .sortSeq),
+    defineBuiltin(1, "RandomElement", .randomElement),
+    defineBuiltin(0, "Any", .any),
+    defineBuiltin(1, "ToString", .toString),
+  ]
+
+  return OrderedMap([
+    (key: "Naturals", value: getStandardModule("Naturals", naturals)),
+    (key: "Integers", value: getStandardModule("Integers", integers)),
+    (key: "Reals", value: getStandardModule("Reals", reals)),
+    (key: "Sequences", value: getStandardModule("Sequences", sequences)),
+    (key: "TLC", value: getStandardModule("TLC", tlc)),
+  ])
+}
 
 func getUnitHyps(_ unit: ObligationModuleUnit) throws -> [Hyp] {
   let location = unit.location

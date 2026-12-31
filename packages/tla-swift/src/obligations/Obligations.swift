@@ -266,6 +266,7 @@ private func useModules<Result>(
 ) throws -> [Result] {
   let onWarning: Warn = options.onWarning ?? { _ in }
   let counter = Counter(value: 0)
+  let obligationStandardModules = createObligationStandardModules()
   let modules = obligationStandardModules.copy()
   var inputFiles = Set<String>()
   for main in mains {

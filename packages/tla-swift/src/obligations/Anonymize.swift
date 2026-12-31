@@ -1,16 +1,8 @@
 /// tla-ts src/obligations/anonymize.ts
 
-nonisolated(unsafe) private let dummyFact = Hyp(
-  .fact(
-    FactHyp(
-      expression: Expr(.at(isExcept: false)), visibility: .visible, time: .always, useLocation: nil)
-  ))
-
 private let anonSelectorFailures = [
   "Number": "1NUM", "Down": "1DOWN", "At": "1AT", "Instance": "1INST", "Left": "1", "Right": "1",
 ]
-
-nonisolated(unsafe) private let badExpression = Expr(.opaque("$badexp"))
 
 private func withLocus(_ expression: Expr, _ from: Expr) -> Expr {
   guard let location = from.location else { return expression }
@@ -30,6 +22,13 @@ struct AnonymizerOptions {
 
 final class Anonymizer {
   typealias ExpandInstance = (ProofScope?, Defn) throws -> [Defn]
+  private let dummyFact = Hyp(
+    .fact(
+      FactHyp(
+        expression: Expr(.at(isExcept: false)), visibility: .visible, time: .always,
+        useLocation: nil)
+    ))
+  private let badExpression = Expr(.opaque("$badexp"))
   private let getStepLabel: () throws -> String
   private let expandInstance: ExpandInstance
   private let onWarning: Warn

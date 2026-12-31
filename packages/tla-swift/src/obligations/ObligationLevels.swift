@@ -50,6 +50,12 @@ let levelNumbers: [ProofLevel: Int] = [
 ]
 
 private final class ObligationLevelState {
+  let anonFreshByLevel: [Hyp] = [
+    getFresh("", .constant),
+    getFresh("", .state),
+    getFresh("", .action),
+    getFresh("", .temporal),
+  ]
   var scanFlags = 0
   var localLevelStack: [Int] = []
 }
@@ -102,13 +108,6 @@ let levelFlagLetOrSeq = 32
 let levelFlagExcept = 64
 let levelFlagLet = 128
 
-nonisolated(unsafe) private let anonFreshByLevel: [Hyp] = [
-  getFresh("", .constant),
-  getFresh("", .state),
-  getFresh("", .action),
-  getFresh("", .temporal),
-]
-
 private var localLevelStack: [Int] {
   get { obligationLevelStateKey.get().localLevelStack }
   _modify { yield &obligationLevelStateKey.get().localLevelStack }
@@ -117,6 +116,7 @@ private var localLevelStack: [Int] {
 private func flushLocalLevels(_ scope: ProofScope?, _ baseDepth: Int) -> ProofScope? {
   var current = scope
   if baseDepth < localLevelStack.count {
+    let anonFreshByLevel = obligationLevelStateKey.get().anonFreshByLevel
     for index in baseDepth..<localLevelStack.count {
       current = adjoin(current, anonFreshByLevel[localLevelStack[index]])
     }
