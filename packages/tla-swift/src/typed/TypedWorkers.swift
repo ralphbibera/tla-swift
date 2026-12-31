@@ -122,13 +122,15 @@ private final class TypedWorkerScratch {
   let curBuf: UnsafeMutablePointer<Int64>
   let nextBuf: UnsafeMutablePointer<Int64>
   let stride: Int
+  let canonicalizer: TypedCanonicalizer?
   var nextFrontier = ContiguousArray<Int64>()
   var generatedStates = 0
   var newStates = 0
   var outDegrees = [Int](repeating: 0, count: outDegreeBuckets)
 
-  init(registerCount: Int, stride: Int) {
+  init(registerCount: Int, stride: Int, permutations: [TypedPermutation]?) {
     self.stride = stride
+    canonicalizer = permutations.map { TypedCanonicalizer($0, words: stride) }
     vm = TypedVMState(registerCount: registerCount, seqPool: nil)
     let cap = max(stride, 1)
     curBuf = .allocate(capacity: cap)
@@ -182,10 +184,14 @@ private struct TypedParallelSink: TypedSuccessorSink {
     let stride = program.tables.totalWords
     var isNew = false
     if isInModel {
-      let hash = hashTypedWords(next, stride)
-      let shardIndex = Int(hash >> 58) & shardMask
-      isNew = shards[shardIndex].insert(next, hash: hash)
-      if !isNew { return .ok }
+      let isKnown = scratch.canonicalizer.map { !$0.canonicalize(next) } ?? false
+      if !isKnown {
+        let key = scratch.canonicalizer.map { UnsafePointer($0.smallest) } ?? next
+        let hash = hashTypedWords(key, stride)
+        isNew = shards[Int(hash >> 58) & shardMask].insert(key, hash: hash)
+      }
+    }
+    if isNew {
       newStateCount += 1
       scratch.newStates += 1
       var i = 0
@@ -194,6 +200,17 @@ private struct TypedParallelSink: TypedSuccessorSink {
         i += 1
       }
     }
+    for property in program.actionProperties {
+      if !evalTypedCode(program, property.codeStart, property.codeEnd, state, next, vm) {
+        stop.set(.deopt)
+        return .deopt
+      }
+      if vm.regs[Int(property.resultReg)] == 0 {
+        stop.set(.violation)
+        return .stop
+      }
+    }
+    if isInModel && !isNew { return .ok }
     for inv in program.invariants {
       if (modifiedVars & inv.readsVars) == 0 { continue }
       if !evalTypedCode(program, inv.codeStart, inv.codeEnd, next, next, vm) {
@@ -270,23 +287,24 @@ private final class TypedFingerprintBox: @unchecked Sendable {
   }
 }
 
+enum TypedParallelOutcome {
+  case finished(CheckResult)
+  /// The typed search does the whole job with one worker, which also gives a violation its trace.
+  case sequential(isShared: Bool)
+  case declined
+}
+
 func runTypedParallelIfEligible(
   options: CheckOptions,
   config: ModelConfig,
   search: Search,
   workers: Int
-) throws -> CheckResult? {
-  guard workers >= 2, !isTypedTierDisabled(options), search.properties.liveness.isEmpty,
-    search.properties.actionProperties.isEmpty, search.properties.initialPredicates.isEmpty,
-    !search.isSymmetric
-  else {
-    return nil
-  }
+) throws -> TypedParallelOutcome {
+  guard !isTypedTierDisabled(options), search.properties.liveness.isEmpty else { return .declined }
   let compiler = TypedCompiler(
     search: search, environment: search.environment, config: config)
-  guard let program = try compileTypedProgram(compiler, options), !program.usesSeqPool,
-    !program.usesCounters
-  else { return nil }
+  guard let program = try compileTypedProgram(compiler, options) else { return .declined }
+  if program.usesSeqPool || program.usesCounters { return .sequential(isShared: false) }
   return try executeTypedParallel(program, options: options, workers: workers)
 }
 
@@ -294,21 +312,25 @@ private func executeTypedParallel(
   _ program: TypedProgram,
   options: CheckOptions,
   workers: Int
-) throws -> CheckResult? {
+) throws -> TypedParallelOutcome {
   let stride = program.tables.totalWords
   let shardCount = 64
   let shardMask = shardCount - 1
   let shards = (0..<shardCount).map { _ in TypedShard(stride: stride, initialCapacity: 256) }
-  let initStore = TypedStateStore(stride: stride)
+  let initStore = TypedStateStore(stride: stride, isKeyed: program.permutations != nil)
   let scratches = (0..<workers).map { _ in
-    TypedWorkerScratch(registerCount: program.registerCount, stride: stride)
+    TypedWorkerScratch(
+      registerCount: program.registerCount, stride: stride, permutations: program.permutations)
   }
 
-  var initSink = TypedInitSink(program: program, store: initStore, vm: scratches[0].vm)
+  var initSink = TypedInitSink(
+    program: program, store: initStore, vm: scratches[0].vm,
+    canonicalizer: scratches[0].canonicalizer)
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, scratches[0].curBuf, scratches[0].nextBuf,
     scratches[0].vm, &initSink)
-  if initStatus == .deopt || initStatus == .stop { return nil }
+  if initStatus == .deopt { return .declined }
+  if initStatus == .stop { return .sequential(isShared: true) }
 
   let initialStates = InitialStates(generated: initSink.generatedStates, distinct: initStore.count)
   if initStore.count == 0 {
@@ -317,20 +339,22 @@ private func executeTypedParallel(
       try options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
     }
     try options.onProgress?(.initialStatesComputed(initialStates: initialStates))
-    return CheckResult(
-      status: .success, violation: nil, failure: nil,
-      generatedStates: initSink.generatedStates, distinctStates: 0, queuedStates: 0,
-      depth: initSink.generatedStates == 0 ? 0 : 1, initialStates: initialStates,
-      outDegrees: [Int](repeating: 0, count: outDegreeBuckets),
-      fingerprintDistance: nil, traceSpec: nil, coverage: nil)
+    return .finished(
+      CheckResult(
+        status: .success, violation: nil, failure: nil,
+        generatedStates: initSink.generatedStates, distinctStates: 0, queuedStates: 0,
+        depth: initSink.generatedStates == 0 ? 0 : 1, initialStates: initialStates,
+        outDegrees: [Int](repeating: 0, count: outDegreeBuckets),
+        fingerprintDistance: nil, traceSpec: nil, coverage: nil))
   }
 
   var frontier = ContiguousArray<Int64>()
   frontier.reserveCapacity(initStore.count * stride)
   for idx in 0..<initStore.count {
     let ptr = initStore.dataPtr.advanced(by: idx * stride)
-    let hash = hashTypedWords(ptr, stride)
-    _ = shards[Int(hash >> 58) & shardMask].insert(ptr, hash: hash)
+    let key = initStore.keys + idx * stride
+    let hash = hashTypedWords(key, stride)
+    _ = shards[Int(hash >> 58) & shardMask].insert(key, hash: hash)
     for word in 0..<stride { frontier.append(ptr[word]) }
   }
 
@@ -411,7 +435,11 @@ private func executeTypedParallel(
       }
     }
 
-    if stop.load() != .none { return nil }
+    switch stop.load() {
+    case .none: break
+    case .violation, .deadlock: return .sequential(isShared: true)
+    case .deopt: return .declined
+    }
 
     var nextTotalWords = 0
     var added = 0
@@ -473,17 +501,18 @@ private func executeTypedParallel(
     try options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
   }
   try options.onProgress?(.initialStatesComputed(initialStates: initialStates))
-  return CheckResult(
-    status: .success,
-    violation: nil,
-    failure: nil,
-    generatedStates: generatedStates,
-    distinctStates: distinctStates,
-    queuedStates: 0,
-    depth: depth,
-    initialStates: initialStates,
-    outDegrees: outDegrees,
-    fingerprintDistance: distance,
-    traceSpec: nil,
-    coverage: nil)
+  return .finished(
+    CheckResult(
+      status: .success,
+      violation: nil,
+      failure: nil,
+      generatedStates: generatedStates,
+      distinctStates: distinctStates,
+      queuedStates: 0,
+      depth: depth,
+      initialStates: initialStates,
+      outDegrees: outDegrees,
+      fingerprintDistance: distance,
+      traceSpec: nil,
+      coverage: nil))
 }

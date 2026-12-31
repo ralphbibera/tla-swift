@@ -1037,6 +1037,63 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(try describe(typed), try describe(general))
   }
 
+  func testWorkersShareSymmetryAndActionProperties() throws {
+    let source = """
+      ---- MODULE Shared ----
+      EXTENDS Integers, TLC
+      CONSTANTS Nodes, none
+      VARIABLES owner, count, seen
+      vars == <<owner, count, seen>>
+      Init == owner = none /\\ count = [n \\in Nodes |-> 0] /\\ seen = {}
+      Take(n) == /\\ owner = none /\\ count[n] < 3
+                 /\\ owner' = n /\\ count' = [count EXCEPT ![n] = @ + 1] /\\ seen' = seen \\cup {n}
+      Give == owner # none /\\ owner' = none /\\ UNCHANGED <<count, seen>>
+      Next == Give \\/ \\E n \\in Nodes : Take(n)
+      Spec == Init /\\ [][Next]_vars
+      Same == Permutations(Nodes)
+      Starts == owner = none
+      Grows == Starts /\\ [][\\A n \\in Nodes : count'[n] >= count[n]]_vars
+      Few == [][\\A n \\in Nodes : count'[n] < 3]_vars
+      ====
+      """
+    let base =
+      "SPECIFICATION Spec\nCONSTANTS Nodes = {n1, n2, n3, n4, n5} none = none\nCHECK_DEADLOCK FALSE\n"
+    for symmetry in ["", "SYMMETRY Same\n"] {
+      for (property, status) in [("Grows", CheckStatus.success), ("Few", .livenessViolation)] {
+        let config = base + symmetry + "PROPERTY \(property)\n"
+        var hasNote = false
+        let shared = try runCheck(source: source, config: config, workers: 4) { progress in
+          if case .oneWorker = progress { hasNote = true }
+        }
+        let single = try runCheck(source: source, config: config)
+        XCTAssertFalse(hasNote)
+        XCTAssertEqual(shared.status, status)
+        XCTAssertEqual(shared.violation?.trace.count, single.violation?.trace.count)
+        XCTAssertEqual(shared.fingerprintDistance, single.fingerprintDistance)
+        XCTAssertEqual(shared.distinctStates, single.distinctStates)
+        XCTAssertEqual(shared.generatedStates, single.generatedStates)
+        XCTAssertEqual(shared.depth, single.depth)
+      }
+    }
+  }
+
+  func testSearchThatWorkersCannotShareTakesOne() throws {
+    let source = """
+      ---- MODULE Alone ----
+      EXTENDS Integers, Sequences
+      VARIABLES log, n
+      Init == log = <<>> /\\ n = 1
+      Next == Len(log) < 5 /\\ log' = Append(log, n) /\\ n' = n * 7
+      ====
+      """
+    var notes = 0
+    let result = try runCheck(source: source, config: steps, workers: 4) { progress in
+      if case .oneWorker = progress { notes += 1 }
+    }
+    XCTAssertEqual(notes, 1)
+    XCTAssertEqual(result.distinctStates, 6)
+  }
+
   func testInterpreterGoesOnWhereTypedSearchStops() throws {
     // A sequence outgrows its word after more than 1,024 states, and the search is not over.
     let source = """
