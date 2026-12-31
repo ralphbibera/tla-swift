@@ -3,6 +3,16 @@ name: Conformance
 on:
   push:
     branches: [main]
+    # The replays run TLA+ files, which none of these change. A release still needs a run.
+    paths-ignore:
+      - "**.md"
+      - ".github/workflows/ci.yml"
+      - "examples/**"
+      - "packages/tla-swift/src/sil/**"
+      - "packages/tla-swift/tests/**"
+      - "packages/website/**"
+      - "scripts/**"
+      - "skills/**"
   workflow_dispatch:
 
 permissions:
@@ -11,7 +21,7 @@ permissions:
 
 concurrency:
   group: conformance-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   TLA_TS_COMMIT: 15a97a1d6121c510acdf4bb942bef34030910605
