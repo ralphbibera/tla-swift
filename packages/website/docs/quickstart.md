@@ -52,6 +52,7 @@ state: Checkout
 actions: Checkout.pay(), Checkout.finish(), Checkout.fail(_:)
 rules: chargesOnce
 NOT COVERED by this result: code in the module that calls Checkout.init(step:charges:error:)
+tla-swift calls 4 of the 5 functions that can make or change Checkout: the lines above say why it calls none of the others
 search: every order of up to 6 calls
 Error: Invariant chargesOnce is violated.
 Error: The behavior up to this point is:

@@ -10,7 +10,7 @@ Put `/// @always` above a top-level function that returns `Bool`. Write the rule
 
 To say what one call may change and return, write a [contract](#contracts).
 
-A false invariant produces a [trace](/reading-a-failure) and exit status 12. A Boolean return type alone does not declare a rule.
+A false invariant produces a [trace](/reading-a-failure) and exit status 12. A Boolean return type alone does not declare a rule. A rule tag in a plain `//` comment above a function that returns `Bool` stops the check.
 
 Save this as `NoTag.swift`.
 
@@ -275,7 +275,7 @@ tla mut.swift
 ```
 
 ```text
-search: all reachable states, without a call bound
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
 Model checking completed. No error has been found.
 4 states generated, 3 distinct states found, 0 states left on queue.
 ```

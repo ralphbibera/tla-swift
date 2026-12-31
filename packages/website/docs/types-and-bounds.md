@@ -1,8 +1,46 @@
 # Types and bounds
 
-The checker tries sample arguments for each action. For a single `Int` it normally tries −3 through 3. For `UInt` it tries 0 through 3. It tries both Boolean values. For strings it uses the empty string, `"a"` and selected program literals.
+The checker tries a fixed list of values for each parameter of an action. It takes the list from the type.
 
-Compound values and calls with many parameters can use smaller samples. A range on an argument does not restrict the values stored in state.
+| Type | Values |
+| --- | --- |
+| `Bool` | Both |
+| `Int` and other signed integers | −3 through 3 |
+| `UInt` and other unsigned integers | 0 through 3 |
+| `Double`, `Float`, `CGFloat`, `Date` | −1, 0, 0.5 and 1 |
+| `String` | `""`, `"a"` and the short literals in the checked code |
+| An enum | Every case, with every payload from this table |
+| `T?` | `nil` and every value of `T` |
+| A struct or a tuple | Every combination of its parts. A struct that has an init of its own takes what that init makes of every combination |
+| `[T]` | Every array of up to 3 elements |
+| `Set<T>`, `[K: V]` | Every set of the elements, and every dictionary from some of the keys |
+
+A range on an argument does not restrict the values stored in state.
+
+## When there are too many values
+
+The checker tries fewer values when a type has more than 500 of them, or when a call has more than 2,500 combinations. Each part or argument then takes every value once while the others take a few. Integers keep 0 among those few. For an array, every element is tried on its own, and longer arrays use a few elements.
+
+A search that needs more than 10,000 calls starts again with shorter arrays and with only −1, 0 and 2 for an integer inside another value.
+
+A `NOT COVERED` line names each function that got fewer values. Save this as `Mix.swift`.
+
+```swift
+var out = 0
+func mix(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int) { out = a == 3 ? 1 : 0 }
+/// @always
+func small() -> Bool { out < 2 }
+```
+
+```shell
+tla Mix.swift
+```
+
+```text
+NOT COVERED by this result: other values of mix(_:_:_:_:_:), tried with one argument at a time outside -1, 0 and 2 while the others are 3 samples
+```
+
+To try the values that matter to you, bound the arguments.
 
 ## Choose the arguments
 
@@ -24,7 +62,7 @@ tla Bounds.swift
 ```
 
 ```text
-search: all reachable states, without a call bound
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
 Model checking completed. No error has been found.
 21 states generated, 5 distinct states found, 0 states left on queue.
 ```

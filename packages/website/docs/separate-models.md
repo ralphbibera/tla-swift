@@ -101,6 +101,7 @@ movesMoneyAtOnce: each step must be a step of AbstractBank.swift or change nothi
 actions of AbstractBank: AbstractBank.move(_:_:)
 NOT COVERED by this result: the rules in AbstractBank.swift. Check that file on its own
 NOT COVERED by this result: code in the module that calls SplitBank.init(checking:savings:pendingAmount:pendingTransfer:isWithdrawn:)
+tla-swift calls 4 of the 5 functions that can make or change SplitBank: the lines above say why it calls none of the others
 search: all reachable states, without a call bound
 Starting... (2026-12-31 14:11:20)
 Computing initial states...
@@ -139,6 +140,7 @@ movesMoneyAtOnce: each step must be a step of AbstractBank.swift or change nothi
 actions of AbstractBank: AbstractBank.move(_:_:)
 NOT COVERED by this result: the rules in AbstractBank.swift. Check that file on its own
 NOT COVERED by this result: code in the module that calls Bank.init(checking:savings:pendingAmount:pendingTransfer:)
+tla-swift calls 4 of the 5 functions that can make or change Bank: the lines above say why it calls none of the others
 search: all reachable states, without a call bound
 ...
 Model checking completed. No error has been found.
@@ -158,7 +160,7 @@ Model checking completed. No error has been found.
 
 ### Bound the abstract arguments
 
-The checker tries only some values of a type such as `Int`, `String` or an array. If an abstract action did that, a correct step with another value would be reported as wrong. The checker therefore refuses such an action until you say which values it allows with `@range`, `@values` or `@maxLength`. It tries every one of them. An abstract action can take `Bool`, an enum without payloads, and an `Optional` or `Set` of those without a tag.
+The checker tries only some values of a type such as `Int`, `String` or an array. If an abstract action did that, a correct step with another value would be reported as wrong. The checker therefore refuses such an action until you say which values it allows with `@range`, `@values` or `@maxLength`. It tries every one of them. An abstract action can take `Bool`, an enum without payloads, and an `Optional`, a `Set`, a `Dictionary`, a tuple or an enum payload made of those without a tag.
 
 The values you allow are part of the abstract program. Too few make a correct program fail, and every one of them is an allowed step.
 

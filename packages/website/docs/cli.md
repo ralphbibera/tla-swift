@@ -5,6 +5,8 @@ Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and 
 - `-calls N` sets the call bound, normally six. [Limits](/limits) explains when the checker uses it.
 - `tla sil -out generated Checkout.swift CheckoutRules.swift` also saves the generated files. See [How it works](/how-it-works).
 - `-github` adds a GitHub Actions error annotation on failure.
+- `-frame` prints the generated TLA+ module and its configuration before the check.
+- `tla same` [compares two functions](#compare-two-functions).
 - `tla tlapm` runs [proofs](/proving) with installed provers.
 
 ## File arguments
@@ -51,7 +53,7 @@ tla examples/swift-source/Counter.swift
 ```
 
 ```text
-search: all reachable states, without a call bound
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
 Model checking completed. No error has been found.
 9 states generated, 4 distinct states found, 0 states left on queue.
 ```
@@ -121,6 +123,66 @@ Error: Invariant chargesOnce is violated.
 ```
 
 A successful replay establishes that the model allows the observations and that the checked states satisfied the invariants. It does not check all executions or establish liveness. For Swift, use the generated action names and model variables. The checker does not record calls automatically or decode arbitrary Swift objects. Numeric observations must be integers.
+
+## Print the generated module
+
+`-frame` prints the TLA+ module and its configuration before the notes. The `Next` definition shows the values that each parameter takes.
+
+```shell
+tla -frame examples/swift-source/BankTransfer.swift
+```
+
+```text
+Next ==
+  \/ \E p1 \in -3..3 : transferToSavings(p1)
+  \/ \E p1 \in -3..3 : transferToChecking(p1)
+```
+
+This example breaks its rule, so the command exits with status 12.
+
+## Compare two functions
+
+`tla same` runs two functions on the same inputs and looks for a difference. Name each one as `<file>:<function>`. Save this as `Clamp.swift`.
+
+```swift
+func clamp(_ x: Int) -> Int { x < 0 ? 0 : x }
+func clampWithMax(_ x: Int) -> Int { max(0, x) }
+func clampToOne(_ x: Int) -> Int { x <= 0 ? 1 : x }
+func either(_ a: Bool, _ b: Bool) -> Bool { a || b }
+func neitherNot(_ a: Bool, _ b: Bool) -> Bool { !(!a && !b) }
+```
+
+```shell
+tla same Clamp.swift:clamp Clamp.swift:clampToOne
+```
+
+```text
+different: clamp and clampToOne differ for (-3)
+  clamp returns 0
+  clampToOne returns 1
+```
+
+The command exits with status 12. For `Bool` parameters, enums without payloads and structs of those, it tries every input.
+
+```shell
+tla same Clamp.swift:either Clamp.swift:neitherNot
+```
+
+```text
+same: either and neitherNot do the same for every input
+```
+
+This run exits with status 0. For an `Int` it tries −3 through 3 and the numbers next to those in the code. That isn't every input, so without a difference it doesn't claim that the functions are the same.
+
+```shell
+tla same Clamp.swift:clamp Clamp.swift:clampWithMax
+```
+
+```text
+TlaComparisonError: cannot tell: no difference found for clamp and clampWithMax on Int from -3 to 3 and literal samples, but that is not every input
+```
+
+This run exits with status 75. Functions that throw, are generic, take `inout` parameters, or use global variables, classes or collections are refused with the same status. A bad file or function name gives status 255.
 
 ## Exit status
 

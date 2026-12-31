@@ -9,7 +9,7 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 - [Liveness](/temporal-properties) needs the full graph. The checker refuses an oversized search with `liveness requires a finite state graph, search exceeded 10000 distinct states`.
 - `@symmetric` above a Swift enum with at least two cases and no associated values treats its cases as interchangeable. Use it only when renaming the cases preserves every call and rule. A check that singles out a case can miss a violation.
 - `@view` marks one synchronous, nonthrowing Swift function whose return value determines when two states count as the same. Use it only for value state. Keep every distinction that affects a rule or a future call. Omitting one can hide a violation.
-- `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails. On a state type it can also take the states before and after a call, and then drops the calls where it returns false. The checker refuses a constraint that is false in every starting state.
+- `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails, so the output lists it apart from the rules, with a warning. On a state type it can also take the states before and after a call, and then drops the calls where it returns false. The checker refuses a constraint that is false in every starting state.
 - `@skipsCrashes` excludes calls that crash. A pass under this option cannot establish crash safety.
 
 ## Text

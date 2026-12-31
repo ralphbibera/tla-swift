@@ -22,7 +22,7 @@ Every page of the docs as Markdown.
 - [Concepts](https://ralphbibera.github.io/tla-swift/concepts.md): A **state** records the values the checker tracks. An **action** is a call that can change them. A **rule** describes what should hold.
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions.md): For a rule that takes one state value, the parameter type identifies the state.
 - [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants.md): Put `/// @always` above a top-level function that returns `Bool`. Write the rule so it only reads state.
-- [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds.md): The checker tries sample arguments for each action. For a single `Int` it normally tries −3 through 3. For `UInt` it tries 0 through 3. It tries both Boolean values.
+- [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds.md): The checker tries a fixed list of values for each parameter of an action. It takes the list from the type.
 - [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties.md): An `@eventually` rule must become true at least once on every run allowed by the model. It can already be true in the initial state.
 - [Reading a failure](https://ralphbibera.github.io/tla-swift/reading-a-failure.md): Start with the name after `Invariant`. Find that function in the rule file, then read the numbered states in order.
 - [Separate models](https://ralphbibera.github.io/tla-swift/separate-models.md): Keep rules in a separate Swift file when your existing code exposes the state and actions you want to check. See [Check your app code](/app-code).

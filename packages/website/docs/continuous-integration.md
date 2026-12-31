@@ -21,7 +21,7 @@ tla examples/swift-source/Counter.swift
 ```
 
 ```text
-search: all reachable states, without a call bound
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
 Model checking completed. No error has been found.
 9 states generated, 4 distinct states found, 0 states left on queue.
 ```
