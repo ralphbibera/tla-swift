@@ -705,6 +705,20 @@ final class SilAsyncTests: XCTestCase {
       }
       """
     XCTAssertEqual(try parallel(shop + "\n" + market), ["Shop.buy()"])
+    let boxed = (shop + "\n" + market).replacingOccurrences(
+      of: "stock: Stock", with: "stock: any Store"
+    )
+    .replacingOccurrences(
+      of: "class Stock: @unchecked Sendable {", with: "class Stock: Store, @unchecked Sendable {")
+    let store =
+      "protocol Store: AnyObject, Sendable { var left: Int { get set }; var sold: Int { get set } }\n"
+    XCTAssertEqual(try parallel(store + boxed), ["Shop.buy()"])
+    let generic = (shop + "\n" + market).replacingOccurrences(
+      of: "actor Shop", with: "actor Shop<T>"
+    )
+    .replacingOccurrences(of: ": Shop", with: ": Shop<Int>")
+    XCTAssertEqual(try parallel(generic), ["Shop.buy()"])
+
     let copied = shop.replacingOccurrences(
       of: "final class Stock: @unchecked Sendable { var left = 1; var sold = 0 }",
       with: "final class Stock: Sendable { let left = 1; let sold = 0 }"

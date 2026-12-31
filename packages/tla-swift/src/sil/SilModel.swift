@@ -2939,7 +2939,7 @@ func makeSilModel(
     )
   }
   let parallel = module.parallelFunctions(
-    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) },
+    findReachable(called.map(\.symbol), in: module),
     actions: actions.map(\.function), stateType: stateType)
   if !parallel.isEmpty {
     notes.append(
