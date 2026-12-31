@@ -257,6 +257,8 @@ final class SilTranslator {
   private var touchesHeap: Set<String> = []
   /// Functions with a precondition that is checked before they change anything.
   fileprivate(set) var guarded: Set<String> = []
+  /// Code that some call may reach, and that then stops the check.
+  fileprivate(set) var unmodeled: [String] = []
   /// What each function that only passes a call on calls.
   fileprivate var forwards: [String: String] = [:]
 
@@ -974,7 +976,11 @@ final class SilTranslator {
           let message = error.description.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
           let isExpected = function.isForeign || owner.isConditional
-          if !isExpected { owner.didDefer = true }
+          if isExpected {
+            owner.unmodeled.append(error.description)
+          } else {
+            owner.didDefer = true
+          }
           output =
             "Assert(FALSE, \"\(isExpected ? "tla-swift can't model " : silReachedMessage)\(message)\")"
         }

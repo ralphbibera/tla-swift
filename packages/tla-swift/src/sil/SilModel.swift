@@ -736,6 +736,7 @@ private final class SilValues {
     let probe = SilTranslator(module)
     _ = probe.operatorName(start.symbol)
     try probe.translateReachable()
+    if let reason = probe.unmodeled.first { throw SilError(description: reason) }
     let name = publicName(start)
     let isOptional = returnedType(start).hasPrefix("Optional<")
     let values = combine(parts, name) {
@@ -1004,10 +1005,17 @@ private final class SilValues {
     guard !own.isEmpty else { return try makeMemberwise(nominal, type, isBeforeCalls) }
     var made: [SilDomain] = []
     var refused: [String] = []
-    for start in own where !start.isPrivate {
+    let open = own.filter { !$0.isPrivate }
+    // An init that can stop the check is a last resort.
+    let whole = open.filter { translatesWhole($0) }
+    for start in whole.isEmpty ? open : whole {
       do { made.append(try makeByCalling(start, isBeforeCalls)) } catch let error as SilError {
         refused.append(error.description)
       }
+    }
+    if !whole.isEmpty {
+      refused += open.filter { start in !whole.contains { $0.symbol == start.symbol } }
+        .map { "\($0.name) has code that is not translated yet" }
     }
     guard let widest = made.indices.max(by: { made[$0].size < made[$1].size }) else {
       throw SilError(description: refused.first ?? "every init of \(type) is private")
@@ -1029,6 +1037,13 @@ private final class SilValues {
       fewText: made.count == 1 ? made[0].fewText : "\(fewSize) samples of \(type)",
       limits: made.flatMap(\.limits) + refused.map { "no \(type) from another init: \($0)" },
       needs: needs)
+  }
+
+  private func translatesWhole(_ start: SilFunction) -> Bool {
+    let probe = SilTranslator(module)
+    _ = probe.operatorName(start.symbol)
+    do { try probe.translateReachable() } catch { return true }
+    return probe.unmodeled.isEmpty
   }
 
   private func makeByCalling(_ start: SilFunction, _ isBeforeCalls: Bool) throws -> SilDomain {
@@ -1695,6 +1710,14 @@ func makeSilModel(
     }
     return nil
   }
+  /// Whether the check itself makes a closure, an object or a choice of types for the function. One
+  /// that can stop the check would then cost more than it finds.
+  func isChosenForCall(_ function: SilFunction) -> Bool {
+    silGenericTypes(function.name) != nil || function.name.hasSuffix(".setter")
+      || silParameters(function).dropLast(stateType == nil ? 0 : 1).contains { type, _ in
+        type.contains(" -> ") || findObject(in: type, module.nominals) != nil
+      }
+  }
   func untranslated(_ function: SilFunction) -> String? {
     if let reason = refusedCallback(function) { return reason }
     let probe = SilTranslator(
@@ -1702,7 +1725,7 @@ func makeSilModel(
     _ = probe.operatorName(function.symbol)
     do {
       try probe.translateReachable()
-      return nil
+      return isChosenForCall(function) ? probe.unmodeled.first : nil
     } catch let error as SilError { return error.description } catch { return "\(error)" }
   }
   /// These calls are extra, so one that can't be translated must not stop the check.
@@ -1720,6 +1743,9 @@ func makeSilModel(
         _ = probe.operatorName(start.function.symbol)
       }
       try probe.translateReachable()
+      if isChosenForCall(function), let reason = probe.unmodeled.first {
+        return "\(function.name) uses \(reason)"
+      }
       return nil
     } catch let error as SilError {
       let reason = error.description
