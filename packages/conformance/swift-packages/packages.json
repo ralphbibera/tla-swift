@@ -4,7 +4,7 @@
     "repository": "https://github.com/apple/swift-argument-parser",
     "commit": "56a2bc5f22e05cce8d3dfddda6112bd7aca01141",
     "file": "Sources/ArgumentParser/Parsing/InputOrigin.swift",
-    "result": "covered"
+    "result": "partial"
   },
   {
     "name": "argument-parser-values",
