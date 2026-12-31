@@ -127,6 +127,21 @@ jobs:
       - run: .build/debug/scripts compare-async --count 50
       - run: .build/debug/scripts compare-typed --count 200
 
+  swift-audit:
+    name: Swift audit (Swift ${{ matrix.swift }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: swift:${{ matrix.swift }}
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ["6.0", "6.3.3"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build -j 4
+      - run: .build/debug/scripts audit-swift --tla .build/debug/tla --jobs 4 --timeout 180
+
   docs-check:
     name: Documentation examples
     runs-on: ubuntu-24.04
