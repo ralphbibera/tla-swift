@@ -5,11 +5,13 @@ import XCTest
 
 /// Ways to change or make a state other than its own mutating methods and inits.
 final class SilPathTests: XCTestCase {
-  private func check(_ text: String) throws -> (result: CheckResult, notes: String) {
+  private func check(
+    _ text: String, isDeadlockChecked: Bool = false
+  ) throws -> (result: CheckResult, notes: String) {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try text.write(to: file, atomically: true, encoding: .utf8)
     defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
-    let model = try compileSil([file.path], calls: 3)
+    let model = try compileSil([file.path], calls: 3, isDeadlockChecked: isDeadlockChecked)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { model.modules[$0] }
@@ -226,5 +228,45 @@ final class SilPathTests: XCTestCase {
     XCTAssertFalse(correct.notes.contains("NOT COVERED"), correct.notes)
     let broken = try check(source.replacingOccurrences(of: "LIMIT", with: "1"))
     XCTAssertEqual(broken.result.violation?.trace.count, 2)
+  }
+
+  func testFunctionsThatMakeAPlainValueAreNamed() throws {
+    let checked = try check(
+      """
+      struct Money {
+        let cents: Int
+        init(_ cents: Int) { self.cents = max(0, cents) }
+        private init(raw: Int) { cents = raw }
+        static func debt() -> Money { Money(raw: -5) }
+        func less() -> Money { Money(raw: cents - 1) }
+      }
+      /// @always
+      func isNotNegative(_ money: Money) -> Bool { money.cents >= 0 }
+      """)
+    XCTAssertTrue(
+      checked.notes.contains(
+        "NOT COVERED by this result: values of Money that these make: static Money.debt(), Money.less()"
+      ), checked.notes)
+  }
+
+  func testOtherPathsCountForRefinementContractsAndDeadlock() throws {
+    let source = """
+      struct Count {
+        private(set) var n = 0
+        init() {}
+        mutating func up() { if n < 2 { n += 1 } }
+      }
+      func reset(_ count: inout Count) { count = Count() }
+      /// @contract up
+      func grows(_ before: Count, _ after: Count) -> Bool { after.n >= before.n }
+      /// @always
+      func ok(_ count: Count) -> Bool { count.n <= 2 }
+      """
+    let checked = try check(source)
+    XCTAssertEqual(checked.result.status, .success)
+    XCTAssertTrue(checked.notes.contains("actions: Count.up(), reset(_:)"), checked.notes)
+    XCTAssertEqual(try check(source, isDeadlockChecked: true).result.status, .success)
+    let stuck = source.replacingOccurrences(of: "count = Count()", with: "")
+    XCTAssertEqual(try check(stuck, isDeadlockChecked: true).result.status, .deadlock)
   }
 }

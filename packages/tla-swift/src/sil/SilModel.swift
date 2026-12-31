@@ -1497,6 +1497,17 @@ func makeSilModel(
     }
     return SilTrial(rule: law, names: names, sets: sets)
   }
+  // The values of a plain type come from its inits, and other functions can make more.
+  var trialTypes: Set<String> = []
+  for trial in trials {
+    for (type, domain) in zip(silParameters(trial.rule).map(\.type), trial.sets)
+    where !domain.isComplete && module.nominals[type] != nil && trialTypes.insert(type).inserted {
+      let makers = findMakers(own, of: type, in: module)
+      if !makers.isEmpty {
+        outside.append("values of \(type) that these make: \(makers.joined(separator: ", "))")
+      }
+    }
+  }
   let contractSets = try contracts.map { contract -> [SilDomain] in
     let target = contract.target
     let name = shortName(contract.rule)

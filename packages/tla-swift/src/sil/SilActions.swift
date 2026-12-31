@@ -170,6 +170,15 @@ func findOtherPaths(
   return paths
 }
 
+/// Functions besides its inits that make a value of a type.
+func findMakers(_ own: [SilFunction], of type: String, in module: SilModule) -> [String] {
+  let name = String(type.prefix { $0 != "<" })
+  return (own + stateGetters(module, name)).filter { function in
+    [type, "Optional<\(type)>"].contains(returnedType(function))
+      && initializedType(function.name) != name
+  }.map(\.name)
+}
+
 /// Code outside can call the methods of an object that a property of the state gives it.
 private func addHeldObjects(
   to paths: inout SilOtherPaths, _ own: [SilFunction], in module: SilModule, stateType: String,

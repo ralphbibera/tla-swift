@@ -358,4 +358,21 @@ final class SilRefinementTests: XCTestCase {
       XCTAssertEqual(try parallelCheck(options).violation?.trace.count, length, name)
     }
   }
+
+  func testAFunctionThatTakesTheStateInoutMustFollowTheAbstractProgram() throws {
+    let source = """
+      struct Detailed {
+        private(set) var count = 0
+        init() {}
+        mutating func add() { if count < 4 { count += 1 } }
+      }
+      func skip(_ detailed: inout Detailed) { BODY }
+      /// @refines Abstract.swift
+      func conforms(_ detailed: Detailed) -> Abstract { Abstract(count: detailed.count) }
+      """
+    let correct = source.replacingOccurrences(of: "BODY", with: "detailed.add()")
+    XCTAssertEqual(try check(correct, abstract).status, .success)
+    let broken = source.replacingOccurrences(of: "BODY", with: "detailed.add(); detailed.add()")
+    XCTAssertEqual(try check(broken, abstract).violation?.name, "conforms")
+  }
 }
