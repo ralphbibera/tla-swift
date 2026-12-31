@@ -708,8 +708,6 @@ private func getQualifiedSelectors(
   return getNameSelectors(name, args, counts)
 }
 
-nonisolated(unsafe) private let noDefinitions = OrderedSet<ObjectIdentifier>()
-
 private func containsReference(_ expression: Expression) -> Bool {
   expression.kind == .subexpression
     || (expression.kind == .identifier && expression.name!.contains("!"))
@@ -1258,7 +1256,7 @@ func createModuleSubexpressions(
   }
   var resolvedCount = 0
   func resolveDefinitionsBefore(
-    _ location: SourceLocation?, _ plain: OrderedSet<ObjectIdentifier> = noDefinitions
+    _ location: SourceLocation?, _ plain: OrderedSet<ObjectIdentifier> = OrderedSet()
   )
     throws
   {
