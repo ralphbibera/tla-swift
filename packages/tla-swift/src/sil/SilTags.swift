@@ -100,6 +100,29 @@ struct SilTags {
   var loopInvariants: [(name: String, function: String)] = []
   var assumptions: [(name: String, function: String?)] = []
 
+  /// Reads a tag such as `range(x: 0...9)` above a function or init with the parameters in `list`.
+  private mutating func readBound(_ rawTag: String, on name: String, _ list: String) throws {
+    let tag = String(rawTag.prefix { $0.isLetter })
+    let rest = rawTag.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)
+    let error = SilError(description: "invalid @\(rawTag) on \(name)")
+    guard rest.first == "(", rest.last == ")" else { throw error }
+    var body = rest.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+    let parameters = silSplit(list).map { $0.prefix { $0 != ":" }.split(separator: " ").last }
+    var index: Int?
+    if !body.hasPrefix("\""), let colon = body.firstIndex(of: ":") {
+      let label = body[..<colon].trimmingCharacters(in: .whitespaces)
+      guard let found = parameters.firstIndex(of: Substring(label)) else { throw error }
+      index = found
+      body = body[body.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+    }
+    let bound: SilBound
+    do { bound = try SilBound(tag, body) } catch { throw error }
+    let isRepeated =
+      bounds[name]?.contains { $0.index == index && $0.bound.kind == bound.kind } == true
+    guard !isRepeated else { throw error }
+    bounds[name, default: []].append((index, bound))
+  }
+
   mutating func read(
     _ source: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
   ) throws {
@@ -166,6 +189,17 @@ struct SilTags {
         pending.removeAll()
         continue
       }
+      let boundTags = ["range", "values", "maxLength"]
+      let isBound = pending.allSatisfy { tag in boundTags.contains { tag.hasPrefix($0 + "(") } }
+      let initial = ["init(", "init?(", "init!("].lazy.compactMap { line.range(of: $0) }.first
+      if isBound, !line.contains("func "), let initial,
+        let list = silBetween(String(line[initial.lowerBound...]), "(", ")")
+      {
+        let labels = silSplit(list).map { $0.prefix { $0 != ":" && $0 != " " } + ":" }
+        for rawTag in pending { try readBound(rawTag, on: "init(\(labels.joined()))", list) }
+        pending.removeAll()
+        continue
+      }
       guard let start = line.range(of: "func ")?.upperBound else {
         if pending[0] == "linearizable", !line.hasPrefix("@") {
           throw SilError(description: "@linearizable must be above an actor or a class")
@@ -207,29 +241,8 @@ struct SilTags {
           fairness[name] = tag == "fair" ? "WF" : "SF"
           continue
         case "range", "values", "maxLength":
-          guard rest.first == "(", rest.last == ")", let list = silBetween(line, "(", ")") else {
-            throw error
-          }
-          var body = rest.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-          let parameters = silSplit(list).map { $0.prefix { $0 != ":" }.split(separator: " ").last }
-          let index: Int?
-          if !body.hasPrefix("\""), let colon = body.firstIndex(of: ":") {
-            let label = body[..<colon].trimmingCharacters(in: .whitespaces)
-            guard let found = parameters.firstIndex(of: Substring(label)) else { throw error }
-            index = found
-            body = body[body.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-          } else {
-            index = nil
-          }
-          let bound: SilBound
-          do { bound = try SilBound(tag, body) } catch {
-            throw SilError(description: "invalid @\(rawTag) on \(name)")
-          }
-          guard
-            bounds[name]?.contains(where: { $0.index == index && $0.bound.kind == bound.kind })
-              != true
-          else { throw error }
-          bounds[name, default: []].append((index, bound))
+          guard let list = silBetween(line, "(", ")") else { throw error }
+          try readBound(rawTag, on: name, list)
           continue
         case "contract":
           guard let contract = SilContract(rest) else { throw error }
@@ -276,6 +289,9 @@ let silSearchLimit = "global search exceeded 10000 distinct states"
 
 /// Checks with every value first, and starts again with fewer values, and then with a limit on the
 /// calls, when the search is too long.
+///
+/// With `-continue`, a search that never ends would report ever longer traces, so it runs without
+/// its rules first to find that out.
 func checkSilSearch(
   _ options: CheckOptions, narrowed: SilModel? = nil, strict: SilModel? = nil,
   check: (CheckOptions) throws -> CheckResult,
@@ -305,9 +321,6 @@ func checkSilSearch(
     return try checkReachesStates(options, check)
   }
   var result = try search()
-///
-/// With `-continue`, a search that never ends would report ever longer traces, so it runs without
-/// its rules first to find that out.
   var (narrowed, strict) = (narrowed, strict)
   while let message = result.failure?.message {
     let next: SilModel
@@ -325,7 +338,7 @@ func checkSilSearch(
     options.source = .text(next.module)
     options.config = .text(next.config)
     options.loadModule = { $0 == "Program" ? next.module : try loadModule?($0) }
-    result = try checkReachesStates(options, check)
+    result = try search()
     (narrowed, strict) = (next.narrowed.first, next.strict.first)
   }
   if result.failure?.message.contains(silSearchLimit) == true,
@@ -335,7 +348,7 @@ func checkSilSearch(
       of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
     options.config = .text(replacement)
     try bounded(replacement)
-    result = try search()
+    result = try checkReachesStates(options, check)
   }
   // A continued search reports a violation and goes on, so a later one must not hide it.
   if let reported, result.status == .success {

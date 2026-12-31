@@ -1250,6 +1250,12 @@ func findGlobalStarts(
   return starts
 }
 
+/// The labels of an init, such as `init(limit:)`, which its tags are kept by.
+func silInitKey(_ name: String) -> String? {
+  let plain = name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+  return plain.range(of: ".init(").map { "init(" + plain[$0.upperBound...] }
+}
+
 /// The type that the rules take, if they take one.
 func stateType(_ module: SilModule, rules: [String]) -> String? {
   callableFunctions(module).first { function in
@@ -1952,7 +1958,7 @@ func makeSilModel(
 
   let sampled = Set((laws + targeted).map(shortName))
   for name in Set(tags.fairness.keys).union(tags.bounds.keys).sorted()
-  where tags.fairness[name] != nil || !sampled.contains(name) {
+  where !name.hasPrefix("init(") && (tags.fairness[name] != nil || !sampled.contains(name)) {
     guard actions.filter({ shortName($0.function) == name }).count == 1 else {
       throw SilError(
         description:
@@ -2089,7 +2095,7 @@ func makeSilModel(
     }
     var partial: [String] = []
     do {
-      startDomains.append(
+      let sets =
         try startParameters(start).map { parameter in
           do {
             return try values.parameter(parameter.type, isBeforeCalls: true, takesObjects: true)
@@ -2100,7 +2106,9 @@ func makeSilModel(
             partial.append("\(start.name) with a value that isn't empty: it \(error.description)")
             return empty
           }
-        })
+        }
+      let types = startParameters(start).enumerated().map { ($0, $1.type) }
+      startDomains.append(try bounded(silInitKey(start.name) ?? start.name, types, sets))
       usedStarts.append(start)
       outside += partial
     } catch let error as SilError {
@@ -2127,6 +2135,12 @@ func makeSilModel(
     for (action, sets) in zip(actions, domains) {
       calls.append((action.function, action.parameters.map(\.type), sets))
     }
+  for name in tags.bounds.keys.sorted() where name.hasPrefix("init(") {
+    guard usedStarts.filter({ silInitKey($0.name) == name }).count == 1 else {
+      throw SilError(
+        description: "the tagged \(name) must be one init of the type that the rules take")
+    }
+  }
     for (start, sets) in zip(usedStarts, startDomains) {
       calls.append((start, startParameters(start).map(\.type), sets))
     }
