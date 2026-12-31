@@ -180,3 +180,64 @@ func splitCaseMode(_ text: String) -> (path: String, mode: String?) {
   }
   return (String(text[..<separator.lowerBound]), String(text[separator.upperBound...].dropLast()))
 }
+
+/// Hands out the items of a list to several threads.
+// The lock guards everything that changes.
+private final class WorkQueue<Item: Sendable, Output: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private let items: [Item]
+  private var position = 0
+  private var results: [Output?]
+  private var failure: Error?
+
+  init(_ items: [Item]) {
+    self.items = items
+    results = [Output?](repeating: nil, count: items.count)
+  }
+
+  func next() -> (index: Int, item: Item)? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard failure == nil, position < items.count else { return nil }
+    defer { position += 1 }
+    return (position, items[position])
+  }
+
+  func store(_ result: Output, at index: Int) {
+    lock.lock()
+    defer { lock.unlock() }
+    results[index] = result
+  }
+
+  func fail(_ error: Error) {
+    lock.lock()
+    defer { lock.unlock() }
+    failure = failure ?? error
+  }
+
+  func finish() throws -> [Output] {
+    lock.lock()
+    defer { lock.unlock() }
+    if let failure { throw failure }
+    return results.compactMap { $0 }
+  }
+}
+
+/// Runs the work on `jobs` threads and returns the results in the order of the items.
+func runInParallel<Item: Sendable, Output: Sendable>(
+  _ items: [Item], jobs: Int, _ work: @escaping @Sendable (Item) throws -> Output
+) throws -> [Output] {
+  let queue = WorkQueue<Item, Output>(items)
+  let group = DispatchGroup()
+  for _ in 0..<jobs {
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      defer { group.leave() }
+      while let (index, item) = queue.next() {
+        do { queue.store(try work(item), at: index) } catch { return queue.fail(error) }
+      }
+    }
+  }
+  group.wait()
+  return try queue.finish()
+}
