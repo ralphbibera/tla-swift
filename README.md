@@ -60,12 +60,29 @@ func chargesOnce(_ checkout: Checkout) -> Bool {
 
 [Quickstart](https://ralphbibera.github.io/tla-swift/quickstart) shows the fix. Read the search bound and any `NOT COVERED` lines before relying on a passing result.
 
+## Benchmarks
+
+These three TLA+ models ship with [tla-ts](https://github.com/aidenybai/tla-ts/tree/15a97a1d6121c510acdf4bb942bef34030910605/packages/tla-ts/benchmarks). Times include startup and show the median of three runs on an Apple M4. All runs agreed on generated and distinct state counts. Swift compilation and SIL translation are outside this measurement.
+
+The first three timing columns disable trace exploration output with `-noGenerateSpecTE`. The last column keeps Swift's default trace settings, which prevent typed search on these models.
+
+| Model | Workers | Distinct states | TLC | TLA-ts | TLA-swift | Swift default |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Queue | 1 | 44,044 | 0.343 s | 0.156 s | 0.027 s | 0.370 s |
+| Queue | 4 | 44,044 | 0.354 s | 0.163 s | 0.025 s | 0.195 s |
+| Philosophers | 1 | 128,889 | 0.977 s | 0.193 s | 0.195 s | 2.898 s |
+| Philosophers | 4 | 128,889 | 0.592 s | 0.211 s | 0.069 s | 1.026 s |
+| Commit | 1 | 282,251 | 4.087 s | 0.257 s | 0.532 s | 10.861 s |
+| Commit | 4 | 282,251 | 1.543 s | 0.235 s | 0.201 s | 5.177 s |
+
+[Reproduce the measurements](https://ralphbibera.github.io/tla-swift/benchmarks) with the [benchmark runner](scripts/benchmark.mjs).
+
 ## More
 
 - [Check app code](https://ralphbibera.github.io/tla-swift/app-code)
 - [Check a TLA+ specification](https://ralphbibera.github.io/tla-swift/checking-tla)
 - [Prove invariants for completed calls](https://ralphbibera.github.io/tla-swift/proving)
-- [Limits](https://ralphbibera.github.io/tla-swift/limits) and [benchmarks](https://ralphbibera.github.io/tla-swift/benchmarks)
+- [Limits](https://ralphbibera.github.io/tla-swift/limits)
 
 ## Development and contributing
 
