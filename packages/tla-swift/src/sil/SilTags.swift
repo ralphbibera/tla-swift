@@ -291,7 +291,8 @@ let silSearchLimit = "global search exceeded 10000 distinct states"
 /// calls, when the search is too long.
 ///
 /// With `-continue`, a search that never ends would report ever longer traces, so it runs without
-/// its rules first to find that out.
+/// its rules first to find that out, and then up to the first violation, so that one past the limit on
+/// the calls isn't lost.
 func checkSilSearch(
   _ options: CheckOptions, narrowed: SilModel? = nil, strict: SilModel? = nil,
   check: (CheckOptions) throws -> CheckResult,
@@ -304,6 +305,7 @@ func checkSilSearch(
     if case .violation(let violation) = progress { reported = reported ?? violation }
     try report?(progress)
   }
+  var deep: ViolationProgress?
   func search() throws -> CheckResult {
     if options.isContinued == true, case .text(let config) = options.config {
       var silent = options.silenced
@@ -315,6 +317,10 @@ func checkSilSearch(
       if let message = result.failure?.message,
         [silSampleMessage, silSearchLimit].contains(where: message.contains)
       {
+        let first = try check(options.silenced)
+        if let violation = first.violation {
+          deep = deep ?? ViolationProgress(status: first.status, violation: violation)
+        }
         return result
       }
     }
@@ -349,6 +355,9 @@ func checkSilSearch(
     options.config = .text(replacement)
     try bounded(replacement)
     result = try checkReachesStates(options, check)
+  }
+  if reported == nil, result.status == .success, let deep {
+    reported = deep
   }
   // A continued search reports a violation and goes on, so a later one must not hide it.
   if let reported, result.status == .success {
