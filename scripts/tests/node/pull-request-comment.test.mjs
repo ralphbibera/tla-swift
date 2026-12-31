@@ -63,6 +63,16 @@ test("asks to check the .cfg file when a TLA+ failure goes away", (context) => {
   assert.match(getComment(folder, ""), /#### Fixed\n\n- `Small` in `Two.tla`. .* \.cfg file/);
 });
 
+test("reports a violation that tla printed before it exited with status 0", (context) => {
+  const folder = makeFolder(context);
+  const run = fileURLToPath(new URL("../statechart/retried", import.meta.url));
+  copyFileSync(join(run, "output.txt"), join(folder, "head.txt"));
+  copyFileSync(join(run, "status"), join(folder, "head.status"));
+  const comment = getComment(folder, "");
+  assert.match(comment, /1 check fails on this pull request's head, with exit status 0\./);
+  assert.match(comment, /#### New failures\n\n- `isSmall`/);
+});
+
 test("reports a head that prints nothing", (context) => {
   const folder = makeFolder(context);
   writeFileSync(join(folder, "head.status"), "137\n");
@@ -101,8 +111,9 @@ test("creates one comment per name and updates it", async (context) => {
     } else {
       const { body } = JSON.parse(Buffer.concat(await request.toArray()).toString());
       const app = { slug: "github-actions" };
-      if (request.method === "POST") comments.push({ id: comments.length, performed_via_github_app: app, body });
-      else comments[Number(url.pathname.split("/").at(-1))].body = body;
+      if (request.method === "POST") {
+        comments.push({ id: comments.length, performed_via_github_app: app, body });
+      } else comments[Number(url.pathname.split("/").at(-1))].body = body;
     }
     response.end(JSON.stringify(answer));
   });

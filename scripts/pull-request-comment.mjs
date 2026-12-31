@@ -91,7 +91,9 @@ const readRun = (directory, side) => {
     part.file?.endsWith(".tla") ?? part.lines.some((line) => /^Parsing file .*\.tla$/.test(line));
   const swiftCount = parts.filter((part) => !isSpec(part)).length;
   const reported = parts.filter((part) => part.lines.some((line) => UNNAMED.test(line)));
-  const failed = status === 0 ? [] : reported.length > 0 ? reported : [parts.at(-1)];
+  // With -continue, tla can print a violation and still exit with status 0.
+  const violated = parts.filter((part) => part.lines.some((line) => getNames(line).length > 0));
+  const failed = status === 0 ? violated : reported.length > 0 ? reported : [parts.at(-1)];
   const seen = new Map();
   const sections = parts.map((part) => {
     const parsed = part.lines.find((line) => /^Parsing file .*\.tla$/.test(line));
@@ -263,7 +265,7 @@ export const getComment = (directory, name) => {
   const found = compareRuns(base, head);
   const count = found.new.length + found.remaining.length;
   const verdict = [
-    head.status === 0
+    head.status === 0 && count === 0
       ? "Everything passes on this pull request's head."
       : `${plural(count, "check")} ${count === 1 ? "fails" : "fail"} on this pull request's head, with exit status ${head.status}.`,
     ...(found.worse.length > 0 ? ["**It covers less than the base.**"] : []),
