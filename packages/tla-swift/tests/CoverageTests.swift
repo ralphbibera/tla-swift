@@ -76,6 +76,37 @@ final class CoverageTests: XCTestCase {
     XCTAssertFalse(output.contains("Unknown location"), output)
   }
 
+  func testPossiblePredicatesReportTheirGeneratedConstraints() throws {
+    let model = """
+      ---- MODULE Coverage ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      AtOne == x = 1
+      WrapAround == x = 2 /\\ x' = 0
+      ====
+      """
+    let (status, output) = try run(
+      coverage: 9999, config: "INIT Init\nNEXT Next\n_POSSIBLE AtOne WrapAround", source: model)
+    XCTAssertEqual(status, 0, output)
+    let report = output.replacingOccurrences(
+      of: #"(_PossibleModule_|_PossibleAC_[A-Za-z]+_)\d+"#, with: "$1<id>",
+      options: .regularExpression)
+    let expected = [
+      "<_PossibleAC_WrapAround_<id> line 6, col 1 to line 6, col 36 of module _PossibleModule_<id>>: 3:3",
+      "  |||||line 14, col 13 to line 16, col 35 of module _Possible: 1",
+      "  |||line 7, col 24 to line 7, col 29 of module Coverage: 1",
+      "<_PossibleAC_AtOne_<id> line 4, col 1 to line 4, col 31 of module _PossibleModule_<id>>: 4:4",
+      "  |||||line 17, col 14 to line 17, col 31 of module _Possible: 3",
+    ]
+    var rest = report[...]
+    for line in expected {
+      guard let range = rest.range(of: line) else { return XCTFail("Missing \(line) in \(report)") }
+      rest = rest[range.upperBound...]
+    }
+  }
+
   func testCoverageOffPrintsNoReport() throws {
     let (status, output) = try run(coverage: nil)
     XCTAssertEqual(status, 0, output)

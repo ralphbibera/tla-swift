@@ -1,4 +1,5 @@
 /// tla-ts src/search.ts
+import Foundation
 
 func createSearch(
   _ config: ModelConfig, _ environment: Environment, _ created: CreatedCheckEnvironment,
@@ -33,6 +34,8 @@ final class Search {
   private(set) var symmetryGroup: [Images]?
   private(set) var statePossible: [NamedExpression] = []
   private(set) var actionPossible: [NamedExpression] = []
+  private var coveredStatePossible: [CoveredCheck] = []
+  private var coveredActionPossible: [CoveredCheck] = []
   private(set) var isViewRepeated = false
   private(set) var isFingerprintedLikeTlc = false
   private var viewNames: [String] = []
@@ -128,9 +131,6 @@ final class Search {
     coveredInvariants =
       getCoveredChecks(.invariant, configInvariants)
       + getCoveredChecks(.invariant, properties.invariants, false)
-    // Deviation from TLC: CostModelCreator replaces the tool object of a constraint's definition with an Action, so under -coverage TLC reports any other use of the operator as undefined, and crashes on the cast when one operator is both kinds of constraint.
-    coveredActionConstraints = getCoveredChecks(.constraint, actionConstraints)
-    coveredConstraints = getCoveredChecks(.constraint, namedConstraints)
     coveredInitialPredicates = getCoveredChecks(.implied, properties.initialPredicates, false)
     coveredActionProperties = getCoveredChecks(
       .implied,
@@ -155,6 +155,12 @@ final class Search {
     }
     statePossible = try possible.filter { try !isActionPossible($0) }
     actionPossible = try possible.filter(isActionPossible)
+    let trackers = try getPossibleTrackers()
+    // Deviation from TLC: CostModelCreator replaces the tool object of a constraint's definition with an Action, so under -coverage TLC reports any other use of the operator as undefined, and crashes on the cast when one operator is both kinds of constraint.
+    coveredActionConstraints = getCoveredChecks(.constraint, actionConstraints)
+    coveredActionPossible = getCoveredTrackers(actionPossible, trackers)
+    coveredConstraints = getCoveredChecks(.constraint, namedConstraints)
+    coveredStatePossible = getCoveredTrackers(statePossible, trackers)
     isViewRepeated =
       view.map {
         coverage != nil || isExpressionImpure([$0.expression], environment, .any)
@@ -234,6 +240,43 @@ final class Search {
     }
   }
 
+  // TLC's SpecProcessor#processConfigPossible wraps each _POSSIBLE predicate in a constraint of a generated module, which -coverage reports.
+  private func getPossibleTrackers() throws -> OrderedMap<String, Definition> {
+    let trackers = OrderedMap<String, Definition>()
+    guard coverage != nil, let link = created.specification.linkPossibleTracker else {
+      return trackers
+    }
+    let trackKey = try link()
+    let stamp = Int(Date().timeIntervalSince1970 * 1000)
+    let definitions = possible.map {
+      "_PossibleAC_\($0.name)_\(stamp) == _Track(\($0.name), \"\($0.name)\")\n\n"
+    }.joined()
+    let module = try parseModule(
+      "---- MODULE _PossibleModule_\(stamp) ----\nEXTENDS \(created.specification.rootName), _Possible\n\n\(definitions)===="
+    )
+    for (item, definition) in zip(possible, module.definitions) {
+      let predicate = createIdentifier(getRootKey(item.name, environment))
+      predicate.location = definition.body.args[0].location
+      definition.body.operatorName = trackKey
+      definition.body.args[0] = predicate
+      trackers.set(item.name, definition)
+    }
+    return trackers
+  }
+
+  private func getCoveredTrackers(
+    _ items: [NamedExpression], _ trackers: OrderedMap<String, Definition>
+  ) -> [CoveredCheck] {
+    guard let coverage else { return [] }
+    return items.compactMap { trackers.get($0.name) }.map { tracker in
+      let label = getCoverageLabel(
+        tracker.name, tracker.body, environment, tracker.head, tracker.body.location.range)
+      return CoveredCheck(
+        expression: tracker.body, scope: nil,
+        node: addCoverageRelation(coverage, .constraint, label, tracker.body))
+    }
+  }
+
   func evaluateCovered(_ covered: Coverage, _ check: CoveredCheck, _ state: State, _ next: State?)
     throws -> Value
   {
@@ -273,13 +316,15 @@ final class Search {
         getContext(tracing, next, nil, constraint.scope))
     }
     if !isStateInModel { return false }
-    try trackPossible(statePossible, runtime, getContext(tracing, next, nil))
+    try countPossible(statePossible, coveredStatePossible, getContext(tracing, next, nil))
     let isInModel = try actionConstraints.enumerated().allSatisfy { index, constraint in
       try holdsConstraint(
         getItem(coveredActionConstraints, index), constraint.expression,
         getContext(tracing, state, next, constraint.scope))
     }
-    if isInModel { try trackPossible(actionPossible, runtime, getContext(tracing, state, next)) }
+    if isInModel {
+      try countPossible(actionPossible, coveredActionPossible, getContext(tracing, state, next))
+    }
     return isInModel
   }
 
@@ -645,7 +690,7 @@ final class Search {
         getContext(tracing, state, nil, constraint.scope))
     }
     if isInModel {
-      try trackPossible(statePossible, runtime, getContext(tracing, state, nil))
+      try countPossible(statePossible, coveredStatePossible, getContext(tracing, state, nil))
       try addFingerprint()
     }
     for (index, invariant) in invariants.enumerated() {
@@ -760,14 +805,24 @@ final class Search {
     }
   }
 
+  private func countPossible(
+    _ items: [NamedExpression], _ covered: [CoveredCheck], _ context: Context
+  ) throws {
+    if coverage == nil { return try trackPossible(items, runtime, context) }
+    for (item, check) in zip(items, covered) {
+      _ = try holdsConstraint(check, check.expression, context)
+      try recordPossibleCount(item.name, runtime)
+    }
+  }
+
   func trackStatePossible(_ state: ValueArray) throws {
     if statePossible.isEmpty { return }
-    try trackPossible(statePossible, runtime, getContext(environment, state, nil))
+    try countPossible(statePossible, coveredStatePossible, getContext(environment, state, nil))
   }
 
   func trackActionPossible(_ state: ValueArray, _ next: ValueArray) throws {
     if actionPossible.isEmpty { return }
-    try trackPossible(actionPossible, runtime, getContext(environment, state, next))
+    try countPossible(actionPossible, coveredActionPossible, getContext(environment, state, next))
   }
 
   func getReward(_ state: ValueArray?, _ next: ValueArray, _ fallback: Int) throws -> Int {

@@ -55,6 +55,7 @@ struct Specification {
   let runtimeInvariants: [RuntimeInvariant]
   let rootName: String
   let linkTraceOperator: (() throws -> ResolvedModuleOperator)?
+  let linkPossibleTracker: (() throws -> String)?
 }
 
 let annotatedOverrideModules: Set<String> = ["IOUtils", "Json", "TLCExt"]

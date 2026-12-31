@@ -32,7 +32,8 @@ func normalize(_ output: String, directory: URL, model: Bool) throws -> String {
         of: #"\bin (\d+h )?(\d+min )?\d+(s|ms)\b"#, with: "in <time>", options: .regularExpression
       )
       .replacingOccurrences(
-        of: #"\b(__DebuggerExpr__|__DebuggerModule__|_PossibleModule_|neg_prop_)\d+"#,
+        of:
+          #"\b(__DebuggerExpr__|__DebuggerModule__|_PossibleModule_|_PossibleAC_\w+_|neg_prop_)\d+"#,
         with: "$1<id>", options: .regularExpression
       )
       .replacingOccurrences(
@@ -109,7 +110,8 @@ func normalizeFile(_ text: String, directory: URL) -> String {
         of: #"\bin (\d+h )?(\d+min )?\d+(s|ms)\b"#, with: "in <time>", options: .regularExpression
       )
       .replacingOccurrences(
-        of: #"\b(__DebuggerExpr__|__DebuggerModule__|_PossibleModule_|neg_prop_)\d+"#,
+        of:
+          #"\b(__DebuggerExpr__|__DebuggerModule__|_PossibleModule_|_PossibleAC_\w+_|neg_prop_)\d+"#,
         with: "$1<id>", options: .regularExpression
       )
       .replacingOccurrences(

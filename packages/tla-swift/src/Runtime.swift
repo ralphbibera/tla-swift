@@ -222,6 +222,13 @@ func getPossibleCounts(_ runtime: CheckerRuntime) throws -> FunctionValue {
   try getCountsFunction(getPossibleTotals(runtime))
 }
 
+func recordPossibleCount(_ name: String, _ runtime: CheckerRuntime) throws {
+  guard let counts = runtime.namedRegisters.get(possibleRegister),
+    case .number(let count) = try applyFunction(counts, .string(TlaString.get(name)))
+  else { throw TlaError("_Track recorded no count for \(name)") }
+  runtime.possibleCounts.set(name, count)
+}
+
 func getNamedRegisters(_ worker: any WorkerRegisters) throws -> OrderedMap<String, Value> {
   if worker.possibleCounts.size == 0 { return worker.namedRegisters }
   let registers = worker.namedRegisters.copy()

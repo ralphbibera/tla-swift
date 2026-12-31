@@ -261,11 +261,21 @@ extension EnvironmentBuilder {
         return resolved
       }
     }
+    var linkPossibleTracker: (() throws -> String)?
+    if !config.possible.isEmpty {
+      linkPossibleTracker = { [self] in
+        let linked = try linkTopLevel(loadModule("_Possible", root.name), true).linked
+        guard let key = linked.visible.get("_Track")?.key
+        else { throw TlaError("The module _Possible defines no _Track") }
+        return key
+      }
+    }
     return Specification(
       environment: environment, assumptions: assumptions, instanceActions: instanceActions,
       startupModules: try startup.getStartupModuleList(linkOrder), javaOverrides: javaOverrides,
       moduleOperators: moduleOperators, runtimeInvariants: options.runtimeInvariants ?? [],
-      rootName: root.name, linkTraceOperator: linkTraceOperator)
+      rootName: root.name, linkTraceOperator: linkTraceOperator,
+      linkPossibleTracker: linkPossibleTracker)
   }
 }
 
