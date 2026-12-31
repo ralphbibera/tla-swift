@@ -35,7 +35,7 @@ For a Swift package, pass a file in the target and the rule file. The checker us
 
 ## Check a view model
 
-A class with `@Observable` is checked as if its properties were stored plainly. Its trace shows `count`, and not `_count`. `didSet` and `willSet` run as in Swift. Telling observers about a change has no effect here, and neither does `withAnimation`, which runs its closure at once.
+A class with `@Observable` or `@Published` properties is checked as if the properties were stored plainly. Its trace shows `count`, and not `_count`. `didSet` and `willSet` run as in Swift. Telling observers about a change has no effect here, and neither does `withAnimation`, which runs its closure at once.
 
 Save this as `Search.swift`.
 
@@ -79,7 +79,8 @@ Two loads start before the first one ends, as when a view appears twice. Adding 
 - A rule for a class on the main actor needs `@MainActor` too.
 - A view sets properties directly and gives the model its services. The checker doesn't, and a `NOT COVERED` line names those properties. To cover it, add a method to the rule file, such as `extension Search { func connect() { client = FakeClient() } }`.
 - The checker starts from `static let shared` when the init is private.
-- A function that calls `withObservationTracking` is left out by name, because its closure can change the model. If the init calls it, the check stops.
+- A function that subscribes with `sink`, `assign` or `withObservationTracking` is left out by name, because its closure can change the model. If the init subscribes, the check stops.
+- A change of a `@Published` property in place, as with `inout`, works on a copy that is stored at the end, as in Combine.
 - `UserDefaults` and `@AppStorage` are refused, because their values come from earlier runs.
 
 ## Change the search

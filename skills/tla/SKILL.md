@@ -86,7 +86,7 @@ Other arguments are made for the call:
 - Setters with code of their own and subscript setters are called too.
 - An `async` closure waits once before it returns or throws.
 
-An `@Observable` class is checked as a plain class. A view sets its properties and services directly, and the checker doesn't, so add a method such as `extension Model { func connect() { client = FakeClient() } }` to the rule file. A rule for a `@MainActor` class needs `@MainActor`. `withObservationTracking`, `UserDefaults` and `@AppStorage` are refused by name.
+An `@Observable` class or `ObservableObject` is checked as a plain class. A view sets its properties and services directly, and the checker doesn't, so add a method such as `extension Model { func connect() { client = FakeClient() } }` to the rule file. A rule for a `@MainActor` class needs `@MainActor`. Combine pipelines, `withObservationTracking`, `UserDefaults` and `@AppStorage` are refused by name.
 
 A function whose argument can't be made is named in a `NOT COVERED` line, such as one that takes an array of closures or an actor. Objects can't be passed in a program with async calls. There, a function that is itself async stops the check instead.
 
