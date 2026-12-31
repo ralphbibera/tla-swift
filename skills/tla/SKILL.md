@@ -62,7 +62,7 @@ func withdraws(_ n: Int, _ ok: Bool, _ before: Account, _ after: Account) -> Boo
 }
 ```
 
-A method of a class, a static, generic or async function, and one that takes an `inout` parameter can't have a contract.
+A method of a class, a static, generic or async function, and one that takes an `inout` parameter or an object can't have a contract.
 
 ## Read the result
 
@@ -85,7 +85,7 @@ Other arguments are made for the call:
 - `any P`, `some P` and `T: P` take each conforming type of the program. The action is then named after the type, such as `add(_:) with Square`.
 - Setters with code of their own and subscript setters are called too.
 
-A function whose argument can't be made is named in a `NOT COVERED` line, such as one that takes an array of closures, an `async` closure or an actor.
+A function whose argument can't be made is named in a `NOT COVERED` line, such as one that takes an array of closures, an `async` closure or an actor. Objects can't be passed in a program with async calls. There, a function that is itself async stops the check instead.
 
 | Exit status | Meaning |
 | --- | --- |

@@ -94,7 +94,7 @@ State 2: <transfer([made |-> "Account.init()", of |-> <<>>],[argument |-> 1]) li
 
 `made` names the init and `of` lists its arguments. `[argument |-> 1]` is the object of the first argument, and `[known |-> 1]` is the first object that an earlier call left behind. Here one account is both sender and receiver.
 
-A struct that holds an object and an optional object work too. An object inside an array or an enum, a class with a superclass or subclasses in the program, a generic class and an actor are refused by name.
+A struct that holds an object and an optional object work too. An object inside an array or an enum, a class with a superclass or subclasses in the program, a generic class and an actor are refused by name. So is an object in a program with async calls, `@refines` or `@view`, and in a function with a `@contract`.
 
 ## Protocols
 
@@ -127,7 +127,7 @@ State 2: <add_Strip([length |-> -3]) line 130, col 3 to line 131, col 21 of modu
 
 ## Setters
 
-The checker calls a setter that has code of its own, such as one of a computed property or a subscript, with these values. For a subscript it tries indices too. It sets a stored property only when the property is `public` and the state is a struct or an enum. A `NOT COVERED` line names the others.
+The checker calls a setter that has code of its own, such as one of a computed property or a subscript, with these values. For a subscript it tries indices too, and a long search tries only a few of each. It sets a stored property only when the property is `public` and the state is a struct or an enum. A `NOT COVERED` line names the others.
 
 ## When there are too many values
 
