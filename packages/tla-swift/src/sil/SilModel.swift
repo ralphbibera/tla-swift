@@ -16,6 +16,8 @@ struct SilModel {
   var modules = [silLibraryModuleName: silLibraryModule]
   /// Whether a search with fewer values is possible.
   var canNarrow = false
+  /// Whether calls overlap, so that the search needs the fewest values at once.
+  var isScheduled = false
   /// The same program with fewer values for each argument, for a search that is too long.
   var narrowed: [SilModel] = []
 }
@@ -296,15 +298,18 @@ private final class SilValues {
   /// How many strings there are to try.
   private let strings: Int
   private let rung: SilRung
+  /// Whether plain values take only a few samples too on the last rung.
+  private let reducesPlainValues: Bool
   private(set) var canNarrow = false
   /// How many types the values are being chosen inside of.
   private var depth = 0
 
   init(
     _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
-    imported: Set<String>, strings: Int, rung: SilRung
+    imported: Set<String>, strings: Int, rung: SilRung, reducesPlainValues: Bool
   ) {
     self.rung = rung
+    self.reducesPlainValues = reducesPlainValues
     self.strings = strings
     self.module = module
     self.translator = translator
@@ -343,7 +348,8 @@ private final class SilValues {
     let nominal = module.nominals[canonicalType(type)]
     let isPlainEnum =
       nominal?.kind == .enumeration && nominal?.cases.allSatisfy { $0.payload == nil } == true
-    guard rung == .few, made.fewSize < made.size, !isLeaf(canonicalType(type)), !isPlainEnum
+    guard rung.rawValue >= SilRung.few.rawValue, made.fewSize < made.size,
+      reducesPlainValues || !isLeaf(canonicalType(type)), !isPlainEnum
     else { return made }
     return SilDomain(
       all: made.few, few: made.few, size: made.fewSize, fewSize: made.fewSize,
@@ -475,7 +481,9 @@ private final class SilValues {
     }
     switch type {
     case "Int", "Int8", "Int16", "Int32", "Int64":
-      return basic("-3..3", few: "{-1, 0, 2}", size: 7, fewSize: 3, "-1, 0 and 2")
+      return rung == .fewCalls
+        ? basic("-3..3", few: "{0, 2}", size: 7, fewSize: 2, "0 and 2")
+        : basic("-3..3", few: "{-1, 0, 2}", size: 7, fewSize: 3, "-1, 0 and 2")
     case "UInt", "UInt8", "UInt16", "UInt32", "UInt64":
       return basic("0..3", few: "{0, 2}", size: 4, fewSize: 2, "0 and 2")
     case "Character": return basic(#"{"a", "_"}"#, size: 2)
@@ -972,7 +980,7 @@ func makeSilModel(
 ) throws -> SilModel {
   let calls = givenCalls ?? silDefaultCalls
   let slots = givenCalls ?? silDefaultSlots
-  let asyncStarts = 3 * slots
+  let asyncStarts = rung == .fewCalls ? silFewCalls : 3 * slots
   let ruleNames = tags.rules
   let isPublicOnly = tags.isPublicOnly
   let areCrashesSkipped = tags.areCrashesSkipped
@@ -1413,12 +1421,14 @@ func makeSilModel(
     permutationSets.append("Permutations({\(names.joined(separator: ", "))})")
   }
 
+  // Calls that overlap multiply the states by every order of their steps.
+  let overlaps = candidateActions.contains { module.canOverlap($0.function) }
   var actions = candidateActions
   var unmade: Set<String> = []
   var translator = SilTranslator(module)
   var values = SilValues(
     module, translator, returned: [], opened: opened, imported: imported,
-    strings: stringCount, rung: rung)
+    strings: stringCount, rung: rung, reducesPlainValues: overlaps)
   var domains: [[SilDomain]] = []
   while true {
     translator = SilTranslator(module)
@@ -1429,7 +1439,7 @@ func makeSilModel(
         .subtracting(unmade) : []
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported,
-      strings: stringCount, rung: rung)
+      strings: stringCount, rung: rung, reducesPlainValues: overlaps)
     domains = []
     var kept: [SilAction] = []
     for action in actions {
@@ -2385,7 +2395,18 @@ func makeSilModel(
     config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
   }
 
-  let canNarrow = values.canNarrow && rung.next != nil && !isStateless
+  // A bound that the user chose stays.
+  let canReduce =
+    switch rung {
+    case .all, .short: domains.joined().contains { !$0.isPinned && $0.fewSize < $0.size }
+    case .few: givenCalls == nil
+    case .fewCalls: false
+    }
+  let canNarrow =
+    !isStateless
+    && (isScheduled
+      ? canReduce || rung == .all && givenCalls == nil
+      : values.canNarrow && rung.rawValue < SilRung.few.rawValue)
   if canNarrow {
     body.append(
       "SilWithinSamples == Assert(TLCGet(\"generated\") <= \(silRungCallLimit), \"\(silSampleMessage)\")"
@@ -2635,5 +2656,5 @@ func makeSilModel(
   }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
-    canNarrow: canNarrow)
+    canNarrow: canNarrow, isScheduled: isScheduled)
 }

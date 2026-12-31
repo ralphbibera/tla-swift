@@ -45,11 +45,15 @@ enum SilRung: Int {
   case short
   /// A few samples of each argument that is made of parts.
   case few
+  /// Two integers, and fewer calls in all, when async calls overlap.
+  case fewCalls
 
   var next: SilRung? { SilRung(rawValue: rawValue + 1) }
 }
 
 let silRungCallLimit = 10000
+/// The calls to start in all on the last rung.
+let silFewCalls = 4
 let silSampleMessage = "the search needs too many calls with these values"
 /// How many calls to make when only one argument at a time takes all its values.
 private let silTurnLimit = 1000

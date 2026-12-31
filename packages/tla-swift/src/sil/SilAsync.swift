@@ -684,6 +684,10 @@ struct SilAsync {
         \(groups)\(dispatch)
         Assert(FALSE, "tla-swift can't model an unknown suspension point")
 
+      SilIsFree(silStack) ==
+        silStack # <<>> /\\ Head(silStack).on = \(SilPlace.apart)
+          /\\ DOMAIN Head(silStack) \\cap {"wait", "sleep", "group", "all", "continuation"} = {}
+
       SilIdle == [stack |-> <<>>, reply |-> 0]
 
       RECURSIVE SilThen(_, _, _, _, _, _)
@@ -694,7 +698,7 @@ struct SilAsync {
         LET kids == IF "kids" \\in DOMAIN silDone THEN silDone.kids ELSE silKids
             g == IF "g" \\in DOMAIN silDone THEN silDone.g ELSE silG
             h == IF "h" \\in DOMAIN silDone THEN silDone.h ELSE silH
-            stop(k, stack, reply) == [k |-> k, stack |-> stack, reply |-> reply, kids |-> kids, g |-> g, h |-> h]
+            stop(k, stack, reply) == [k |-> k, stack |-> stack, reply |-> reply, kids |-> kids, g |-> g, h |-> h\(hasChildren ? ", hasStarted |-> kids.born # {}" : "")]
             enter(stack, reply) ==
               LET on == Head(stack).on
                   isApart == on = \(SilPlace.apart) \\/ "apart" \\in DOMAIN Head(stack)
@@ -704,10 +708,12 @@ struct SilAsync {
               IF on = \(SilPlace.same) \\/ isApart \\/ (\(isAvoided)(silOn = \(SilPlace.apart) \\/ (on = silOn /\\ on # \(SilPlace.anywhere))))
               THEN SilRun(stack, reply, next, kids, g, h)
               ELSE stop("await", stack, reply)
+            wait(stack) ==
+              IF SilIsFree(stack) THEN SilRun(stack, 0, \(SilPlace.anywhere), kids, g, h) ELSE stop("await", stack, 0)
         IN
         IF silDone.k = "go" THEN enter(silDone.r \\o silRest, 0)
         ELSE IF silDone.k = "await" THEN
-          stop("await", [\(hasChildren ? "SilAsleep(silDone.r, kids.now)" : "silDone.r") EXCEPT ![1].on = IF @ = \(SilPlace.same) THEN silOn ELSE @] \\o silRest, 0)
+          wait([\(hasChildren ? "SilAsleep(silDone.r, kids.now)" : "silDone.r") EXCEPT ![1].on = IF @ = \(SilPlace.same) THEN silOn ELSE @] \\o silRest)
         ELSE IF silDone.k \\notin {"ret", "throw"} THEN stop(SilTrap("a call that is not allowed").k, <<>>, 0)
         ELSE IF silRest = <<>> THEN stop(silDone.k, <<>>, silDone.r)
         ELSE IF silDone.k = "ret" THEN enter(silRest, silDone.r)
@@ -740,7 +746,8 @@ struct SilAsync {
                 failed == <<[pc |-> first.err.pc, live |-> first.err.live, on |-> first.on]>> \\o Tail(silStack)
                 child == silKids.held[silWay]
             IN
-            IF "continuation" \\in DOMAIN first
+            IF silWay = -1 THEN SilRun(silStack, silReply, \(SilPlace.anywhere), silKids, silG, silH)
+            ELSE IF "continuation" \\in DOMAIN first
             THEN LET wait == silKids.waits[first.continuation]
                      kids == [silKids EXCEPT !.waits[first.continuation].reply = 0]
                  IN SilRun(IF wait.didReturn THEN silStack ELSE failed, wait.reply, first.on, kids, silG, silH)
@@ -768,6 +775,16 @@ struct SilAsync {
               next == SilGoOn(silWay, silTask[2], silTask[3], others, silG, silH)
           IN [next EXCEPT !.kids = SilRest([@ EXCEPT
                !.loose = IF next.stack = <<>> THEN @ ELSE SilLooseAdd(@, SilLoose(next.stack, next.reply, silTask[4]))])]
+
+        RECURSIVE SilForward(_)
+        SilForward(silRun) ==
+          LET held == {silI \\in DOMAIN silRun.kids.held : SilIsFree(silRun.kids.held[silI].stack)}
+              loose == {silTask \\in DOMAIN silRun.kids.loose : SilIsFree(silTask[2])}
+              with(next) == SilForward([silRun EXCEPT !.k = IF next.k = "skip" THEN "skip" ELSE @, !.kids = next.kids])
+          IN
+          IF silRun.k = "skip" \\/ ~silRun.hasStarted \\/ (held = {} /\\ loose = {}) THEN silRun
+          ELSE IF held # {} THEN with(SilRunHeld(-1, CHOOSE silI \\in held : \\A silJ \\in held : silI <= silJ, silRun.kids, silRun.g, silRun.h))
+          ELSE with(SilRunLoose(-1, CHOOSE silTask \\in loose : TRUE, silRun.kids, silRun.g, silRun.h))
         """
         : "")
   }
@@ -802,7 +819,7 @@ struct SilSchedule {
       SilHeldChild(i) ==
         /\\ SilChildren.held[i].stack # <<>>
         /\\ \\E way \\in SilWays(SilChildren.held[i].stack, SilChildren.held[i].cancel = "yes", SilChildren.held[i].avoid, SilChildren) :
-           LET next == SilRunHeld(way, i, SilChildren, \(memory)) IN
+           LET next == SilForward(SilRunHeld(way, i, SilChildren, \(memory))) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
       """)
@@ -810,7 +827,7 @@ struct SilSchedule {
       """
       SilLooseChild(task) ==
         /\\ \\E way \\in SilWays(task[2], task[4], 0, SilChildren) :
-           LET next == SilRunLoose(way, task, SilChildren, \(memory)) IN
+           LET next == SilForward(SilRunLoose(way, task, SilChildren, \(memory))) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
       """)
@@ -875,7 +892,8 @@ struct SilSchedule {
     var updates = updates + ["SilStarted' = SilStarted + 1", "SilTasks' = SilTasks"]
     if hasChildren {
       updates.append(
-        "SilChildren' = IF \"kids\" \\in DOMAIN done THEN SilRest(done.kids) ELSE SilChildren")
+        "SilChildren' = IF \"kids\" \\in DOMAIN done THEN SilForward([k |-> done.k, hasStarted |-> TRUE, kids |-> SilRest(done.kids), g |-> 0, h |-> 0]).kids ELSE SilChildren"
+      )
     }
     let call = identity(name, 0, arguments)
     updates += observe(started: "{\(call)}", returned: "{<<\(call), <<done.k, done.r>>>>}")
@@ -910,7 +928,7 @@ struct SilSchedule {
         \(start)\(arguments) ==
           /\\ SilStarted < \(starts) /\\ \(earlier)\(task).stack = <<>>
           /\\ LET done == \(call)
-                 next == SilThen(done, <<>>, \(executor), \(children(on: executor)), \(memory))
+                 next == \(hasChildren ? "SilForward" : "")(SilThen(done, <<>>, \(executor), \(children(on: executor)), \(memory)))
              IN
              /\\ done.k # "skip"
              /\\ next.k # "skip"
@@ -921,7 +939,7 @@ struct SilSchedule {
       let resume = "\(name)_call\(slot)_resumes"
       let run =
         hasChildren
-        ? "\\E way \\in SilWays(\(task).stack, FALSE, 0, SilChildren) :\n     LET next == SilGoOn(way, \(task).stack, \(task).reply, \(children(on: "0")), \(memory)) IN"
+        ? "\\E way \\in SilWays(\(task).stack, FALSE, 0, SilChildren) :\n     LET next == SilForward(SilGoOn(way, \(task).stack, \(task).reply, \(children(on: "0")), \(memory))) IN"
         : "LET next == SilRun(\(task).stack, \(task).reply, Head(\(task).stack).on, 0, \(memory)) IN"
       definitions.append(
         """

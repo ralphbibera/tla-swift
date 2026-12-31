@@ -1112,12 +1112,12 @@ final class SilTranslator {
     private func currentTasks() -> String { current["kids"] ?? "kids" }
 
     /// Where the function goes on once something that it awaited is done.
-    private func ownPlace(_ labels: [String]) -> String {
+    private func ownPlace(_ labels: [String], isWaiting: Bool) -> String {
       let isApart = labels.allSatisfy { owner.isApart(function, from: $0, in: blocks) }
       switch function.executor {
       case .anywhere: return isApart ? SilPlace.apart : SilPlace.anywhere
-      case .main: return isApart ? SilPlace.same : SilPlace.main
-      default: return SilPlace.same
+      case .main: return isApart ? isWaiting ? SilPlace.apart : SilPlace.same : SilPlace.main
+      default: return isApart && isWaiting ? SilPlace.apart : SilPlace.same
       }
     }
 
@@ -1165,11 +1165,14 @@ final class SilTranslator {
     ) throws {
       if instruction.name == "await" {
         let label = try resumption(instruction)
-        try leave(kind, to: label, on: ownPlace([label]), callee: callee, waiting: waiting)
+        try leave(
+          kind, to: label, on: ownPlace([label], isWaiting: kind == "await"), callee: callee,
+          waiting: waiting)
       } else {
         let (normal, failure) = try outcomes(instruction)
         try leave(
-          kind, to: normal, on: ownPlace([normal, failure]), callee: callee, failure: failure,
+          kind, to: normal, on: ownPlace([normal, failure], isWaiting: kind == "await"),
+          callee: callee, failure: failure,
           isAsleep: isAsleep, waiting: waiting)
       }
     }

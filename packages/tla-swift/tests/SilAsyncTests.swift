@@ -1082,4 +1082,56 @@ final class SilAsyncTests: XCTestCase {
         result.failure?.message.contains("taking a lock that is held") == true, body)
     }
   }
+
+  /// Checks as the command does, with fewer values and calls when the search is too long.
+  private func search(_ source: String) throws -> (result: CheckResult, notes: [String]) {
+    var model = try compile(source, calls: nil)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    let result = try checkSilSearch(
+      options, narrowed: model.narrowed.first, check: parallelCheck, isNarrowing: { model = $0 },
+      bounded: { _ in })
+    return (result, model.notes)
+  }
+
+  func testLongSearchTriesFewerValues() throws {
+    let source = """
+      @MainActor final class Search {
+        private(set) var shown = 0
+        private var latest = 0
+        init() {}
+        private func fetch(_ n: Int) async -> Int { await Task.yield(); return n }
+        func type(_ n: Int) {
+          latest = n
+          Task { let r = await fetch(n); if r == latest { shown = r } }
+        }
+        /// @always
+        func isFresh() -> Bool { shown == 0 || shown == latest || latest != RESULT }
+      }
+      """
+    let correct = try search(source.replacingOccurrences(of: "RESULT", with: "9"))
+    XCTAssertEqual(correct.result.status, .success)
+    XCTAssertTrue(
+      correct.notes.contains(
+        "NOT COVERED by this result: other values of Search.type(_:), tried with only -1, 0 and 2"),
+      "\(correct.notes)")
+    XCTAssertLessThan(correct.result.distinctStates, 1500)
+    // The answer for one value is shown after another one is typed.
+    let stale = try search(source.replacingOccurrences(of: "RESULT", with: "2"))
+    XCTAssertEqual(stale.result.violation?.name, "isFresh")
+  }
+
+  func testGivenCallsAreKept() throws {
+    let source = """
+      actor Counter {
+        private var count = 0
+        func add() async { await Task.yield(); count += 1 }
+        /// @always
+        func valid() -> Bool { count >= 0 }
+      }
+      """
+    XCTAssertTrue(try compile(source, calls: 2).narrowed.isEmpty)
+    XCTAssertFalse(try compile(source, calls: nil).narrowed.isEmpty)
+  }
 }

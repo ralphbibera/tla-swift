@@ -69,7 +69,9 @@ func compileSil(
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
         rung: rung, abstractPrograms: abstractPrograms)
-      if model.canNarrow, let next = rung.next { model.narrowed = [try make(next)] }
+      if model.canNarrow, let next = model.isScheduled && rung == .all ? .few : rung.next {
+        model.narrowed = [try make(next)]
+      }
       return model
     }
     return try make(.all)
