@@ -412,11 +412,18 @@ func findHiddenWriters(
 ) -> (leftOut: [(function: SilFunction, reason: String)], deinits: [SilFunction]) {
   let coverage = SilProofCoverage(module)
   let symbols = Set(module.globals.map(\.symbol).filter { $0.hasPrefix("@$s") })
-  let hasClosures = givesClosures(module)
-  let hidden = Set(module.functions.values.filter(\.isPrivate).map(\.name))
-  let found = coverage.functionsToCover(uncovered: hidden, assuming: []) {
-    coverage.writesType(nominal, except: [], $0)
+  let hidden = module.functions.values.filter(\.isPrivate)
+  /// The functions that code outside can run, and that write themselves or through `inner` code.
+  func writers(through inner: [SilFunction]) -> [SilFunction] {
+    coverage.functionsToCover(uncovered: Set(inner.map(\.name)), assuming: []) {
+      coverage.writesType(nominal, except: [], $0)
+    }
   }
+  let found = writers(through: hidden)
+  let closures =
+    givesClosures(module)
+    ? writers(through: hidden.filter { !isClosure($0) }).filter { isClosure($0) && !$0.isForeign }
+    : []
   let deinits = coverage.functions.filter { function in
     function.name.hasSuffix(".deinit") && function.name != nominal.name + ".deinit"
       && isWrittenDeinit(function) && coverage.writesType(nominal, except: [], function)
@@ -424,10 +431,10 @@ func findHiddenWriters(
   let leftOut =
     found
     .compactMap { function -> (function: SilFunction, reason: String)? in
-      guard !known.contains(function.symbol), !isInnerCode(function, in: module),
+      guard !known.contains(function.symbol), !isClosure(function),
+        !isInnerCode(function, in: module),
         !module.protectedSetters.contains(function.name)
       else { return nil }
-      if isClosure(function) { return hasClosures ? (function, closureReason) : nil }
       if nominal.isActor, function.name.hasPrefix(nominal.name + "."),
         function.name.hasSuffix(".setter")
       {
@@ -444,5 +451,5 @@ func findHiddenWriters(
       else { return nil }
       return (function, "changes or makes a \(nominal.name) that the checker doesn't follow")
     }
-  return (leftOut, deinits)
+  return (leftOut + closures.map { ($0, closureReason) }, deinits)
 }
