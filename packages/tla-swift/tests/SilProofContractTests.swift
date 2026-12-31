@@ -203,4 +203,58 @@ final class SilProofContractTests: XCTestCase {
       }
     }
   }
+
+  private func box(_ members: String, _ rules: String) -> String {
+    "final class Box { private(set) var total = 0; private(set) var n = 0; init() {}; \(members) }\n\(rules)"
+  }
+
+  func testContractsOfClasses() async throws {
+    try requireSolver()
+    let add = "func add(_ v: Int) -> Int { total += v; return total }"
+    let isProved = try await isTestProved(
+      box(
+        add,
+        """
+        /// @contract add modifies total
+        func adds(_ v: Int, _ result: Int, _ b: Box, _ a: Box) -> Bool { result == b.total + v && a.total == result }
+        """))
+    XCTAssertTrue(isProved)
+    for (member, contract) in [
+      (
+        add, "func adds(_ v: Int, _ result: Int, _ b: Box, _ a: Box) -> Bool { a.total == b.total }"
+      ),
+      (
+        "func add(_ v: Int) throws { total += 1; if v < 0 { throw Low() } }",
+        "func adds(_ v: Int, _ o: Result<Void, any Error>, _ b: Box, _ a: Box) -> Bool { if case .failure = o { return a.total == b.total }; return true }"
+      ),
+    ] {
+      let source = box(member, "struct Low: Error {}\n/// @contract add\n\(contract)")
+      let isProved = try await isTestProved(source)
+      XCTAssertFalse(isProved, source)
+    }
+  }
+
+  func testContractsOfClassesThatCanNotBeFollowed() throws {
+    for (member, contract, reason) in [
+      (
+        "func add(_ v: Int) -> Box { total += v; return self }",
+        "func adds(_ v: Int, _ made: Box, _ b: Box, _ a: Box) -> Bool { made.total == b.total }",
+        "can be an object that the call changed"
+      ),
+      (
+        "func add(_ o: Box) { total += 1 }",
+        "func adds(_ o: Box, _ b: Box, _ a: Box) -> Bool { o.total == b.total }",
+        "whether two are the same"
+      ),
+      (
+        "func add(_ v: Int) { total += v }",
+        "func adds(_ v: Int, _ b: Box, _ a: Box) -> Bool { b !== a }", "compares objects"
+      ),
+    ] {
+      let source = box(member, "/// @contract add\n\(contract)")
+      XCTAssertThrowsError(try makeTestProof(source), source) {
+        XCTAssertTrue("\($0)".contains(reason), "\($0)")
+      }
+    }
+  }
 }
