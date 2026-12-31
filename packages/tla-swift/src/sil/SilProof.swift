@@ -140,10 +140,18 @@ func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
           "\(word) does nothing in a release build: use preconditionFailure or fatalError")
     }
   }
-  for rule in tags.rules where tags.properties[rule] != .always {
-    throw SilError(description: "only @always is translated for proofs yet (in \(rule))")
+  for rule in tags.rules {
+    switch tags.properties[rule] {
+    case .always, .contract: continue
+    default:
+      throw SilError(
+        description: "only @always and @contract are translated for proofs yet (in \(rule))")
+    }
   }
-  var module = try readSilProgram(paths)
+  var module = try readSilProgram(paths, prepare: { tags.prepare($0) })
+  if let name = tags.initial.keys.min() {
+    throw SilError(description: "\(name) has no initial value, which a proof starts from")
+  }
   addStaticStarts(to: &module)
   let maker = try SilProofMaker(module, tags)
   do { return try withLargeStack { try maker.makeProof(name) } } catch is EngineStackOverflow {
@@ -176,13 +184,22 @@ final class SilProofMaker {
   let module: SilModule
   let translator: SilTranslator
   let coverage: SilProofCoverage
-  private let rules: [SilFunction]
+  let rules: [SilFunction]
+  private let contracts: [(rule: SilFunction, contract: SilContract)]
+  /// The rules without parameters, and the rules that also take the variables before a call.
+  private(set) var globalRules: [SilFunction] = []
+  private var stepRules: [(rule: SilFunction, before: [String])] = []
+  /// What says that the rules about a type hold for a value.
+  var holdsNames: [String: String] = [:]
+  /// For each contract, whether some call gets past its guards.
+  var silent: [(rule: String, formula: String)] = []
   let loopInvariants: [(invariant: SilFunction, function: SilFunction)]
   let assumptions: [(condition: SilFunction, function: SilFunction?)]
   var loops: [String: (function: SilFunction, invariant: SilFunction)] = [:]
   var loopFunctions: Set<String> = []
   var definitions: [String] = []
   var goals: [String] = []
+  var contractGoals: Set<Int> = []
   var notes = [
     "Note: Swift proofs cover completed calls. They do not prove that calls never trap."
   ]
@@ -190,9 +207,17 @@ final class SilProofMaker {
   /// What the theorems of a function assume, to find values that meet it.
   var examples: [(function: String, formula: String)] = []
 
-  init(_ module: SilModule, _ tags: SilTags) throws {
+  init(_ parsed: SilModule, _ tags: SilTags) throws {
+    var module = parsed
+    for function in callableFunctions(parsed) where !function.name.contains(".") {
+      guard case .contract = tags.properties[SilTranslator.identifier(function.name)] else {
+        continue
+      }
+      let copy = makeSpokenCopy(function)
+      module.functions[copy.symbol] = copy
+    }
     self.module = module
-    let tagged = tags.rules
+    let tagged = tags.rules.filter { tags.properties[$0] == .always }
     translator = SilTranslator(module)
     coverage = SilProofCoverage(module)
     try requireClearTypes(module, coverage.functions)
@@ -222,20 +247,27 @@ final class SilProofMaker {
       }
       return found[0]
     }
+    contracts = try tags.rules.compactMap { name in
+      guard case .contract(let contract) = tags.properties[name] else { return nil }
+      return (try findCondition(name), contract)
+    }
     loopInvariants = try tags.loopInvariants.map {
       (try findCondition($0.name), try findFunction($0.function))
     }
     assumptions = try tags.assumptions.map {
       (try findCondition($0.name), try $0.function.map(findFunction))
     }
-    let stated = Set((loopInvariants.map(\.invariant) + assumptions.map(\.condition)).map(\.symbol))
+    let statements = [
+      loopInvariants.map(\.invariant), assumptions.map(\.condition), contracts.map(\.rule),
+    ]
+    let stated = Set(statements.joined().map(\.symbol))
     rules =
-      tagged.isEmpty
+      tags.rules.isEmpty
       ? candidates.filter {
         returnedType($0) == "Bool" && SilTranslator.parameterTypes($0.type).isEmpty
           && !stated.contains($0.symbol)
       } : named.flatMap { $0 }
-    guard !rules.isEmpty, named.allSatisfy({ $0.count == 1 }),
+    guard !rules.isEmpty || !contracts.isEmpty, named.allSatisfy({ $0.count == 1 }),
       rules.allSatisfy({ returnedType($0) == "Bool" })
     else {
       throw SilError(
@@ -257,18 +289,26 @@ final class SilProofMaker {
     self.module = module
     translator = SilTranslator(module, prefix: prefix)
     coverage = SilProofCoverage(module)
-    (rules, loopInvariants, assumptions) = ([], [], [])
+    (rules, contracts, loopInvariants, assumptions) = ([], [], [], [])
     try requireClearTypes(module, coverage.functions)
   }
 
   func makeProof(_ name: String) throws -> SilProof {
-    var global: [SilFunction] = []
     var typed: [(nominal: SilNominal, rules: [SilFunction])] = []
     var plain: [SilFunction] = []
     for rule in rules {
       let types = SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type }
       guard let first = types.first else {
-        global.append(rule)
+        globalRules.append(rule)
+        continue
+      }
+      if let before = try previousState(
+        declaredParameters(rule, in: module).last, globalFields, in: module)
+      {
+        guard before.types.count == types.count else {
+          throw SilError(description: "\(rule.name) must take only `before`")
+        }
+        stepRules.append((rule, before.values))
         continue
       }
       guard types.count <= 2, types.allSatisfy({ $0 == first }),
@@ -283,11 +323,12 @@ final class SilProofMaker {
         typed.append((nominal, [rule]))
       }
     }
-    if !global.isEmpty { try proveGlobals(global) }
+    if !globalRules.isEmpty || !stepRules.isEmpty { try proveGlobals(globalRules) }
     for (index, item) in typed.enumerated() {
       try proveType(item.nominal, item.rules, number: index + 1)
     }
     for rule in plain { try provePlain(rule) }
+    for item in contracts { try proveContract(item.rule, item.contract) }
     guard usedAssumptions.count == assumptions.count else {
       let unused = assumptions.indices.filter { !usedAssumptions.contains($0) }
       throw SilError(
@@ -302,7 +343,8 @@ final class SilProofMaker {
       proofArithmetic + translatedOperators + definitions, loops: Set(loops.keys))
     if !loops.isEmpty { notes.append("assumed: each loop that has a @loopInvariant ends") }
     let formulas =
-      examples.enumerated().map { "Example\($0) == \($1.formula)" }
+      (examples.map(\.formula) + silent.map(\.formula)).enumerated()
+      .map { "Example\($0) == \($1)" }
       + goals.enumerated().map { "Goal\($0) == \($1)" }
     let parsed = try parseModule(
       "---- MODULE \(name) ----\nEXTENDS Integers\n\n\(operators.text)\n\n\(formulas.joined(separator: "\n\n"))\n====\n"
@@ -310,6 +352,14 @@ final class SilProofMaker {
     let unfolder = SilProofUnfolder(
       parsed.definitions, loops: turns, objects: try findObjectNames())
     let first = parsed.definitions.count - formulas.count
+    for (definition, item) in zip(parsed.definitions.dropFirst(first + examples.count), silent) {
+      guard try unfolder.findExample(definition.body, isPossible: true) else {
+        throw SilError(
+          description:
+            "\(item.rule) says nothing about the values that the proof tries, because it returns true early or no call finishes"
+        )
+      }
+    }
     for (definition, example) in zip(parsed.definitions.dropFirst(first), examples) {
       guard try unfolder.findExample(definition.body) else {
         throw SilError(
@@ -318,8 +368,9 @@ final class SilProofMaker {
         )
       }
     }
-    let theorems = try parsed.definitions.suffix(goals.count).map { goal in
-      "THEOREM\n  \(try unfolder.unfold(goal.body))\n  BY Z3"
+    let theorems = try zip(parsed.definitions.suffix(goals.count), goals.indices).map {
+      goal, index in
+      "THEOREM\n  \(try unfolder.unfold(goal.body, isInRange: contractGoals.contains(index)))\n  BY Z3"
     }
     let source = """
       ---- MODULE \(name) ----
@@ -380,7 +431,7 @@ final class SilProofMaker {
   // MARK: Global state
 
   private func proveGlobals(_ rules: [SilFunction]) throws {
-    let used = try findUsedGlobals(rules)
+    let used = try findUsedGlobals(rules + stepRules.map(\.rule), stepRules.flatMap(\.before))
     let globals = module.globals.filter { used.contains($0.symbol) }
     guard globals.contains(where: { !$0.isConstant }) else {
       throw SilError(
@@ -424,11 +475,17 @@ final class SilProofMaker {
       let result = call(rule, [], "state")
       return "(\(result).k = \"ret\" /\\ \(result).r)"
     }
-    definitions.append("Inv(state) == " + (constants + conditions).joined(separator: " /\\ "))
+    let all = constants + conditions
+    definitions.append("Inv(state) == \(all.isEmpty ? "TRUE" : all.joined(separator: " /\\ "))")
+    let symbols = Set(globals.map(\.symbol))
+    for step in stepRules
+    where try checkBodies(of: step.rule).contains(where: { coverage.writesGlobal(symbols, $0) }) {
+      throw SilError(description: "the rule \(step.rule.name) changes the state")
+    }
     completed.append("Inv(\(record(values)))")
     goals.append(
       "LET \(bindings.joined(separator: " ")) IN \(completed.joined(separator: " /\\ "))")
-    for function in functionsToCover(used, rules) {
+    for function in functionsToCover(used, rules + stepRules.map(\.rule)) {
       let parameters = try readParameters(function)
       try checkBodies(of: function, allowsLoops: true)
       let bounds = ["state \\in \(stateDomain)"] + parameters.domains
@@ -436,8 +493,11 @@ final class SilProofMaker {
         function, parameters, state: "state", bounds: bounds, holding: "Inv(state)")
       let result = call(function, parameters.arguments, "state")
       let after = translator.usesGlobals(function.symbol) ? "done.g" : "state"
+      let steps = stepRules.map { step in
+        " /\\ (\(after) = state \\/ \(ask(step.rule, readPrevious(step.before), after)))"
+      }.joined()
       goals.append(
-        "\\A \(bounds.joined(separator: ", ")) : (\(assumed)) => (LET done == \(result) IN done.k \\in {\"ret\", \"throw\"} => Inv(\(after)))"
+        "\\A \(bounds.joined(separator: ", ")) : (\(assumed)) => (LET done == \(result) IN done.k \\in {\"ret\", \"throw\"} => (Inv(\(after))\(steps)))"
       )
     }
   }
@@ -453,8 +513,10 @@ final class SilProofMaker {
   }
 
   /// The global variables that the rules read, and those that the calls that change them use.
-  private func findUsedGlobals(_ rules: [SilFunction]) throws -> Set<String> {
-    var used: Set<String> = []
+  private func findUsedGlobals(
+    _ rules: [SilFunction], _ previous: [String]
+  ) throws -> Set<String> {
+    var used = Set(previousGlobals(previous).map(\.symbol))
     var count = -1
     while count != used.count {
       count = used.count
@@ -471,6 +533,36 @@ final class SilProofMaker {
       }
     }
     return used
+  }
+
+  /// The variables that the values of a `before` parameter name.
+  private func previousGlobals(_ values: [String]) -> [SilGlobal] {
+    let words = Set(
+      values.flatMap { value in
+        value.components(separatedBy: "G.").dropFirst().map { part in
+          String(part.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        }
+      })
+    return module.globals.filter { words.contains(translator.globalField($0.symbol)) }
+  }
+
+  func usedGlobals(of functions: [SilFunction], _ previous: [String]) throws -> [SilGlobal] {
+    let used = try functions.flatMap(usedGlobals) + previousGlobals(previous)
+    let symbols = Set(used.map(\.symbol))
+    return module.globals.filter { symbols.contains($0.symbol) }
+  }
+
+  /// Any values of the variables, and what is known about the constants.
+  func makeGlobalState(_ globals: [SilGlobal]) throws -> (domain: String, constants: [String]) {
+    let fields = try globals.map {
+      "\(translator.globalField($0.symbol)): \(try proofDomain($0.type, in: module))"
+    }
+    let constants = globals.filter(\.isConstant).compactMap { global in
+      module.functions[staticStart(global)].map {
+        "state.\(translator.globalField(global.symbol)) = \(call($0, [], "")).r"
+      }
+    }
+    return ("[\(fields.joined(separator: ", "))]", constants)
   }
 
   /// The global variables and constants that a completed call can use.

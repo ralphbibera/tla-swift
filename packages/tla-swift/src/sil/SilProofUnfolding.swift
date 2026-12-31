@@ -85,8 +85,9 @@ final class SilProofUnfolder {
     operators = Dictionary(definitions.map { ($0.name, $0) }) { first, _ in first }
   }
 
-  /// `isInRange` keeps each integer that the theorem is about within the limits of `Int`.
-  func unfold(_ goal: Expression, isInRange: Bool = false) throws -> String {
+  /// Each integer that a theorem is about is an `Int` of Swift. `isInRange` says so, which a rule
+  /// with sums of its own needs and which makes other theorems harder for Z3.
+  func unfold(_ goal: Expression, isInRange: Bool) throws -> String {
     usedNames = []
     splits = 0
     required = []
@@ -494,7 +495,9 @@ final class SilProofUnfolder {
         return step.args[0]
       }
     }
-    let parts = [function] + expression.updates.map(\.value) + indices.joined()
+    var parts = [function]
+    parts.append(contentsOf: expression.updates.map(\.value))
+    for list in indices { parts.append(contentsOf: list) }
     return try evaluateAll(parts, values, path).flatMap { items, path -> [Outcome] in
       var numbers = items.dropFirst(1 + expression.updates.count)
       var known: [Outcome] = [(items[0], path)]
@@ -591,11 +594,13 @@ final class SilProofUnfolder {
       }
       let name = fresh("x")
       path.names[text] = name
-      path.steps.append(.name(name, isInteger: isInteger, text: text))
       if let (dividend, divisor) = quotients[text] {
-        // What a quotient is, in terms that the prover can add up.
+        // Only the quotient fits between these, and the prover needs no division.
+        path.steps.append(.any(name, set: "Int"))
         path.steps.append(.assume("(\(divisor) * \(name) <= \(dividend))"))
         path.steps.append(.assume("(\(dividend) < \(divisor) * \(name) + \(divisor))"))
+      } else {
+        path.steps.append(.name(name, isInteger: isInteger, text: text))
       }
       return [(.atom(name, isInteger: isInteger), path)]
     case .tuple(let parts): return try shareAll(parts, path).map { (.tuple($0), $1) }
@@ -932,14 +937,15 @@ final class SilProofUnfolder {
   // MARK: Examples
 
   /// Whether some of a few small values make the formula true.
-  func findExample(_ formula: Expression) throws -> Bool {
+  /// `isPossible` also accepts values for which it can't tell, such as those after a loop.
+  func findExample(_ formula: Expression, isPossible: Bool = false) throws -> Bool {
     guard formula.kind == .forall, let body = formula.body else {
-      return try isTrue(formula, [:])
+      return try isTrue(formula, [:], isPossible)
     }
     usedNames = []
     var bounds: [String] = []
     let starts = try makeStart(formula, UnfoldedPath(), &bounds)
-    let choices = bounds.map { bound -> (name: String, values: [UnfoldedValue]) in
+    var choices = bounds.map { bound -> (name: String, values: [UnfoldedValue]) in
       let parts = bound.components(separatedBy: " \\in ")
       if parts[1] == "BOOLEAN" { return (parts[0], [.bool(true), .bool(false)]) }
       if parts[1] == "Int" {
@@ -958,9 +964,16 @@ final class SilProofUnfolder {
       case .record(let fields):
         return .record(fields.map { ($0.name, fill($0.value, chosen)) })
       case .tuple(let parts): return .tuple(parts.map { fill($0, chosen) })
-      case .array: return .tuple([])
+      case .array(let array):
+        guard let size = chosen["array sizes"].flatMap(self.number), size > 0,
+          case .any(_, let set) = bases[array.base], let sample = makeSample(of: set)
+        else { return .tuple([]) }
+        return .tuple(Array(repeating: sample, count: size))
       default: return value
       }
+    }
+    if starts.contains(where: { $0.0.values.contains(where: containsArray) }) {
+      choices.insert(("array sizes", [integer(0), integer(1), integer(2)]), at: 0)
     }
     for number in 0..<20_000 {
       var rest = number
@@ -971,15 +984,47 @@ final class SilProofUnfolder {
       }
       if rest > 0 { return false }
       for (values, _) in starts {
-        if try isTrue(body, values.mapValues { fill($0, chosen) }) { return true }
+        if try isTrue(body, values.mapValues { fill($0, chosen) }, isPossible) { return true }
       }
     }
     return false
   }
 
-  private func isTrue(_ formula: Expression, _ values: Values) throws -> Bool {
+  /// One value of a set, for the elements of an example.
+  private func makeSample(of set: Expression) -> UnfoldedValue? {
+    switch set.kind {
+    case .identifier: return set.name == "Int" ? integer(1) : .bool(true)
+    case .recordSet:
+      let fields = set.fields.compactMap { field in
+        makeSample(of: field.value).map { (name: field.name, value: $0) }
+      }
+      return fields.count == set.fields.count ? .record(fields) : nil
+    case .setEnumeration:
+      guard let first = set.elements.first else { return nil }
+      if first.kind == .number { return zero() }
+      let tag = first.kind == .string ? first.stringValue : first.fields.first?.value.stringValue
+      guard let tag else { return nil }
+      let value = UnfoldedValue.atom(printerFormatString(tag), isInteger: false)
+      return first.kind == .string ? value : .record([("t", value)])
+    case .apply where set.operatorName == "Either": return set.args.last.flatMap(makeSample)
+    case .apply where set.operatorName == "Array": return .tuple([])
+    case .apply where set.operatorName == "Tuple":
+      let parts = set.args.compactMap(makeSample)
+      return parts.count == set.args.count ? .tuple(parts) : nil
+    default: return nil
+    }
+  }
+
+  private func isTrue(
+    _ formula: Expression, _ values: Values, _ isPossible: Bool
+  ) throws -> Bool {
     splits = 0
     let outcomes = try evaluate(formula, values, UnfoldedPath())
+    if isPossible {
+      return outcomes.contains {
+        if case .bool(false) = $0.value { return false } else { return true }
+      }
+    }
     guard outcomes.count == 1, case .bool(true) = outcomes[0].value else { return false }
     return true
   }

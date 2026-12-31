@@ -91,9 +91,9 @@ For a failure, map each step of the trace to the app's code, and decide whether 
 
 ## Prove a rule for every value
 
-A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves `@always` rules for all of them, with Z3 on `PATH`. Check first: a trace says more than a failed proof.
+A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves `@always` and `@contract` rules for all of them, with Z3 on `PATH`. Check first: a trace says more than a failed proof.
 
-- It proves rules about global variables, about a struct or a final class, about a struct before and after a call, and about plain values.
+- It proves rules about global variables, about a struct or a final class, about a struct or global variables before and after a call, about plain values, and about each call of a function with a contract.
 - Values can be `Int`, `Bool`, and optionals, arrays, enums, tuples and structs of these. Say something about every element with `allSatisfy` or `contains(where:)`, not with a loop. Anything else is refused by name with exit status 255.
 - Exit status 0 with `All N obligations proved` is a proof. Status 3 means that a theorem was not proved: the rule can be false, too weak for induction, or too hard for Z3 in 5 seconds.
 - The proof is about calls that finish. It doesn't show that no call crashes, or that a loop ends.
@@ -122,7 +122,7 @@ tla -checkDeadlock Counter.swift     # also find a state that no call can change
 tla -frame Counter.swift             # print the TLA+ module first
 tla sil -out generated Counter.swift # save the TLA+ module
 tla same old.swift:clamp new.swift:clamp # find a difference, or prove there is none
-tla tlapm Ledger.swift               # prove @always rules for every value with Z3
+tla tlapm Ledger.swift               # prove @always and @contract rules for every value with Z3
 tla Lamp.tla -config Lamp.cfg        # check a TLA+ module
 ```
 

@@ -168,6 +168,49 @@ Note: onlyGrows(_:_:) compares Meter before and after each call that changes it,
 
 Assigning a new value from outside, as in `meter = Meter()`, is not a call and is not checked.
 
+A rule about global variables compares them through a [`before` parameter](/invariants), in the same way.
+
+## Prove a contract
+
+A [contract](/invariants#contracts) holds for every call of a function, with any arguments and any state for which the `@always` rules of the file hold. Save this as `Till.swift`.
+
+```swift
+enum Refusal: Error { case funds }
+
+struct Till {
+  private(set) var coins: Int
+  private(set) var sales = 0
+
+  init() { coins = 0 }
+
+  mutating func pay(_ amount: Int) throws {
+    guard amount > 0, amount <= coins else { throw Refusal.funds }
+    coins -= amount
+  }
+}
+
+/// @contract pay modifies coins
+func pays(
+  _ amount: Int, _ outcome: Result<Void, any Error>, _ before: Till, _ after: Till
+) -> Bool {
+  switch outcome {
+  case .success: after.coins == before.coins - amount
+  case .failure: after.coins == before.coins
+  }
+}
+```
+
+```shell
+tla tlapm Till.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+[INFO]: All 2 obligations proved.
+```
+
+A contract is refused if it says nothing about any of the values that the proof tries, because it returns `true` early for all of them.
+
 ## Prove a loop
 
 A proof can't try every number of turns. Say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
@@ -303,7 +346,7 @@ tla tlapm Open.swift
 TlaUnsupportedError: Open.swift: add(_:) has 1 loop and 0 of them have a @loopInvariant: state what holds at the start of each turn
 ```
 
-Other rules than `@always` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
+Rules other than `@always` and `@contract` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
 
 ```swift
 var stage = 0
@@ -318,7 +361,7 @@ tla tlapm Fair.swift
 ```
 
 ```text
-TlaUnsupportedError: Fair.swift: only @always is translated for proofs yet (in finishes)
+TlaUnsupportedError: Fair.swift: only @always and @contract are translated for proofs yet (in finishes)
 ```
 
 ## Prover setup

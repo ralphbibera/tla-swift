@@ -10,6 +10,7 @@ extension SilProofMaker {
     let domain = try proofRecord(nominal, in: module)
     let holds = "Holds\(number)"
     let step = "Step\(number)"
+    holdsNames[type] = holds
     try defineRules(rules, nominal, holds: holds, step: step, isObject: isObject)
     let hasStep = rules.contains { SilTranslator.parameterTypes($0.type).count == 2 }
     guard !hasStep || !isObject else {
@@ -288,7 +289,7 @@ extension SilProofMaker {
     return (makeTheorem(domains, result, condition, ending, results), false)
   }
 
-  private func makeTheorem(
+  func makeTheorem(
     _ domains: [String], _ result: String, _ condition: String, _ ending: String,
     _ results: [String]
   ) -> String {
