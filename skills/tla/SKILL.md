@@ -86,6 +86,18 @@ Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` 
 
 For a failure, map each step of the trace to the app's code, and decide whether the code or the rule is wrong. If you fix the code, add a regression test and run `tla` again.
 
+## Prove a rule for every value
+
+A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves `@always` rules for all of them, with Z3 on `PATH`. Check first: a trace says more than a failed proof.
+
+- It proves rules about global variables, about a struct or a final class, about a struct before and after a call, and about plain values.
+- Values can be `Int`, `Bool`, enums without payloads, and structs of these. Anything else is refused by name with exit status 255.
+- Exit status 0 with `All N obligations proved` is a proof. Status 3 means that a theorem was not proved: the rule can be false, too weak for induction, or too hard for Z3 in 5 seconds.
+- The proof is about calls that finish. It doesn't show that no call crashes, or that a loop ends.
+- Report each `NOT COVERED` and `assumed:` line. The proof holds only with them.
+- A struct needs an init of its own that keeps the rule, and `private(set)` on the properties, because Swift's memberwise init and code outside can set any value.
+- Each loop needs `/// @loopInvariant total` above a top-level function that returns `Bool` and says what holds at the start of each turn. Its parameters take the variables of the function `total` by name. `/// @assume add` says what is true at each call of `add` from outside. The checker doesn't use these two tags. Don't add an assumption to make a proof pass.
+
 ## Limits
 
 - These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, `weak` references, and calls through `any P`.
@@ -106,11 +118,11 @@ tla -checkDeadlock Counter.swift     # also find a state that no call can change
 tla -frame Counter.swift             # print the TLA+ module first
 tla sil -out generated Counter.swift # save the TLA+ module
 tla same old.swift:clamp new.swift:clamp # look for an input where two functions differ
-tla tlapm Ledger.swift               # prove @always rules over global variables with Z3
+tla tlapm Ledger.swift               # prove @always rules for every value with Z3
 tla Lamp.tla -config Lamp.cfg        # check a TLA+ module
 ```
 
-`tla same` exits with 0 only when it tried every input. For an `Int` it can't, so it exits with 75 when it finds no difference. `tla tlapm` treats `Int` as unbounded and doesn't prove that calls never crash. TLC options take one dash, such as `-help`.
+`tla same` exits with 0 only when it tried every input. For an `Int` it can't, so it exits with 75 when it finds no difference. TLC options take one dash, such as `-help`.
 
 ## Draw a state chart
 

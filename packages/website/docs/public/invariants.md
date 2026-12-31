@@ -255,7 +255,7 @@ The checker refuses these and says why:
 - `modifies` for a function without state or for state that holds objects
 - a check with async calls, and `-checkDeadlock` in a file that also has state and rules about plain values
 
-[Proofs](/proving) don't cover contracts or rules with parameters. A random run with `-simulate` doesn't refuse a rule that never gets past its guards.
+[Proofs](/proving) don't cover contracts, or `before` with global variables. A random run with `-simulate` doesn't refuse a rule that never gets past its guards.
 
 ## Avoid side effects
 

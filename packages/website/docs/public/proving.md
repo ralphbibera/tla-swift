@@ -143,7 +143,7 @@ Arguments for which the rule crashes are not covered.
 
 ## Prove a rule about each step
 
-A rule that takes a struct twice compares the value before and after each call of a member that can change it. A call that changes nothing always passes. Save this as `Meter.swift`.
+A rule that takes a struct twice compares the value before and after each call that the checker compares: members that can change it, functions that take it `inout`, and functions that take one value and return another. A call that changes nothing always passes. Save this as `Meter.swift`.
 
 ```swift
 struct Meter {
@@ -166,7 +166,7 @@ Note: onlyGrows(_:_:) compares Meter before and after each call that changes it,
 [INFO]: All 4 obligations proved.
 ```
 
-Replacing the whole value from outside, as in `meter = Meter()`, is not a call of a member and is not checked.
+Assigning a new value from outside, as in `meter = Meter()`, is not a call and is not checked.
 
 ## Prove a loop
 
