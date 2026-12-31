@@ -33,7 +33,8 @@ tla Checkout.swift CheckoutRules.swift
 - A rule with one parameter checks that struct, enum, class or actor. With two parameters of the same type it compares the states before and after a call. With none it reads global variables. All rules of one run must take the same state.
 - For a type, `tla` starts from its inits and from functions that return it. It calls its mutating methods, functions that take it `inout`, and methods that change an object it holds. For global variables, it calls every nonprivate top-level function. Make a helper `private` if callers can't call it.
 - A rule whose parameters are plain values, such as `func doubles(_ n: Int) -> Bool { double(n) == 2 * n }`, is tried with every combination of the values below. It needs no state.
-- For a race, write each read and each write as its own function, or check an `actor`. Up to two async calls run at the same time and switch at each `await`.
+- For a race, check the `actor`, the `@MainActor` class or the global variables that the async code uses. Two calls of each async function run at the same time, and synchronous calls run between their steps. They switch at an `await` that waits, moves to another actor or runs code outside every actor. An `await` that stays on the same actor doesn't let another call in.
+- Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to it.
 
 | Tag | Meaning |
 | --- | --- |
@@ -46,6 +47,7 @@ tla Checkout.swift CheckoutRules.swift
 | `@view` | States with the same result count as one. It can hide a violation |
 | `@symmetric` | On an enum whose cases are interchangeable. It can hide a violation if code singles one out |
 | `@refines Abstract.swift` | The function returns the state of a simpler program, and each call must be one of its steps or change nothing there. Pass only the detailed file. A `.tla` file works too |
+| `@linearizable` | Above an actor or a class: overlapping calls must give the results and the final state of some order without overlap. Correct code can fail it, such as a `load` that returns early while another one runs |
 | `@public` | Call only public functions |
 | `@skipsCrashes` | Ignore calls that crash |
 
@@ -71,7 +73,8 @@ Read every line above `Starting...` before you trust a pass:
 - `tla-swift calls 2 of the 3 functions` counts what was skipped.
 - `not called when a precondition forbids it:` names actions whose `precondition` was taken as a promise of the caller.
 - `tried:` lists the values that a plain rule or a contract was tried with.
-- `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`.
+- `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`. With async calls, `-calls 3` runs 3 calls of each async function at once and up to 9 in all.
+- `code between awaits is treated as one step` names async functions outside an actor. Two threads can run them at once, and the check doesn't find such races.
 
 Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` as `""`, `"a"` and the literals of the code, a floating-point number as -1, 0, 0.5 and 1, and an array with up to 3 elements. Structs take every combination of their fields. When that is too many, a `NOT COVERED` line says what was tried.
 
@@ -100,7 +103,8 @@ A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves 
 
 ## Limits
 
-- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, `weak` references, and calls through `any P`.
+- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, arguments of type `any P`, task groups, continuations, `AsyncStream`, `Task.cancel()`, and locks in a program with async calls.
+- A `weak` reference never becomes `nil`, because objects aren't freed.
 - `deinit` doesn't run, and a `NOT COVERED` line names each one with code in it.
 - The state of an async check must be a class, an actor or global variables.
 

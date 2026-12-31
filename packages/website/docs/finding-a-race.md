@@ -109,6 +109,41 @@ Model checking completed. No error has been found.
 
 `Task.yield()` stands for the wait. If `charge` had an empty body, the call would stay on the actor and nothing could run in between. The checker follows the Swift runtime here and reports no race.
 
+## Calls that no order explains
+
+A race can also show in what calls return. Put `@linearizable` above an actor or a class, and the checker runs overlapping calls again, one at a time, in every order. The check fails when no order gives the same results and the same final state. It needs no rule. Save this as `Ids.swift`.
+
+```swift
+/// @linearizable
+actor Ids {
+  private var count = 0
+
+  func next() async -> Int {
+    let id = count
+    await Task.yield()
+    count = (id + 1) % 3
+    return id
+  }
+}
+```
+
+```shell
+tla Ids.swift
+```
+
+```text
+rules: Linearizable
+Linearizable: some order of the calls, run one at a time, must give the results and the final state
+Error: Invariant Linearizable is violated.
+State 5: <next (call 2) resumes>
+  returned |-> {<<<<"next", 2, <<>>>>, <<"ret", 0>>>>},
+  orders |-> {} ]
+```
+
+The command exits with status 12. Both calls return 0, which no order allows. `returned` has the call that just ended with its result, and `orders` is empty once no order is left.
+
+The check is off unless you ask for it, because correct code can fail it. A `load` that returns `false` while another `load` runs never does so when calls run one at a time. Objects are compared by what they hold, not by which object it is. The checker refuses a state that keeps objects in a set, a dictionary or an enum.
+
 ## Code outside an actor
 
 An async function that belongs to no actor can run on two threads at once. The checker runs its code between two `await`s as one step, so it can't find a race there. It says so. Save this as `Stock.swift`.

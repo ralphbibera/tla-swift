@@ -607,4 +607,129 @@ final class SilAsyncTests: XCTestCase {
         $0.hasPrefix("NOT COVERED by this result: what goes wrong when calls overlap")
       })
   }
+
+  func testLinearizableComparesResultsWithOneCallAtATime() throws {
+    try assertFixed(
+      """
+      /// @linearizable
+      actor Ids {
+        private var count = 0
+        func next() async -> Int { let n = count; await Task.yield(); count = (n + 1) % 3; return n }
+      }
+      """, by: "let n = count; await Task.yield()", "await Task.yield(); let n = count",
+      rule: "Linearizable")
+  }
+
+  func testLinearizableRunsSynchronousCallsInTheOrderToo() throws {
+    try assertFixed(
+      """
+      /// @linearizable
+      actor Bank {
+        private var a = 1
+        private var b = 0
+        func move() async -> Bool {
+          if a < 1 { return false }
+          a -= 1; await Task.yield(); b += 1
+          return true
+        }
+        func total() -> Int { a + b }
+      }
+      """, by: "await Task.yield(); b += 1", "b += 1; await Task.yield()", rule: "Linearizable")
+  }
+
+  func testLinearizableNumbersObjectsAsTheyAreFound() throws {
+    try assertFixed(
+      """
+      final class Node {
+        let value: Bool
+        let next: Node?
+        init(_ value: Bool, _ next: Node?) { self.value = value; self.next = next }
+      }
+      /// @linearizable
+      actor Stack {
+        private var top: Node?
+        func push(_ value: Bool) async { let old = top; await Task.yield(); top = Node(value, old) }
+      }
+      """, by: "let old = top; await Task.yield()", "await Task.yield(); let old = top",
+      rule: "Linearizable")
+  }
+
+  func testLinearizableWaitsForTheTasksOfACall() throws {
+    try assertFixed(
+      """
+      /// @linearizable
+      actor Work {
+        private var count = 0
+        private func one() async { let old = count; await Task.yield(); count = old + 1 }
+        func add() async { async let a: Void = one(); await a; Task { await one() } }
+      }
+      """, by: "let old = count; await Task.yield()", "await Task.yield(); let old = count",
+      rule: "Linearizable", calls: 1)
+  }
+
+  func testLinearizableIsRefusedWhereItCannotCompare() {
+    assertRefused("/// @linearizable\nstruct Point { var x = 0 }", "above an actor or a class")
+    assertRefused(
+      """
+      final class Item {}
+      /// @linearizable
+      actor Shelf {
+        private var items: [Int: Item] = [:]
+        func put(_ id: Int) async { await Task.yield(); items[id] = Item() }
+      }
+      """, "@linearizable can't compare a Dictionary<Int, Item>")
+  }
+
+  func testEveryKindOfActionTakesPartInTheSchedule() throws {
+    try assertFixed(
+      """
+      actor Shop {
+        fileprivate var stock = 1
+        fileprivate var sold = 0
+        fileprivate func take() { stock -= 1; sold += 1 }
+      }
+      func buy(_ shop: isolated Shop) async {
+        if shop.stock > 0 { await Task.yield(); shop.take() }
+      }
+      /// @always
+      func neverOversold(_ shop: isolated Shop) -> Bool { shop.sold <= 1 }
+      """, by: "await Task.yield(); shop.take()", "shop.take(); await Task.yield()",
+      rule: "neverOversold")
+    try assertFixed(
+      """
+      enum Shop {
+        @MainActor static var stock = 1
+        @MainActor static func buy() async { if stock > 0 { await Task.yield(); stock -= 1 } }
+      }
+      /// @always
+      @MainActor func neverNegative() -> Bool { Shop.stock >= 0 }
+      """, by: "await Task.yield(); stock -= 1", "stock -= 1; await Task.yield()",
+      rule: "neverNegative")
+    try assertFixed(
+      """
+      actor Till {
+        private var cash = 1
+        private(set) var low = 0
+        func pay() async { if cash > 0 { await Task.yield(); cash -= 1; low = min(low, cash) } }
+      }
+      @MainActor final class Shop {
+        let till = Till()
+        private(set) var seen = 0
+        init() {}
+        func look() async { seen = await till.low }
+      }
+      /// @always
+      @MainActor func neverNegative(_ shop: Shop) -> Bool { shop.seen >= 0 }
+      """, by: "await Task.yield(); cash -= 1", "cash -= 1; await Task.yield()",
+      rule: "neverNegative")
+    assertRefused(
+      """
+      actor Bank { private var cash = 1; func pay() async { cash -= 1 } }
+      let bank = Bank()
+      var seen = 0
+      func look() async { seen += 1 }
+      /// @always
+      func valid() -> Bool { seen >= 0 }
+      """, "Bank.pay() can overlap other calls, so it can't be left out")
+  }
 }

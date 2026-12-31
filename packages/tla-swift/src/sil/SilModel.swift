@@ -5,7 +5,8 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silSortingModule, silUnorderedModule, silFoundationModule, silTaskModule, silValueModule, "\n====\n",
+  silSortingModule, silUnorderedModule, silFoundationModule, silTaskModule, silOrderModule,
+  silValueModule, "\n====\n",
 ].joined(separator: "\n")
 
 struct SilModel {
@@ -1056,7 +1057,8 @@ func makeSilModel(
     }
   let constraints = ruleNames.filter { tags.properties[$0] == .constraint }
   let checks = ruleNames.filter { tags.properties[$0] != .view && !constraints.contains($0) }
-  guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
+  guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil || tags.linearizable != nil
+  else {
     throw SilError(
       description: "no rule to check: put /// @always above a function that returns Bool")
   }
@@ -1107,13 +1109,17 @@ func makeSilModel(
         silParameters($0).isEmpty || previousValues[$0.symbol] != nil
           || takesPlainValues($0, in: module)
       })
-    ? abstract?.state
+    ? abstract?.state ?? (rules.isEmpty ? tags.linearizable : nil)
       ?? (rules.first ?? contracts.first { $0.isMethod }?.target).flatMap { function in
         let types = silParameters(function)
         return (rules.isEmpty ? types.last : types.first)?.type
       } : nil
   for rule in rules where stateType != nil && silParameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
+  }
+  if let name = tags.linearizable, name != stateType {
+    throw SilError(
+      description: "@linearizable is on \(name), but the rules are about another state")
   }
   /// A rule that takes the state twice compares the states before and after each call.
   func comparesStates(_ rule: SilFunction) -> Bool {
@@ -1350,7 +1356,9 @@ func makeSilModel(
     } catch { return "\(error)" }
   }
   let targeted = contracts.map(\.target)
-  let checked = candidateActions.map(\.function) + tagged + targeted + starts
+  let checked =
+    (candidateActions + other.actions.filter { module.canOverlap($0.function) }).map(\.function)
+    + tagged + targeted + starts
   try checkSilConcurrency(findReachable(checked.map(\.symbol), in: module))
   try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
@@ -1362,7 +1370,10 @@ func makeSilModel(
     return true
   }
   for action in other.actions {
-    if let reason = reasonNotToCall(action.function) {
+    if module.canOverlap(action.function), !action.isReturningState {
+      if let reason = untranslated(action.function) { throw SilError(description: reason) }
+      candidateActions.append(action)
+    } else if let reason = reasonNotToCall(action.function) {
       guard !module.canOverlap(action.function) else { throw SilError(description: reason) }
       leftOut.append(reason)
     } else {
@@ -1681,11 +1692,28 @@ func makeSilModel(
     + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
     + (hasChildren ? ["SilChildren"] : [])
   if !apart.isEmpty { variables.append(silTried) }
+  let isOrderChecked = isScheduled && tags.linearizable != nil
+  if isOrderChecked {
+    guard apart.isEmpty else {
+      throw SilError(
+        description: "@linearizable together with rules about plain values is not translated yet")
+    }
+    for function in actions.map(\.function) {
+      let results = resultTypes(function)
+      guard !results.contains(where: { $0.hasPrefix("@out ") }),
+        !results.contains(where: { module.nominals.canHoldObjects(removeAttributes($0).type) })
+      else {
+        throw SilError(description: "@linearizable can't compare the results of \(function.name)")
+      }
+    }
+    variables.append("SilCalls")
+  }
   func call(
-    _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
+    _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H",
+    children: String = "SilChildren"
   ) throws -> String {
     var values = try resultAddresses(function, translator) + arguments
-    if translator.startsTasks(function.symbol) { values.append("SilChildren") }
+    if translator.startsTasks(function.symbol) { values.append(children) }
     if translator.usesGlobals(function.symbol) { values.append(globals) }
     if translator.usesHeap(function.symbol) { values.append(heap) }
     let name = translator.operatorName(function.symbol)
@@ -1819,7 +1847,8 @@ func makeSilModel(
   }
   let scheduled = (hasGlobals ? "G" : "0") + ", " + (hasHeap ? "H" : "0")
   var schedule = SilSchedule(
-    hasChildren: hasChildren, slots: slots, starts: asyncStarts, memory: scheduled)
+    hasChildren: hasChildren, slots: slots, starts: asyncStarts, memory: scheduled,
+    isOrderChecked: isOrderChecked)
   if isScheduled { body.append(translator.scheduler.definitions) }
 
   if isDeadlockChecked, isScheduled {
@@ -1846,7 +1875,8 @@ func makeSilModel(
       updates.append("state' = done.c\(entry[place].id)")
     case .result where isTask:
       throw SilError(
-        description: "\(function.name) returns the state after an await, which is not translated yet")
+        description:
+          "\(function.name) returns the state after an await, which is not translated yet")
     case .result:
       let value = returnedValue(function, "done")
       let isOptional = returnedType(function) != stateType
@@ -1908,15 +1938,20 @@ func makeSilModel(
         throw SilError(
           description: "sampling results from asynchronous calls is not translated yet")
       }
+      let recorded = names.indices.map { "silCall[3][\($0 + 1)]" }
+      let alone = try call(
+        function, action.values(recorded).map { $0.replacingOccurrences(of: "H[", with: "silH[") },
+        globals: "silG", heap: "silH", children: "SilNoChildren")
       if isTask {
         let values =
           try resultAddresses(function, translator) + action.values(names)
         schedule.addTask(
           name, arguments: arguments, quantify: prefix, call: invocation,
-          executor: try translator.place(of: function, values), updates: updates)
+          executor: try translator.place(of: function, values), alone: alone, updates: updates)
       } else {
         schedule.addCall(
-          name, arguments: arguments, quantify: prefix, call: invocation, updates: updates)
+          name, arguments: arguments, quantify: prefix, call: invocation, alone: alone,
+          updates: updates)
       }
     } else {
       body.append(
@@ -1939,12 +1974,30 @@ func makeSilModel(
     if hasHeap { updates.append("H' = next.h") }
     schedule.addChildren(updates: updates)
   }
-  let firstTried = apart.isEmpty ? "" : " /\\ \(silTried) = <<>>"
-  body.append(
-    "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
-      + pools.map { " /\\ \($0.value) = {}" }.joined() + firstTried
-      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = \(schedule.initialTasks)" : "")
-      + (hasChildren ? " /\\ SilChildren = SilNoChildren" : ""))
+  var starting = ["(\(initial.joined(separator: " \\/ ")))"] + pools.map { "\($0.value) = {}" }
+  if !apart.isEmpty { starting.append("\(silTried) = <<>>") }
+  if isScheduled { starting += ["SilStarted = 0", "SilTasks = \(schedule.initialTasks)"] }
+  if hasChildren { starting.append("SilChildren = SilNoChildren") }
+  if isOrderChecked {
+    starting.append(
+      "SilCalls = [running |-> {}, returned |-> {}, orders |-> {SilNoOrder(\(scheduled))}]")
+  }
+  body.append("Init ==\n  " + starting.joined(separator: " /\\ "))
+  if isOrderChecked {
+    let order = SilOrder(
+      module: module,
+      roots: zip(globals, globalTypes).map { global, type in
+        (type: String(type.drop { $0 == "$" }), value: "silG.\(global.field)")
+      } + (stateType.map { [(type: $0, value: "state")] } ?? []),
+      hasGlobals: hasGlobals, hasHeap: hasHeap)
+    body.append(try order.definitions())
+    body.append(
+      silOrderSteps(starts: schedule.alone, tasks: schedule.names, hasChildren: hasChildren))
+    guard usedNames.insert(silOrderRule).inserted else {
+      throw SilError(description: "\(silOrderRule) is the name of the rule of @linearizable")
+    }
+    body.append("\(silOrderRule) == SilCalls.orders # {}")
+  }
   var silentContracts: [(definition: String, config: String)] = []
   var contractNames: [[String]] = []
   for (contract, sets) in zip(contracts, contractSets) {
@@ -2102,6 +2155,7 @@ func makeSilModel(
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   var config = "INIT Init\nNEXT Next\n"
+  if isOrderChecked { config += "INVARIANT \(silOrderRule)\n" }
   if !fairness.isEmpty {
     body.append("SilVars == \(tuple)")
     body.append(
@@ -2405,7 +2459,15 @@ func makeSilModel(
   if isPublicOnly {
     notes.append("only public functions are called, as the rule file asks with @public")
   }
-  notes.append("rules: \(checks.isEmpty ? "none" : checks.joined(separator: ", "))")
+  let checkedRules = checks + (tags.linearizable == nil ? [] : [silOrderRule])
+  notes.append("rules: \(checkedRules.isEmpty ? "none" : checkedRules.joined(separator: ", "))")
+  if tags.linearizable != nil, !isScheduled {
+    notes.append("\(silOrderRule) holds because no call waits, so the checker runs one at a time")
+  } else if isOrderChecked {
+    notes.append(
+      "\(silOrderRule): some order of the calls, run one at a time, must give the results and the final state"
+    )
+  }
   for name in constraints {
     let isStep =
       rules.contains {

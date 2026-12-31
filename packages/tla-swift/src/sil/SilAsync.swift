@@ -473,10 +473,27 @@ struct SilAsync {
           ? """
 
 
-          SilReady(silStack) ==
+          SilReady(silStack, silKids) ==
             LET first == Head(silStack) IN
-            IF "wait" \\in DOMAIN first THEN SilChildren.held[first.wait].stack = <<>> ELSE TRUE
-          """ : "")
+            IF "wait" \\in DOMAIN first THEN silKids.held[first.wait].stack = <<>> ELSE TRUE
+
+          SilRunHeld(silId, silKids, silG, silH) ==
+            LET task == silKids.held[silId]
+                next == SilRun(task.stack, task.reply, Head(task.stack).on, silKids, silG, silH)
+            IN [next EXCEPT !.kids.held[silId] =
+                 [stack |-> next.stack, reply |-> next.reply, didReturn |-> next.k # "throw"]]
+
+          SilRunLoose(silTask, silKids, silG, silH) ==
+            LET others == [silKids EXCEPT !.loose = SilLooseTake(@, silTask)]
+                next == SilRun(silTask[2], silTask[3], Head(silTask[2]).on, others, silG, silH)
+            IN IF next.stack = <<>> THEN next
+               ELSE [next EXCEPT !.kids.loose = SilLooseAdd(@, SilLoose(next.stack, next.reply))]
+          """
+          : """
+
+
+          SilReady(silStack, silKids) == TRUE
+          """)
   }
 }
 
@@ -502,31 +519,25 @@ struct SilSchedule {
 
   /// Adds the step in which any child task goes on.
   mutating func addChildren(updates: [String]) {
-    let updates = updates + ["SilStarted' = SilStarted", "SilTasks' = SilTasks"]
+    let updates =
+      updates + ["SilStarted' = SilStarted", "SilTasks' = SilTasks", "SilChildren' = next.kids"]
+      + observe()
     definitions.append(
       """
       SilHeldChild(i) ==
         /\\ SilChildren.held[i].stack # <<>>
-        /\\ SilReady(SilChildren.held[i].stack)
-        /\\ LET task == SilChildren.held[i]
-               next == SilRun(task.stack, task.reply, Head(task.stack).on, SilChildren, \(memory))
-           IN
+        /\\ SilReady(SilChildren.held[i].stack, SilChildren)
+        /\\ LET next == SilRunHeld(i, SilChildren, \(memory)) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
-           /\\ SilChildren' = [next.kids EXCEPT !.held[i] =
-                [stack |-> next.stack, reply |-> next.reply, didReturn |-> next.k # "throw"]]
       """)
     definitions.append(
       """
       SilLooseChild(task) ==
-        /\\ SilReady(task[2])
-        /\\ LET others == [SilChildren EXCEPT !.loose = SilLooseTake(@, task)]
-               next == SilRun(task[2], task[3], Head(task[2]).on, others, \(memory))
-           IN
+        /\\ SilReady(task[2], SilChildren)
+        /\\ LET next == SilRunLoose(task, SilChildren, \(memory)) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
-           /\\ SilChildren' = IF next.stack = <<>> THEN next.kids
-                ELSE [next.kids EXCEPT !.loose = SilLooseAdd(@, SilLoose(next.stack, next.reply))]
       """)
     definitions.append(
       """
@@ -541,22 +552,50 @@ struct SilSchedule {
   }
 
   let memory: String
+  /// Whether `SilCalls` follows the orders that the calls could have run in.
+  let isOrderChecked: Bool
+  /// How each call starts when it runs alone.
+  private(set) var alone: [String] = []
+
+  private func observe(started: String = "{}", returned: String = "{}") -> [String] {
+    guard isOrderChecked else { return [] }
+    let parts = memory.components(separatedBy: ", ").map { $0 == "0" ? "0" : $0 + "'" }
+    return [
+      "SilCalls' = SilObserve(\(started), \(returned), SilTasks', \(hasChildren ? "SilChildren'" : "0"), \(parts.joined(separator: ", ")))"
+    ]
+  }
+
+  private func identity(_ name: String, _ slot: Int, _ arguments: String) -> String {
+    "<<\"\(name)\", \(slot), <<\(arguments.dropFirst().dropLast())>>>>"
+  }
+
+  private mutating func addAlone(_ name: String, _ call: String, _ executor: String) {
+    guard isOrderChecked else { return }
+    alone.append(
+      "IF silCall[1] = \"\(name)\" THEN LET done == \(call) IN IF done.k = \"skip\" THEN {} ELSE SilEnds(SilThen(done, <<>>, \(executor), \(hasChildren ? "SilNoChildren" : "0"), silG, silH)) ELSE"
+    )
+  }
   private var children: String { hasChildren ? "SilChildren" : "0" }
 
   /// Adds a function that runs from start to end, whatever else is waiting.
   mutating func addCall(
-    _ name: String, arguments: String, quantify: String, call: String, updates: [String]
+    _ name: String, arguments: String, quantify: String, call: String, alone: String,
+    updates: [String]
   ) {
+    let invocation = call
+    addAlone(name, alone, SilPlace.anywhere)
     var updates = updates + ["SilStarted' = SilStarted + 1", "SilTasks' = SilTasks"]
     if hasChildren {
       updates.append(
         "SilChildren' = IF \"kids\" \\in DOMAIN done THEN done.kids ELSE SilChildren")
     }
+    let call = identity(name, 0, arguments)
+    updates += observe(started: "{\(call)}", returned: "{<<\(call), <<done.k, done.r>>>>}")
     definitions.append(
       """
       \(name)\(arguments) ==
         /\\ SilStarted < \(starts)
-        /\\ LET done == \(call) IN
+        /\\ LET done == \(invocation) IN
            /\\ \(join(updates))
       """)
     steps.append(quantify + name + arguments)
@@ -565,15 +604,19 @@ struct SilSchedule {
   /// Adds an async function. `executor` is what its first piece of code runs on.
   mutating func addTask(
     _ name: String, arguments: String, quantify: String, call: String, executor: String,
-    updates: [String]
+    alone: String, updates: [String]
   ) {
     names.append(name)
+    addAlone(name, alone, executor)
     let updates = updates + (hasChildren ? ["SilChildren' = next.kids"] : [])
     for slot in 1...slots {
       let task = "SilTasks.\(name)[\(slot)]"
       let start = "\(name)_call\(slot)_starts"
       let earlier = (1..<slot).map { "SilTasks.\(name)[\($0)].stack # <<>> /\\ " }.joined()
       let change = "SilTasks' = [SilTasks EXCEPT !.\(name)[\(slot)] = SilTask(next)]"
+      let identity = identity(name, slot, arguments)
+      let begun = observe(started: "{\(identity)}", returned: "SilResult(\(identity), next)")
+      let resumed = observe(returned: "SilResult(SilRunning(\"\(name)\", \(slot)), next)")
       definitions.append(
         """
         \(start)\(arguments) ==
@@ -583,19 +626,19 @@ struct SilSchedule {
              IN
              /\\ done.k # "skip"
              /\\ next.k # "skip"
-             /\\ \(join(updates + ["SilStarted' = SilStarted + 1", change]))
+             /\\ \(join(updates + ["SilStarted' = SilStarted + 1", change] + begun))
         """)
       labels[start] = "\(name) (call \(slot)) starts"
       steps.append(quantify + start + arguments)
       let resume = "\(name)_call\(slot)_resumes"
-      let ready = hasChildren ? " /\\ SilReady(\(task).stack)" : ""
+      let ready = hasChildren ? " /\\ SilReady(\(task).stack, SilChildren)" : ""
       definitions.append(
         """
         \(resume) ==
           /\\ \(task).stack # <<>>\(ready)
           /\\ LET next == SilRun(\(task).stack, \(task).reply, Head(\(task).stack).on, \(children), \(memory)) IN
              /\\ next.k # "skip"
-             /\\ \(join(updates + ["SilStarted' = SilStarted", change]))
+             /\\ \(join(updates + ["SilStarted' = SilStarted", change] + resumed))
         """)
       labels[resume] = "\(name) (call \(slot)) resumes"
       steps.append(resume)

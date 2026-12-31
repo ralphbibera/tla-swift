@@ -86,6 +86,8 @@ private func findIgnoredTag(_ line: String) -> String? {
 
 struct SilTags {
   var symmetric: [String] = []
+  /// The actor or class whose calls must give the results of some order without overlap.
+  var linearizable: String?
   /// Every tagged function, contracts included.
   var rules: [String] = []
   var properties: [String: SilRule] = [:]
@@ -107,8 +109,8 @@ struct SilTags {
         source.contains("@\($0)")
       }
       || [
-        "contract", "refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength",
-        "loopInvariant", "assume",
+        "contract", "refines", "symmetric", "linearizable", "fair", "strongFair", "range", "values",
+        "maxLength", "loopInvariant", "assume",
       ]
       .contains {
         source.contains("/// @\($0)")
@@ -153,7 +155,21 @@ struct SilTags {
         pending.removeAll()
         continue
       }
+      if pending == ["linearizable"],
+        let start = line.range(of: "actor ")?.upperBound ?? line.range(of: "class ")?.upperBound
+      {
+        let name = String(line[start...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        guard !name.isEmpty, linearizable == nil else {
+          throw SilError(description: "only one type can have @linearizable: \(name)")
+        }
+        linearizable = name
+        pending.removeAll()
+        continue
+      }
       guard let start = line.range(of: "func ")?.upperBound else {
+        if pending[0] == "linearizable", !line.hasPrefix("@") {
+          throw SilError(description: "@linearizable must be above an actor or a class")
+        }
         if line.hasPrefix("@") { continue }
         throw SilError(description: "@\(pending[0]) must be above a function")
       }
