@@ -428,6 +428,11 @@ func findHiddenWriters(
         !module.protectedSetters.contains(function.name)
       else { return nil }
       if isClosure(function) { return hasClosures ? (function, closureReason) : nil }
+      if nominal.isActor, function.name.hasPrefix(nominal.name + "."),
+        function.name.hasSuffix(".setter")
+      {
+        return nil
+      }
       guard !function.name.hasSuffix(".deinit"), isOffered(function),
         !isInit(function, of: nominal.name, in: module)
       else { return nil }
