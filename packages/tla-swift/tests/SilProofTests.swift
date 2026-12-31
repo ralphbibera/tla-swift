@@ -103,6 +103,7 @@ final class SilProofTests: XCTestCase {
       "private var hook = 0 { didSet { balance = -1 } }\nfunc touch() { hook += 1 }",
       "var hook = 0 { didSet { balance = -1 } }\nfunc touch() { hook += 1 }",
       "var lowered: Int { get { balance } set { balance = newValue - 1 } }",
+      "func wipe(_ n: Int) { var i = 0; while i < n { balance -= 1; i += 1 } }",
     ] {
       try await assertNotProved("private(set) var balance = 0\n" + writer + solvent)
     }
@@ -113,10 +114,6 @@ final class SilProofTests: XCTestCase {
       ("final class Bank { func wipe() { balance = -5 } }", "Bank.wipe()"),
       ("func wipe<T>(_ value: T) { balance = -5 }", "wipe<A>(_:)"),
       ("func wipe() async { balance = -5 }", "wipe()"),
-      (
-        "func wipe(_ n: Int) { var i = 0; while i < n { balance -= 1; i += 1 } }",
-        "wipe(_:) has 1 loop"
-      ),
       ("func wipe(_ n: Int) { if n > 0 { balance -= 1; wipe(n - 1) } }", "recursive"),
       ("func wipe() { withUnsafeMutablePointer(to: &balance) { $0.pointee = -5 } }", "wipe"),
       ("final class Hold { deinit { balance = -5 } }\nfunc make() -> Hold { Hold() }", "deinit"),
@@ -219,8 +216,9 @@ final class SilProofTests: XCTestCase {
     XCTAssertEqual(try makeTestProof("private(set) var balance = 0" + rule).notes.dropFirst(), [])
   }
 
-  func testRefusesSetState() throws {
-    assertRefused("var items: Set<Int> = []\nfunc empty() -> Bool { items.isEmpty }", "Set<Int>")
+  func testRefusesOtherState() throws {
+    assertRefused(
+      "var item: Set<Character> = []\nfunc empty() -> Bool { item.isEmpty }", "Character")
   }
 
   // MARK: Structs

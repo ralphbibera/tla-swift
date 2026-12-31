@@ -301,10 +301,10 @@ final class SilProofArrayTests: XCTestCase {
 
   func testUsesOfArraysThatCanNotBeFollowedAreRefused() throws {
     for (body, reason) in [
-      ("a.map { $0 + 1 }.reduce(0, +) == 3", "each element"),
+      ("a.map { $0 + 1 }.reduce(0, +) == 3", "the result of map"),
       ("Array(repeating: 1, count: a.count).count == 3", "functionConstruction"),
       ("a.sorted() == a", "SilSort"),
-      ("Set(a).count == 3", "Set"),
+      ("Set(a).count == 3", "a set or dictionary"),
     ] {
       let source = "/// @always\nfunc rule(_ a: [Int]) -> Bool { \(body) }"
       XCTAssertThrowsError(try makeTestProof(source), source) { error in

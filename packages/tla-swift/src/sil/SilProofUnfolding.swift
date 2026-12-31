@@ -12,12 +12,15 @@ indirect enum UnfoldedValue {
   /// A field that a trapped call doesn't have. Nothing can use it, only pass it on.
   case missing
   case array(UnfoldedArray)
+  case map(UnfoldedMap)
 }
 
 /// Loops that are followed turn by turn. A path that takes more turns ends without an answer.
 struct UnrolledLoops {
   let names: Set<String>
   let most: Int
+  /// Whether such a path stops the proof, which else would say nothing about it.
+  var mustEnd = false
 }
 
 /// A path on which a goal may not hold, with the values that it is about.
@@ -46,6 +49,9 @@ struct UnfoldedPath {
   var reads: [Int: [(position: UnfoldedValue, value: UnfoldedValue)]] = [:]
   var elementFacts: [UnfoldedElementFact] = []
   var equalArrays: [(UnfoldedArray, UnfoldedArray)] = []
+  /// What was read from each base of a set or dictionary, by its key.
+  var mapReads: [Int: [(key: UnfoldedValue, value: UnfoldedValue)]] = [:]
+  var mapFacts: [UnfoldedMapFact] = []
   /// The loop whose next turn starts here, with the values it starts with.
   var ended: (loop: String, values: [String: UnfoldedValue])?
   /// The loops that the first of two compared functions ran, and how many have a partner.
@@ -96,6 +102,7 @@ final class SilProofUnfolder {
   /// The values that each loop on the current path started with.
   private var entries: [String: Values] = [:]
   var bases: [UnfoldedBase] = []
+  var mapBases: [UnfoldedMapBase] = []
   private var isInRange = false
   /// The names that each name for one of a few can stand for.
   private var members: [String: Set<String>] = [:]
@@ -204,7 +211,9 @@ final class SilProofUnfolder {
   }
 
   private func refuse(_ expression: Expression) -> SilError {
-    SilError(description: "a proof can't follow a \(expression.kind) in the translated code")
+    let name = expression.operatorName.map { " \($0)" } ?? ""
+    return SilError(
+      description: "a proof can't follow a \(expression.kind)\(name) in the translated code")
   }
 
   func fresh(_ name: String) -> String {
@@ -269,6 +278,12 @@ final class SilProofUnfolder {
       let array = UnfoldedArray(
         base: base, start: zero(), end: .atom(end, isInteger: true))
       return [(.array(array), path)]
+    case .apply where set.operatorName == "SetOf" && set.args.count == 1:
+      let base = UnfoldedMapBase.any(name: name, key: set.args[0], value: nil)
+      return [(.map(makeMap(base, isSet: true)), path)]
+    case .apply where set.operatorName == "MapOf" && set.args.count == 2:
+      let base = UnfoldedMapBase.any(name: name, key: set.args[0], value: set.args[1])
+      return [(.map(makeMap(base, isSet: false)), path)]
     case .setEnumeration where set.elements.count == 1 && set.elements[0].kind == .number:
       return [(.atom(set.elements[0].text ?? "0", isInteger: true), path)]
     case .setEnumeration:
@@ -369,7 +384,7 @@ final class SilProofUnfolder {
         if let unrolled, unrolled.names.contains(name) {
           var path = path
           path.turns += 1
-          if path.turns <= unrolled.most { pending.append((definition.body, [:], path)) }
+          if try canTurn(path, unrolled) { pending.append((definition.body, [:], path)) }
         } else if let lockstep, lockstep.loops[name] != nil {
           found += try runCompared(definition, [:], path, lockstep)
         } else if loops[name] != nil {
@@ -419,7 +434,7 @@ final class SilProofUnfolder {
           if let unrolled, unrolled.names.contains(definition.name) {
             var path = path
             path.turns += 1
-            if path.turns <= unrolled.most { pending.append((definition.body, given, path)) }
+            if try canTurn(path, unrolled) { pending.append((definition.body, given, path)) }
           } else if let lockstep, lockstep.loops[definition.name] != nil {
             found += try runCompared(definition, given, path, lockstep)
           } else if Self.isElementLoop(definition.name) {
@@ -445,6 +460,12 @@ final class SilProofUnfolder {
       }
     }
     return found
+  }
+
+  private func canTurn(_ path: UnfoldedPath, _ unrolled: UnrolledLoops) throws -> Bool {
+    if path.turns <= unrolled.most { return true }
+    if unrolled.mustEnd { throw SilError(description: "a loop takes too many turns to follow") }
+    return false
   }
 
   /// The translator names the operator of a library function that calls a closure this way.
@@ -473,6 +494,12 @@ final class SilProofUnfolder {
       }
     case .tuple:
       return try evaluateAll(expression.elements, values, path).map { (.tuple($0), $1) }
+    case .setEnumeration:
+      return try evaluateAll(expression.elements, values, path).map { items, path in
+        var made = makeMap(.empty, isSet: true)
+        made.writes = items.map { ($0, .bool(true)) }
+        return (.map(made), path)
+      }
     case .fieldAccess:
       guard let record = expression.record else { throw refuse(expression) }
       return try evaluate(record, values, path).map { value, path in
@@ -490,6 +517,12 @@ final class SilProofUnfolder {
       return try evaluateAll([function, expression.args[0]], values, path).flatMap {
         items, path -> [Outcome] in
         if case .missing = items[0] { return [(.missing, path)] }
+        if case .map(let map) = items[0], !map.isSet {
+          return try read(map, at: items[1], path).map { value, path in
+            guard case .record(let fields) = value else { throw refuse(expression) }
+            return (fields.first { $0.name == "v" }?.value ?? .missing, path)
+          }
+        }
         if case .tuple(let parts) = items[0], let index = number(items[1]),
           parts.indices.contains(index - 1)
         {
@@ -532,7 +565,10 @@ final class SilProofUnfolder {
       return try evaluateJunction(args[...], isAnd: name == "/\\", values, path)
     }
     if name == "\\in" || name == "\\notin" {
-      guard args.count == 2, args[1].kind == .setEnumeration else { throw refuse(expression) }
+      guard args.count == 2 else { throw refuse(expression) }
+      if args[1].kind != .setEnumeration {
+        return try evaluateMembership(expression, values, path)
+      }
       return try evaluateAll([args[0]] + args[1].elements, values, path).map { items, path in
         let matches = try items.dropFirst().map { try compare(items[0], $0) }
         let isMember = try join(matches, isAnd: false)
@@ -545,6 +581,12 @@ final class SilProofUnfolder {
     return try evaluateAll(args, values, path).flatMap { items, path -> [Outcome] in
       if name == "\\o", let joined = joinTexts(items, path) { return [joined] }
       if name == "SilStringLess", items.count == 2 { return [try compareTexts(items, path)] }
+      let hasMap = items.contains { if case .map = $0 { true } else { false } }
+      if hasMap || Self.mapOperators.contains(name),
+        let found = try evaluateMap(name, items, path)
+      {
+        return found
+      }
       if ["Len", "Head", "Tail", "Append", "SubSeq", "\\o"].contains(name) {
         return try evaluateSequence(name, items, path)
       }
@@ -753,7 +795,7 @@ final class SilProofUnfolder {
     try requireValue(outcome.path)
     var path = outcome.path
     switch outcome.value {
-    case .bool, .missing: return [outcome]
+    case .bool, .missing, .map: return [outcome]
     case .array(let array):
       return try shareAll([array.start, array.end], path).map { items, path in
         var array = array
@@ -802,9 +844,11 @@ final class SilProofUnfolder {
 
   // MARK: Loops
 
+  func hasLoop(_ definition: Definition) -> Bool { loops[definition.name] != nil }
+
   /// Proves what holds at the start of the first turn, and then follows one turn that starts with
   /// any values for which it holds. A path that starts the next turn ends there.
-  private func runLoop(
+  func runLoop(
     _ definition: Definition, _ given: Values, _ path: UnfoldedPath
   ) throws -> [Outcome] {
     let name = definition.name
@@ -931,6 +975,7 @@ final class SilProofUnfolder {
           let named = parts.enumerated().map { ("\(place).\($0.offset)", $0.element) }
           return try forgetAll(named, isGone, path).map { (.tuple($0), $1) }
         case .missing: return [(.missing, path)]
+        case .map(let map): return [(isGone ? .map(try forgetMap(map)) : value, path)]
         case .bool, .truth, .atom:
           guard isGone else { return [(value, path)] }
           let name = fresh("any")
@@ -998,6 +1043,9 @@ final class SilProofUnfolder {
       if case .empty = base { return try forgetBase(right) }
       return base
     case .empty: return array.writes.first.map { .like($0.value) } ?? .empty
+    case .filtered(let source, _, _): return try forgetBase(source)
+    case .mapped:
+      throw SilError(description: "the result of map can't be changed in a loop yet")
     case let base: return base
     }
   }
@@ -1030,6 +1078,7 @@ final class SilProofUnfolder {
       path.steps.append(.any(name, set: "BOOLEAN"))
       return [(.truth(name, isNegated: false), path)]
     case .missing: return [(.missing, path)]
+    case .map(let map): return [(.map(try forgetMap(map)), path)]
     case .tuple, .array: throw refuseArray()
     }
   }
@@ -1081,6 +1130,8 @@ final class SilProofUnfolder {
       if text != other || isNegated != isOtherNegated { changed.insert(place) }
     case (.truth, .bool): changed.insert(place)
     case (.missing, .missing): return
+    case (.map(let map), .map(let other)):
+      if try !isSameMap(map, other) { changed.insert(place) }
     case (.array(let array), .array(let other)):
       var ends = other
       (ends.start, ends.end) = (array.start, array.end)
@@ -1154,6 +1205,7 @@ final class SilProofUnfolder {
           case .any(_, let set) = bases[array.base], let sample = makeSample(of: set)
         else { return .tuple([]) }
         return .tuple(Array(repeating: sample, count: size))
+      case .map(let map): return .map(makeMap(.empty, isSet: map.isSet))
       default: return value
       }
     }
@@ -1193,6 +1245,8 @@ final class SilProofUnfolder {
       return first.kind == .string ? value : .record([("t", value)])
     case .apply where set.operatorName == "Either": return set.args.last.flatMap(makeSample)
     case .apply where set.operatorName == "Array": return .tuple([])
+    case .apply where ["SetOf", "MapOf"].contains(set.operatorName ?? ""):
+      return .map(makeMap(.empty, isSet: set.operatorName == "SetOf"))
     case .apply where set.operatorName == "Tuple":
       let parts = set.args.compactMap(makeSample)
       return parts.count == set.args.count ? .tuple(parts) : nil

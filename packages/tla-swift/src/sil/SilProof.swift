@@ -39,6 +39,13 @@ func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws ->
   if type.hasPrefix("Array<"), let element = silArguments(type).first {
     return "Array(\(try domain(element)))"
   }
+  if type.hasPrefix("Set<"), type.hasSuffix(">") {
+    return "SetOf(\(try domain(silArguments(type)[0])))"
+  }
+  if type.hasPrefix("Dictionary<"), type.hasSuffix(">"), silArguments(type).count == 2 {
+    let parts = silArguments(type)
+    return "MapOf(\(try domain(parts[0])), \(try domain("Optional<\(parts[1])>")))"
+  }
   if type.hasPrefix("("), type.hasSuffix(")"), type != "()", !type.contains(" -> ") {
     let parts = try tupleTypes(String(type.dropFirst().dropLast())).map(domain)
     return "Tuple(\(parts.joined(separator: ", ")))"
@@ -91,7 +98,11 @@ struct ProofOperators {
     }
     for name in names {
       for word in (words[name] ?? []).sorted() where word.hasPrefix("Sil") || word == "Assert" {
-        guard bodies[word] == nil, word != "SilStringLess" else { continue }
+        guard bodies[word] == nil, word != "SilStringLess",
+          !SilProofUnfolder.mapOperators.contains(word)
+        else { continue }
+        // The unfolder refuses it if a closure ever comes to it.
+        if word == "Assert", name.contains(#/_pure\d+$/#) { continue }
         let place = name.drop { $0 != "_" }.dropFirst().prefix { $0 != "_" }
         let reason = bodies[name].flatMap { silBetween($0, "can't model ", "\")") }
         throw SilError(
@@ -217,6 +228,8 @@ final class SilProofMaker {
   let assumptions: [(condition: SilFunction, function: SilFunction?)]
   var loops: [String: (function: SilFunction, invariant: SilFunction)] = [:]
   var loopFunctions: Set<String> = []
+  /// The loops that have no invariant of their own.
+  var plainLoops: [String: SilFunction] = [:]
   var definitions: [String] = []
   var goals: [String] = []
   var contractGoals: Set<Int> = []
@@ -358,10 +371,13 @@ final class SilProofMaker {
     }
     try translator.translateReachable()
     let turns = try defineLoops()
+    let guessed = definePlainLoops(Set(try ProofOperators.findLoops(translatedOperators).keys))
     try translator.translateReachable()
     let operators = try ProofOperators(
-      proofArithmetic + translatedOperators + definitions, loops: Set(loops.keys))
+      proofArithmetic + translatedOperators + definitions,
+      loops: Set(loops.keys).union(guessed.keys))
     if !loops.isEmpty { notes.append("assumed: each loop that has a @loopInvariant ends") }
+    let written = guessed.keys.filter { !SilProofUnfolder.isElementLoop($0) }
     let formulas =
       (examples.map(\.formula) + silent.map(\.formula)).enumerated()
       .map { "Example\($0) == \($1)" }
@@ -369,8 +385,22 @@ final class SilProofMaker {
     let parsed = try parseModule(
       "---- MODULE \(name) ----\nEXTENDS Integers\n\n\(operators.text)\n\n\(formulas.joined(separator: "\n\n"))\n====\n"
     )
-    let unfolder = SilProofUnfolder(
-      parsed.definitions, loops: turns, objects: try findObjectNames())
+    let all = turns.merging(guessed) { first, _ in first }
+    let objects = try findObjectNames()
+    let unfolder = SilProofUnfolder(parsed.definitions, loops: all, objects: objects)
+    let follower = SilProofUnfolder(
+      parsed.definitions, loops: all, objects: objects,
+      unrolled: UnrolledLoops(names: Set(written), most: 32, mustEnd: true))
+    var isGuessed = false
+    func prove(_ goal: Expression, isInRange: Bool) throws -> String {
+      if !written.isEmpty {
+        do { return try follower.unfold(goal, isInRange: isInRange) } catch is SilError {
+          // Its loops can take any number of turns.
+          isGuessed = true
+        }
+      }
+      return try unfolder.unfold(goal, isInRange: isInRange)
+    }
     let first = parsed.definitions.count - formulas.count
     for (definition, item) in zip(parsed.definitions.dropFirst(first + examples.count), silent) {
       guard try unfolder.findExample(definition.body, isPossible: true) else {
@@ -390,7 +420,14 @@ final class SilProofMaker {
     }
     let theorems = try zip(parsed.definitions.suffix(goals.count), goals.indices).map {
       goal, index in
-      "THEOREM\n  \(try unfolder.unfold(goal.body, isInRange: contractGoals.contains(index)))\n  BY Z3"
+      "THEOREM\n  \(try prove(goal.body, isInRange: contractGoals.contains(index)))\n  BY Z3"
+    }
+    if isGuessed {
+      let names = Set(plainLoops.values.map(\.name)).sorted().joined(separator: ", ")
+      notes.append(
+        "Note: without a @loopInvariant, each turn of a loop in \(names) must keep the rules, and the proof knows nothing else about its variables"
+      )
+      notes.append("assumed: each loop in \(names) ends")
     }
     let source = """
       ---- MODULE \(name) ----
@@ -673,6 +710,10 @@ final class SilProofMaker {
 
   /// The instructions of the blocks that a completed call can run.
   func completedInstructions(_ function: SilFunction) -> [SilInstruction] {
+    completedBlocks(function).flatMap(\.instructions)
+  }
+
+  func completedBlocks(_ function: SilFunction) -> [SilBlock] {
     let blocks = function.blocks
     let ends: Set<String> = ["return", "throw", "throw_addr"]
     var found = Set(
@@ -685,7 +726,7 @@ final class SilProofMaker {
         found.insert(block.label)
       }
     }
-    return blocks.filter { found.contains($0.label) }.flatMap(\.instructions)
+    return blocks.filter { found.contains($0.label) }
   }
 
   /// The functions that a completed call can run.

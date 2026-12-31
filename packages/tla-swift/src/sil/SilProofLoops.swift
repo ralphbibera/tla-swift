@@ -87,7 +87,18 @@ extension SilProofMaker {
     for function in functions where !loopFunctions.contains(function.symbol) {
       let heads = try function.findLoopHeads()
       if heads.isEmpty { continue }
+      let ending = Set(completedBlocks(function).map(\.label))
+      guard ending.isSuperset(of: heads) else {
+        throw SilError(description: "a loop in \(function.name) never ends")
+      }
       let stated = loopInvariants.filter { $0.function === function }.map(\.invariant)
+      if stated.isEmpty {
+        loopFunctions.insert(function.symbol)
+        for head in heads {
+          plainLoops["\(translator.operatorName(function.symbol))_\(head)"] = function
+        }
+        continue
+      }
       guard stated.count == heads.count else {
         throw SilError(
           description:
@@ -122,6 +133,35 @@ extension SilProofMaker {
     }
     guard names.count == loops.count else {
       throw SilError(description: "a loop with a @loopInvariant can't be found in the translation")
+    }
+    return names
+  }
+
+  /// A loop without a @loopInvariant keeps the rules about the state, or the proof fails.
+  func definePlainLoops(_ found: Set<String>) -> [String: String] {
+    var names: [String: String] = [:]
+    for definition in translator.definitions {
+      let head = definition.components(separatedBy: " ==\n")[0]
+      let own = String(head.prefix { $0 != "(" })
+      guard found.contains(own), loops[own] == nil else { continue }
+      let list = head.contains("(") ? silBetween(head, "(", ")") ?? "" : ""
+      let parameters = list.isEmpty ? [] : list.components(separatedBy: ", ")
+      let known = plainLoops[own]?.findNamedVariables().filter { parameters.contains($0.name) }
+      var conditions = (known ?? []).filter { isRangeIterator($0.type) }.map {
+        "\($0.name).at <= \($0.name).end"
+      }
+      if parameters.contains("g"), !globalRules.isEmpty { conditions.append("Inv(g)") }
+      for item in known ?? [] where item.source == "self" {
+        if let holds = holdsNames[item.type] {
+          let isObject = module.nominals[item.type]?.kind == .object
+          if isObject, !parameters.contains("h") { continue }
+          conditions.append("\(holds)(\(isObject ? "h[1]" : item.name))")
+        }
+      }
+      let name = "Plain\(names.count + 1)"
+      let condition = conditions.isEmpty ? "TRUE" : conditions.joined(separator: " /\\ ")
+      definitions.append("\(name)\(list.isEmpty ? "" : "(\(list))") == \(condition)")
+      names[own] = name
     }
     return names
   }
@@ -196,9 +236,9 @@ extension SilProofMaker {
 
   /// For each loop, the variables that refer to an object. A turn must leave them as they are.
   func findObjectNames() throws -> [String: Set<String>] {
-    loops.mapValues { loop in
+    loops.mapValues(\.function).merging(plainLoops) { first, _ in first }.mapValues { function in
       Set(
-        (loop.function.blocks.first?.parameters ?? []).filter {
+        (function.blocks.first?.parameters ?? []).filter {
           module.nominals[$0.type]?.kind == .object
         }.map { "v\($0.id)" })
     }
@@ -241,13 +281,18 @@ extension SilProofMaker {
       }
     }
     try checkBodies(of: condition, allowsObject: true)
+    // The bodies of some library functions use memory that the translation doesn't need.
+    let readsObjects = try completedBodies(of: condition).contains {
+      completedInstructions($0).contains { $0.name == "ref_element_addr" }
+    }
     for (name, isUsed) in [
-      ("g", translator.usesGlobals(condition.symbol)), ("h", translator.usesHeap(condition.symbol)),
+      ("g", translator.usesGlobals(condition.symbol)), ("h", readsObjects),
     ] where isUsed && !available.contains(name) {
       throw SilError(
         description: "\(condition.name) reads state that \(function.name) doesn't use there")
     }
-    let result = call(condition, arguments, state, heap: heap)
+    let result = call(
+      condition, arguments, state, heap: available.contains("h") ? heap : "<<>>")
     return "(\(result).k = \"ret\" /\\ \(result).r)"
   }
 
