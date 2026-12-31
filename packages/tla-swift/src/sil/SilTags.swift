@@ -65,6 +65,7 @@ enum SilBound {
 }
 
 struct SilTags {
+  var symmetric: [String] = []
   var rules: [String] = []
   var properties: [String: SilRule] = [:]
   var fairness: [String: String] = [:]
@@ -80,7 +81,7 @@ struct SilTags {
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
         source.contains("@\($0)")
       }
-      || ["fair", "strongFair", "range", "values", "maxLength"].contains {
+      || ["symmetric", "fair", "strongFair", "range", "values", "maxLength"].contains {
         source.contains("/// @\($0)")
       }
     var pending: [String] = []
@@ -93,6 +94,15 @@ struct SilTags {
       }
       guard !pending.isEmpty else { continue }
       if !hasRules, !(line.contains("func ") && line.contains("-> Bool")) {
+        pending.removeAll()
+        continue
+      }
+      if pending == ["symmetric"], let start = line.range(of: "enum ")?.upperBound {
+        let name = String(line[start...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        guard !name.isEmpty, !symmetric.contains(name) else {
+          throw SilError(description: "invalid @symmetric enum \(name)")
+        }
+        symmetric.append(name)
         pending.removeAll()
         continue
       }

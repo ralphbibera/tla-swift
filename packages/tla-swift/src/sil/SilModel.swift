@@ -539,7 +539,10 @@ private final class SilValues {
   }
 
   private func makeEnumeration(_ nominal: SilNominal, _ isBeforeCalls: Bool) throws -> SilDomain {
-    let names = nominal.cases.filter { $0.payload == nil }.map { "[t |-> \"\($0.name)\"]" }
+    let names = nominal.cases.filter { $0.payload == nil }.map { member in
+      let tag = translator.symmetricCases["\(nominal.name).\(member.name)"] ?? "\"\(member.name)\""
+      return "[t |-> \(tag)]"
+    }
     let plain = "{\(names.joined(separator: ", "))}"
     var made = names.isEmpty ? [] : [basic(plain, few: "SilFew(\(plain))", size: names.count)]
     for (name, payload) in nominal.cases {
@@ -1041,6 +1044,25 @@ func makeSilModel(
     (candidateActions.map(\.function) + predicates + starts).map(\.symbol), in: module)
   let opened = openedTypes(reachable)
 
+  var symmetricCases: [String: String] = [:]
+  var permutationSets: [String] = []
+  var constantsForSymmetry: [String] = []
+  for (index, type) in tags.symmetric.enumerated() {
+    guard let nominal = module.nominals[type], nominal.kind == .enumeration,
+      nominal.cases.count > 1, nominal.cases.allSatisfy({ $0.payload == nil })
+    else {
+      throw SilError(
+        description: "@symmetric needs an enum with at least two cases and no payloads: \(type)")
+    }
+    let names = nominal.cases.enumerated().map { offset, member in
+      let name = "SilSym\(index)Case\(offset)"
+      symmetricCases["\(type).\(member.name)"] = name
+      return name
+    }
+    constantsForSymmetry += names
+    permutationSets.append("Permutations({\(names.joined(separator: ", "))})")
+  }
+
   var actions = candidateActions
   var unmade: Set<String> = []
   var translator = SilTranslator(module)
@@ -1048,6 +1070,7 @@ func makeSilModel(
   var domains: [[SilDomain]] = []
   while true {
     translator = SilTranslator(module)
+    translator.symmetricCases = symmetricCases
     let returned = Set(actions.map { returnedType($0.function) }).subtracting(unmade)
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported)
@@ -1386,6 +1409,14 @@ func makeSilModel(
     config = "SPECIFICATION SilSpec\n"
   }
   config += "CHECK_DEADLOCK FALSE\n"
+  var symmetry = ""
+  if !permutationSets.isEmpty {
+    symmetry = "CONSTANTS " + constantsForSymmetry.joined(separator: ", ") + "\n"
+    symmetry += "SilPerms == " + permutationSets.joined(separator: " \\cup ") + "\n"
+    config +=
+      "CONSTANTS " + constantsForSymmetry.map { "\($0) = \($0)" }.joined(separator: " ")
+      + "\nSYMMETRY SilPerms\n"
+  }
   for rule in rules {
     let name = shortName(rule)
     let property = tags.properties[name] ?? .always
@@ -1471,6 +1502,7 @@ func makeSilModel(
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
   let text =
     "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
+    + symmetry
     + "SilTrap(message) == "
     + (areCrashesSkipped
       ? "[k |-> \"skip\"]\n" : "Assert(FALSE, \"Swift traps: \" \\o message)\n")
@@ -1506,6 +1538,11 @@ func makeSilModel(
     notes.append("only public functions are called, as the rule file asks with @public")
   }
   notes.append("rules: \(checks.joined(separator: ", "))")
+  for type in tags.symmetric {
+    notes.append(
+      "@symmetric merges permutations of \(type). A rule or call that singles out a case can hide a violation."
+    )
+  }
   if let view = ruleNames.first(where: { tags.properties[$0] == .view }) {
     notes.append(
       "view: \(view) merges states with the same result. Keep every field that affects later calls or rules."

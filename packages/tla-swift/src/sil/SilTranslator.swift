@@ -184,6 +184,7 @@ final class SilTranslator {
   private(set) var skipsMemoryPressure = false
   private(set) var definitions: [String] = []
   private(set) var declarations: [String] = []
+  var symmetricCases: [String: String] = [:]
   private(set) var literals: Set<String> = []
   private var names: [String: String] = [:]
   private var queue: [(symbol: String, version: Version, isConditional: Bool)] = []
@@ -1013,6 +1014,11 @@ final class SilTranslator {
       return path.split(separator: ".").last.map(String.init) ?? path
     }
 
+    func caseTag(_ text: String) -> String {
+      let path = silBetween(text, "#", "!enumelt") ?? ""
+      return owner.symmetricCases[path] ?? "\"\(caseName(text))\""
+    }
+
     func lastField(_ text: String) -> String {
       let path = text[(text.range(of: "#", options: .backwards)?.upperBound ?? text.startIndex)...]
       return path.split(separator: ".").last.map(String.init) ?? ""
@@ -1291,9 +1297,8 @@ final class SilTranslator {
         }
         bind(instruction, "<<\(try ids.map(value).joined(separator: ", "))>>")
       case "enum":
-        let tag = caseName(text)
         let payload = try ids.first.map { ", v |-> \(try value($0))" } ?? ""
-        bind(instruction, "[t |-> \"\(tag)\"\(payload)]")
+        bind(instruction, "[t |-> \(caseTag(text))\(payload)]")
       case "unchecked_enum_data": bind(instruction, "\(try value(ids[0])).v")
       case "init_enum_data_addr", "unchecked_inplace_enum_data_addr",
         "unchecked_take_enum_data_addr":
@@ -1311,7 +1316,8 @@ final class SilTranslator {
         } else {
           throw fail("the enum \(owned) is not known")
         }
-        write(target, "[t |-> \"\(tag)\"\(nominalHasPayload ? ", v |-> \(read(target)).v" : "")]")
+        write(
+          target, "[t |-> \(caseTag(text))\(nominalHasPayload ? ", v |-> \(read(target)).v" : "")]")
       case "alloc_stack", "alloc_existential_box":
         let root = "c\(id)"
         var type = text[(text.firstIndex(of: "$") ?? text.startIndex)...].dropFirst()
@@ -1366,7 +1372,7 @@ final class SilTranslator {
         for part in parts {
           guard let chosen = silValues(part).last else { throw fail(text) }
           expression =
-            "IF \(subject).t = \"\(caseName(part))\" THEN \(try value(chosen)) ELSE \(expression)"
+            "IF \(subject).t = \(caseTag(part)) THEN \(try value(chosen)) ELSE \(expression)"
         }
         bind(instruction, expression)
       case "cond_fail":
@@ -1487,7 +1493,7 @@ final class SilTranslator {
         let takesPayload =
           !isAddress && function.blocks.first { $0.label == label }?.parameters.isEmpty == false
         text =
-          "IF \(subject).t = \"\(caseName(part))\" THEN \(jump(label, takesPayload ? ["\(subject).v"] : [])) ELSE \(text)"
+          "IF \(subject).t = \(caseTag(part)) THEN \(jump(label, takesPayload ? ["\(subject).v"] : [])) ELSE \(text)"
       }
       output += text
     }

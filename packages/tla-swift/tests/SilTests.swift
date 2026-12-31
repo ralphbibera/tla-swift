@@ -25,6 +25,30 @@ final class SilTests: XCTestCase {
     return try parallelCheck(options)
   }
 
+  func testSymmetricEnumWorksWithAndWithoutView() throws {
+    let source = """
+      /// @symmetric
+      enum User { case alice, bob, carol }
+      struct Store {
+        var current: User?
+        mutating func select(_ u: User) { current = u }
+      }
+      /// @always
+      func valid(_ store: Store) -> Bool { true }
+      """
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "/// @symmetric", with: "")).distinctStates, 4)
+    XCTAssertEqual(try check(source).distinctStates, 2)
+    let view = source + "\n/// @view\nfunc key(_ store: Store) -> User? { store.current }"
+    XCTAssertEqual(try check(view).distinctStates, 2)
+    let bad = source.replacingOccurrences(of: "{ true }", with: "{ store.current == nil }")
+    XCTAssertEqual(try check(bad).violation?.name, "valid")
+    let payload = source.replacingOccurrences(of: "case alice", with: "case alice(Int)")
+    XCTAssertThrowsError(try check(payload)) { error in
+      XCTAssertTrue(String(describing: error).contains("no payloads"))
+    }
+  }
+
   func testViewMergesEquivalentStatesAndChecksNewKeys() throws {
     let source = """
       struct Meter {
