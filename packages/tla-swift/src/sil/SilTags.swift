@@ -193,7 +193,7 @@ func checkSilSearch(
   _ options: CheckOptions, check: (CheckOptions) throws -> CheckResult,
   bounded: (String) throws -> Void
 ) throws -> CheckResult {
-  let result = try check(options)
+  let result = try checkReachesStates(options, check)
   guard result.failure?.message.contains(silSearchLimit) == true,
     case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
   else { return result }
@@ -202,7 +202,20 @@ func checkSilSearch(
     of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
   limited.config = .text(replacement)
   try bounded(replacement)
-  return try check(limited)
+  return try checkReachesStates(limited, check)
+}
+
+private func checkReachesStates(
+  _ options: CheckOptions, _ check: (CheckOptions) throws -> CheckResult
+) throws -> CheckResult {
+  let result = try check(options)
+  // Deviation from tla-ts: it passes a check whose constraint leaves no state to look at.
+  if result.status == .success, result.distinctStates == 0 {
+    throw TlaError(
+      "tla-swift can't check this: a @constraint is false in every starting state, so no state was checked"
+    )
+  }
+  return result
 }
 
 extension SilTags {
@@ -229,7 +242,8 @@ extension SilTags {
       }
       if line.hasPrefix("func "), let field = silBetween(line, "before: (", ")"),
         !field.contains(","),
-        let name = silBetween(line, "func ", "("), properties[name] == .always,
+        let name = silBetween(line, "func ", "("),
+        properties[name] == .always || properties[name] == .constraint,
         let key = field.split(separator: ":").first, let type = initial[String(key)]
       {
         previous[name] = String(key)

@@ -5,7 +5,9 @@ let silDefaultCalls = 6
 
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
 /// Swift package is compiled with the rest of its module.
-func compileSil(_ paths: [String], calls: Int, sourceDirectory: URL? = nil) throws -> SilModel {
+func compileSil(
+  _ paths: [String], calls: Int, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
+) throws -> SilModel {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -47,7 +49,8 @@ func compileSil(_ paths: [String], calls: Int, sourceDirectory: URL? = nil) thro
     build = prepared
   }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
-    try makeSilModel(module, tags: tags, driver: driver, calls: calls)
+    try makeSilModel(
+      module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked)
   }
   let program: SilModule
   do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {

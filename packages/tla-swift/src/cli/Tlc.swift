@@ -581,9 +581,10 @@ private func checkSwift(
       "A Swift source file is checked with its generated configuration; -config is not supported.")
   }
   let model: SilModel
-  do { model = try compileSil(paths, calls: args.calls ?? silDefaultCalls) } catch let error
-    as SilError
-  {
+  do {
+    model = try compileSil(
+      paths, calls: args.calls ?? silDefaultCalls, isDeadlockChecked: args.isModuleDeadlockChecked)
+  } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
   if let directory { try write(model, to: directory) }

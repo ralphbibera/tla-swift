@@ -798,7 +798,8 @@ func stateType(_ module: SilModule, rules: [String]) -> String? {
 }
 
 func makeSilModel(
-  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int
+  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int,
+  isDeadlockChecked: Bool = false
 ) throws -> SilModel {
   let ruleNames = tags.rules
   let isPublicOnly = tags.isPublicOnly
@@ -1339,6 +1340,9 @@ func makeSilModel(
       + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : "")
       + (hasChildren ? " /\\ SilChildren = <<>>" : ""))
 
+  if isDeadlockChecked, isScheduled {
+    throw SilError(description: "-checkDeadlock with async calls is not translated yet")
+  }
   var fairness: [String] = []
   let tuple = "<<\(variables.joined(separator: ", "))>>"
   let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
@@ -1383,6 +1387,7 @@ func makeSilModel(
           ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
           : "\(pool)' = \(pool)")
     }
+    if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
     let invocation = try call(function, names + (stateType == nil ? [] : ["state"]))
     if isScheduled {
       guard pools.isEmpty else {
@@ -1418,7 +1423,7 @@ func makeSilModel(
       "SilSpec == Init /\\ [][Next]_SilVars\n  /\\ " + fairness.joined(separator: "\n  /\\ "))
     config = "SPECIFICATION SilSpec\n"
   }
-  config += "CHECK_DEADLOCK FALSE\n"
+  if !isDeadlockChecked { config += "CHECK_DEADLOCK FALSE\n" }
   var symmetry = ""
   if !permutationSets.isEmpty {
     symmetry = "CONSTANTS " + constantsForSymmetry.joined(separator: ", ") + "\n"
@@ -1432,14 +1437,25 @@ func makeSilModel(
     let property = tags.properties[name] ?? .always
     if let field = tags.previous[name] {
       let before = "[\(field) |-> G.\(field)]"
+      if property == .constraint {
+        body.append("\(name) == \(try call(rule, [before], globals: "G'")).r")
+        config += "ACTION_CONSTRAINT \(name)\n"
+        continue
+      }
       body.append("\(name) == [][\(try call(rule, [before], globals: "G'")).r]_G")
       config += "PROPERTY \(name)\n"
       continue
     }
     if comparesStates(rule) {
-      guard property == .always else {
+      guard property == .always || (property == .constraint && !translator.usesHeap(rule.symbol))
+      else {
         throw SilError(
           description: "\(rule.name) compares states in a way that is not translated yet")
+      }
+      if property == .constraint {
+        body.append("\(name) == \(try call(rule, ["state", "state'"])).r")
+        config += "ACTION_CONSTRAINT \(name)\n"
+        continue
       }
       if translator.usesHeap(rule.symbol) {
         let check = try call(rule, ["state", "state'"], heap: "H'")
@@ -1455,6 +1471,12 @@ func makeSilModel(
     let sets =
       try stateType == nil
       ? parameters(rule).map { try values.parameter($0.type, isBeforeCalls: true) } : []
+    if property == .constraint, !sets.isEmpty {
+      throw SilError(
+        description:
+          "@constraint on \(rule.name) can take only the state, or the states before and after a call"
+      )
+    }
     let names = sets.indices.map { "p\($0 + 1)" }
     let arguments = stateType == nil ? names : ["state"]
     let predicate = try call(rule, arguments) + ".r"

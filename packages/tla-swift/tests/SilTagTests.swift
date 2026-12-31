@@ -4,11 +4,13 @@ import XCTest
 @testable import TLA
 
 final class SilTagTests: XCTestCase {
-  private func check(_ text: String) throws -> CheckResult {
+  private func check(
+    _ text: String, calls: Int = 1, isDeadlockChecked: Bool = false
+  ) throws -> CheckResult {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try text.write(to: file, atomically: true, encoding: .utf8)
     defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
-    let model = try compileSil([file.path], calls: 1)
+    let model = try compileSil([file.path], calls: calls, isDeadlockChecked: isDeadlockChecked)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
@@ -46,6 +48,64 @@ final class SilTagTests: XCTestCase {
     XCTAssertEqual(
       try check(source.replacingOccurrences(of: "@strongFair", with: "@fair")).status,
       .livenessViolation)
+  }
+
+  func testConstraintDropsSteps() throws {
+    let source = """
+      struct Counter {
+        private(set) var n = 0
+        init() {}
+        mutating func add(_ by: Int) { if by > 0 { n = by } }
+      }
+      /// @constraint
+      func small(_ before: Counter, _ after: Counter) -> Bool { after.n - before.n < 1 }
+      /// @always
+      func ok(_ counter: Counter) -> Bool { counter.n < 9 }
+      """
+    XCTAssertEqual(try check(source, calls: 3).distinctStates, 1)
+    let wider = source.replacingOccurrences(of: "before.n < 1", with: "before.n < 9")
+    XCTAssertGreaterThan(try check(wider, calls: 3).distinctStates, 1)
+  }
+
+  func testConstraintRefusesSampledParameters() throws {
+    let source = """
+      var count = 0
+      func up() { if count < 9 { count += 1 } }
+      /// @constraint
+      func small(_ before: Int) -> Bool { count - before < 2 }
+      /// @always
+      func ok() -> Bool { count <= 1 }
+      """
+    XCTAssertThrowsError(try check(source)) {
+      XCTAssertTrue("\($0)".contains("@constraint on small"), "\($0)")
+    }
+  }
+
+  func testConstraintThatLeavesNoStateIsNotAPass() throws {
+    let source = """
+      var count = 0
+      func up() { if count < 9 { count += 1 } }
+      /// @constraint
+      func later() -> Bool { count > 0 }
+      /// @always
+      func ok() -> Bool { count <= 1 }
+      """
+    XCTAssertThrowsError(try check(source)) {
+      XCTAssertTrue((try? ($0 as? TlaError)?.message)?.contains("no state was checked") == true)
+    }
+  }
+
+  func testDeadlockIsAStateThatNoCallChanges() throws {
+    let source = """
+      var n = 0
+      func up() { if n < 2 { n += 1 } }
+      /// @always
+      func ok() -> Bool { n <= 2 }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(try check(source, isDeadlockChecked: true).status, .deadlock)
+    let looping = source.replacingOccurrences(of: "n += 1 }", with: "n += 1 } else { n = 0 }")
+    XCTAssertEqual(try check(looping, isDeadlockChecked: true).status, .success)
   }
 
   func testBounds() throws {

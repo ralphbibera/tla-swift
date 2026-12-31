@@ -31,10 +31,11 @@ These options change how the check runs:
 | `-seed <n>` | Seed for the `Randomization` and `RandomElement` operators. Defaults to 0 |
 | `-tool` | Emit TLC tool messages, framed with `@!@!@STARTMSG` and `@!@!@ENDMSG` |
 | `-deadlock` | Disable deadlock checking. Overrides the configuration |
+| `-checkDeadlock` | Report a state that no call can change in a Swift file. Without it, a Swift check doesn't look for one. Async calls are refused |
 | `-continue` | Continue after an invariant violation instead of stopping |
 | `-nowarning` | Suppress warnings |
 | `-inv <expr>` | Check an extra runtime invariant expression (supported on both `.tla` and `.swift` inputs) |
-| `-simulate` / `-generate` | Run random simulation / trace generation (supported on both `.tla` and `.swift` inputs) |
+| `-simulate` / `-generate` | Run random simulation / trace generation (supported on both `.tla` and `.swift` inputs). Random runs can miss reachable states |
 | `-dfid <depth>` | Check depth first, up to the given maximum depth (supported on both `.tla` and `.swift` inputs) |
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
