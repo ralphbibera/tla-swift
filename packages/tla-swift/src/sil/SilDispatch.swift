@@ -103,20 +103,13 @@ extension SilModule {
     }
   }
 
-  /// The function that each class of the program runs for a method.
-  func implementations(_ method: String) -> [SilTarget] {
-    nominals.declared.compactMap { name, nominal in
-      nominal.methods[method].map { SilTarget(tag: name, symbol: $0) }
-    }
-  }
-
   func references(_ function: SilFunction) -> [String] {
     var found: [String] = []
     for instruction in function.blocks.flatMap(\.instructions) {
       if instruction.name == "function_ref" {
         found.append(String(instruction.text.prefix { $0 != " " }))
       } else if let method = silLookedUpMethod(instruction) {
-        found += implementations(method).map(\.symbol)
+        found += possibleImplementations(method)
       } else {
         found += dispatch.targets(instruction).map(\.symbol)
       }

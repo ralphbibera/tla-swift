@@ -56,6 +56,7 @@ struct SilNominals {
       cases: generic.cases.map { ($0.name, $0.payload.map { silReplaceNames($0, names) }) })
     made.protectedFields = generic.protectedFields
     made.isForeign = generic.isForeign
+    made.layoutRefusal = generic.layoutRefusal
     return made
   }
 }

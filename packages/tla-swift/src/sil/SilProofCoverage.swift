@@ -37,8 +37,7 @@ struct SilProofCoverage {
             detached.insert(symbol)
           }
         } else if let method = silLookedUpMethod(instruction) {
-          // A subclass can override the method.
-          called += module.nominals.declared.compactMap { $0.value.methods[method] }
+          called += module.possibleImplementations(method)
         } else {
           called += module.dispatch.targets(instruction).map(\.symbol)
         }

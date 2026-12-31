@@ -340,6 +340,12 @@ final class SilTranslator {
         {
           touchesHeap.insert(symbol)
         }
+        // Which function runs depends on the class, which only the heap knows.
+        if instruction.name == "class_method", let method = silLookedUpMethod(instruction),
+          Set(module.implementations(method).map(\.symbol)).count > 1
+        {
+          touchesHeap.insert(symbol)
+        }
       }
     }
     var isChanged = true
@@ -481,8 +487,10 @@ final class SilTranslator {
     var used: Set<String> = []
     for instruction in findReachable([root], in: module).flatMap(\.blocks).flatMap(\.instructions)
     where instruction.name == "ref_element_addr" {
-      let field = instruction.text.split(separator: ".").last ?? ""
-      used.insert(String(field.prefix { $0.isLetter || $0.isNumber || $0 == "_" }))
+      let last = instruction.text.split(separator: ".").last ?? ""
+      let field = String(last.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+      let owner = silBetween(instruction.text, "#", ".\(field)") ?? ""
+      used.insert(module.nominals[owner]?.renamedFields[field] ?? field)
     }
     return used
   }
@@ -2116,7 +2124,10 @@ final class SilTranslator {
         "convert_escape_to_noescape":
         symbols[id] = try symbol(ids[0])
       case "struct_element_addr", "ref_element_addr":
-        let field = lastField(text)
+        var field = lastField(text)
+        if instruction.name == "ref_element_addr", let owner = silBetween(text, "#", ".\(field)") {
+          field = self.owner.module.nominals[owner]?.renamedFields[field] ?? field
+        }
         if text.contains("#ManagedBuffer.header") {
           let object = try value(ids[0])
           output +=
@@ -2296,7 +2307,22 @@ final class SilTranslator {
         let own = method.prefix { $0 != "." }
         let targets = owner.module.implementations(method)
         guard let first = targets.first else {
-          throw fail("the method \(method.prefix { $0 != ":" }) of a class is not translated yet")
+          let name = method.prefix { $0 != ":" }
+          guard owner.module.possibleImplementations(method).isEmpty else {
+            throw fail(
+              "\(name) names two methods that take the same types, and SIL doesn't say which is called"
+            )
+          }
+          throw fail("the method \(name) of a class is not translated yet")
+        }
+        if let other = targets.compactMap({ owner.module.functions[$0.symbol] }).first(where: {
+          !hasSameOptionals(
+            $0.type,
+            String(text[(text.range(of: ", $@")?.lowerBound ?? text.endIndex)...].dropFirst(3)))
+        }) {
+          throw fail(
+            "\(other.name) overrides a method whose optional it takes or returns without one, which is not translated yet"
+          )
         }
         if targets.allSatisfy({ $0.symbol == first.symbol }) {
           symbols[id] = .function(first.symbol)
@@ -2439,6 +2465,7 @@ final class SilTranslator {
           return
         }
         guard let nominal = owner.module.nominals[type] else { throw fail("class \(type)") }
+        if let reason = nominal.layoutRefusal { throw fail(reason) }
         let fields =
           ["cls |-> \"\(silWithoutArguments(type))\""]
           + nominal.fields.map { "\($0.name) |-> \(owner.initialValue($0.type))" }

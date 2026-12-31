@@ -17,6 +17,19 @@ struct SilAction {
   var holder: String?
   /// Whether later calls can take what this one returns.
   var isPooled = true
+  /// What must hold before the call, such as which class the object has.
+  private(set) var condition: String?
+
+  /// Whether the function is the method of a subclass, which the state can also be without.
+  func isOverride(in module: SilModule) -> Bool {
+    condition != nil && module.classOf(function).map { module.superclasses($0).count > 1 } == true
+  }
+
+  mutating func limit(to receivers: [String], of classes: [String], _ object: String) {
+    guard receivers.count < classes.count else { return }
+    let names = receivers.map { "\"\($0)\"" }.joined(separator: ", ")
+    condition = "H[\(object)].cls \\in {\(names)}"
+  }
 
   var parameters: [(index: Int, type: String)] {
     arguments.enumerated().compactMap { index, argument in
@@ -92,11 +105,12 @@ private func acts(_ function: SilFunction, in module: SilModule) -> Bool {
 }
 
 /// Getters that code outside can read a state from.
-private func stateGetters(_ module: SilModule, _ stateName: String) -> [SilFunction] {
+private func stateGetters(_ module: SilModule, _ names: Set<String>) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isPrivate && !function.isForeign && !function.isLibrary
       && function.name.hasSuffix(".getter") && !function.name.contains(".$")
-      && (function.name.hasPrefix("static ") || function.name.hasPrefix(stateName + "."))
+      && (function.name.hasPrefix("static ")
+        || names.contains { function.name.hasPrefix($0 + ".") })
   }
 }
 
@@ -116,18 +130,44 @@ func findOtherPaths(
   func arguments(_ types: Parameters, stateAt place: Int) -> [SilAction.Argument] {
     types.enumerated().map { index, parameter in
       if index == place { return .fixed("state") }
-      return isSilMetatype(parameter.type) ? .fixed("0") : .sampled(parameter.type)
+      return isSilMetatype(parameter.type)
+        ? .fixed(module.metatypeValue(parameter.type)) : .sampled(parameter.type)
     }
   }
-  for function in own + stateGetters(module, stateName)
+  let isInherited = isObject && module.hasInheritance(stateType)
+  let made = isInherited ? module.subclasses(stateType) : [stateType]
+  let related = isInherited ? Set(module.superclasses(stateType) + made) : [stateType]
+  func call(
+    _ function: SilFunction, _ types: Parameters, _ place: Int, _ change: SilAction.Change = .none
+  ) -> SilAction? {
+    var action = SilAction(
+      function: function, arguments: arguments(types, stateAt: place), change: change)
+    if isInherited {
+      let isReceiver = place == types.count - 1 && types[place].type == module.classOf(function)
+      let taken =
+        isReceiver
+        ? module.receivers(of: function, under: stateType) : module.subclasses(types[place].type)
+      let receivers = made.filter(taken.contains)
+      guard !receivers.isEmpty else { return nil }
+      action.limit(to: receivers, of: made, "state")
+    }
+    return action
+  }
+  for function in own + stateGetters(module, related.union([stateName]))
   where !known.contains(function.symbol) && isOffered(function)
-    && !isInit(function, of: stateName, in: module)
+    && !related.contains(where: { isInit(function, of: $0, in: module) })
   {
     let types = silParameters(function)
     let result = returnedType(function)
-    let places = types.indices.filter { types[$0].type == stateType }
+    let owner = isInherited ? module.classOf(function) : nil
+    let places = types.indices.filter { index in
+      guard related.contains(types[index].type) else { return false }
+      let isReceiver = index == types.count - 1 && types[index].type == owner
+      // The caller already named the methods, which only some of the classes run.
+      return !isReceiver || function.name.hasSuffix(".getter")
+    }
     let isChanging = places.contains { types[$0].isInout }
-    let isReturning = result == stateType || result == "Optional<\(stateType)>"
+    let isReturning = made.contains { result == $0 || result == "Optional<\($0)>" }
     if isGeneric(function) {
       let isOnState = types.last.map { $0.isInout && $0.type == "Self" } == true
       let owner = function.name.prefix { $0 != "." }
@@ -143,6 +183,10 @@ func findOtherPaths(
       }
       continue
     }
+    if isInherited, isChanging {
+      paths.leftOut.append((function, "can replace an object that has a superclass or subclasses"))
+      continue
+    }
     for place in places where types[place].isInout {
       paths.actions.append(
         SilAction(
@@ -152,28 +196,22 @@ func findOtherPaths(
     if isReturning, places.isEmpty {
       paths.makers.append(function)
     } else if isReturning {
-      for place in places {
-        paths.actions.append(
-          SilAction(
-            function: function, arguments: arguments(types, stateAt: place), change: .result))
-      }
+      paths.actions += places.compactMap { call(function, types, $0, .result) }
     } else if !isChanging, holdsObjects, acts(function, in: module) {
-      for place in places {
-        paths.actions.append(
-          SilAction(function: function, arguments: arguments(types, stateAt: place)))
-      }
+      paths.actions += places.compactMap { call(function, types, $0) }
     }
     let isAction = isChanging || isReturning || acts(function, in: module)
     if !isAction, !places.isEmpty, !function.name.hasSuffix(".getter") {
       paths.readers.append(function.name)
     }
-    if !isReturning, mentions(result, stateName) {
+    if !isReturning, related.contains(where: { mentions(result, $0) }) {
       paths.leftOut.append((function, "returns a type that holds the state: \(result)"))
     }
-    if let inside = types.first(where: {
-      ($0.isInout || isObject) && $0.type != stateType && !isSilMetatype($0.type)
-        && mentions($0.type, stateName)
-    }) {
+    let inside = types.first { type, isInout in
+      (isInout || isObject) && !related.contains(type) && !isSilMetatype(type)
+        && related.contains { mentions(type, $0) }
+    }
+    if let inside {
       paths.leftOut.append((function, "takes a type that holds the state: \(inside.type)"))
     }
   }
@@ -185,7 +223,7 @@ func findOtherPaths(
 /// Functions besides its inits that make a value of a type.
 func findMakers(_ own: [SilFunction], of type: String, in module: SilModule) -> [String] {
   let name = String(type.prefix { $0 != "<" })
-  return (own + stateGetters(module, name)).filter { function in
+  return (own + stateGetters(module, [name])).filter { function in
     [type, "Optional<\(type)>"].contains(returnedType(function))
       && initializedType(function.name) != name
   }.map(\.name)
@@ -201,10 +239,13 @@ private func addHeldObjects(
     functions.filter { !$0.isPrivate && $0.name.hasSuffix(".getter") && isOffered($0) }.map(\.name))
   var seen: Set<String> = [stateType]
   var pending = [(type: stateType, path: "", value: isObject ? "H[state]" : "state")]
+  if isObject { paths.outside += module.hiddenHolders(stateType, readable) }
   while !pending.isEmpty {
     let holder = pending.removeFirst()
     for field in module.nominals[holder.type]?.fields ?? []
-    where readable.contains("\(holder.type).\(field.name).getter") {
+    where readable.contains(
+      "\(module.nominals[holder.type]?.fieldOwners[field.name] ?? holder.type).\(field.name).getter"
+    ) {
       let path = holder.path + field.name
       guard let held = module.nominals[field.type], held.kind == .object, !held.isForeign else {
         if let inside = findObject(in: field.type, module.nominals) {
@@ -213,19 +254,23 @@ private func addHeldObjects(
         continue
       }
       let value = "\(holder.value).\(field.name)"
-      for function in own where function.name.hasPrefix(field.type + ".") && isOffered(function) {
+      paths.outside += module.hiddenHolders(field.type, readable)
+      for function in own where isOffered(function) {
         let types = silParameters(function)
-        guard let last = types.last, last.type == field.type,
-          !isInit(function, of: field.type, in: module), acts(function, in: module)
+        let receivers = module.receivers(of: function, under: field.type)
+        guard !receivers.isEmpty, let last = types.last, last.type == module.classOf(function),
+          !isInit(function, of: last.type, in: module), acts(function, in: module)
         else { continue }
-        paths.actions.append(
-          SilAction(
-            function: function,
-            arguments: types.dropLast().map { .sampled($0.type) } + [.fixed(value)], holder: path))
+        var action = SilAction(
+          function: function,
+          arguments: types.dropLast().map { .sampled($0.type) } + [.fixed(value)], holder: path)
+        action.limit(to: receivers, of: module.subclasses(field.type), value)
+        paths.actions.append(action)
       }
       let settable = functions.filter {
-        !$0.isPrivate && $0.name.hasPrefix(field.type + ".") && $0.name.hasSuffix(".setter")
-      }.map { $0.name.dropFirst(field.type.count + 1).dropLast(7) }
+        !$0.isPrivate && $0.name.hasSuffix(".setter")
+          && !module.receivers(of: $0, under: field.type).isEmpty
+      }.map { $0.name.dropFirst((module.classOf($0) ?? field.type).count + 1).dropLast(7) }
         .filter { !held.protectedFields.contains(String($0)) }
       if !settable.isEmpty {
         let names = settable.map { "\(path).\($0)" }.joined(separator: ", ")
@@ -264,10 +309,15 @@ private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool 
   if [
     "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
     "variable initialization expression ", "globalinit", "property wrapper backing initializer ",
+    "vtable thunk for ",
   ].contains(where: name.hasPrefix) {
     return true
   }
-  if [".didset", ".willset", "deallocating_deinit"].contains(where: name.hasSuffix) { return true }
+  if [".didset", ".willset", "deallocating_deinit", "__ivar_destroyer"].contains(
+    where: name.hasSuffix)
+  {
+    return true
+  }
   if name.hasSuffix(".modify") || name.hasSuffix(".read") {
     let property = name[..<(name.lastIndex(of: ".") ?? name.startIndex)]
     return module.functions.values.contains { $0.name == property + ".setter" }
@@ -292,7 +342,7 @@ private func givesClosures(_ module: SilModule) -> Bool {
 private let closureReason = "is a closure that code outside can run"
 
 /// Every class of the program whose objects values of the types can hold.
-private func heldClasses(_ types: [String], _ nominals: SilNominals) -> [SilNominal] {
+private func heldClasses(_ types: [String], in module: SilModule) -> [SilNominal] {
   var seen: Set<String> = []
   var found: [SilNominal] = []
   var pending = types
@@ -300,8 +350,11 @@ private func heldClasses(_ types: [String], _ nominals: SilNominals) -> [SilNomi
     for word in type.split(whereSeparator: {
       !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
     }) where seen.insert(String(word)).inserted {
-      guard let nominal = nominals[String(word)], !nominal.isForeign else { continue }
-      if nominal.kind == .object { found.append(nominal) }
+      guard let nominal = module.nominals[String(word)], !nominal.isForeign else { continue }
+      if nominal.kind == .object {
+        found.append(nominal)
+        pending += module.superclasses(nominal.name) + module.subclasses(nominal.name)
+      }
       pending += nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload)
     }
   }
@@ -320,7 +373,7 @@ func findGlobalWriters(
     !$0.type.hasPrefix("Builtin.") && $0.symbol.hasPrefix("@$s") && !$0.name.hasPrefix("outlined ")
   }
   let symbols = Set(globals.filter { !$0.isConstant }.map(\.symbol))
-  let held = heldClasses(globals.map(\.type), module.nominals)
+  let held = heldClasses(globals.map(\.type), in: module)
   let reached = Set(findReachable(called.map(\.symbol), in: module).map(\.symbol))
   let writers = Set(
     coverage.functionsToCall { coverage.writesGlobal(symbols, $0) }.map(\.symbol))
@@ -351,7 +404,7 @@ func findGlobalWriters(
       continue
     }
     if function.name.hasSuffix(".deinit") {
-      if isWrittenDeinit(function) { paths.deinits.append(function) }
+      if isWrittenDeinit(function, in: module) { paths.deinits.append(function) }
       continue
     }
     if isGeneric(function) {
@@ -361,7 +414,8 @@ func findGlobalWriters(
     let types = silParameters(function)
     let owner = types.last.flatMap { module.nominals[$0.type] }
     let isMethod = owner?.kind == .object && function.name.hasPrefix((owner?.name ?? "") + ".")
-    let places = isMethod ? readable.places[types.last?.type ?? ""] ?? [] : []
+    let isInherited = isMethod && module.hasInheritance(owner?.name ?? "")
+    let places = isMethod ? readable.places(for: function, in: module) : []
     if function.name.hasSuffix(".setter"), let owner,
       let field = owner.fields.first(where: { "\(owner.name).\($0.name).setter" == function.name })
     {
@@ -372,6 +426,10 @@ func findGlobalWriters(
       }
     }
     let isReached = reached.contains(function.symbol)
+    if isInherited, places.isEmpty {
+      paths.leftOut.append((function, "is a method of a class with a superclass or subclasses"))
+      continue
+    }
     if isMethod, places.isEmpty, isReached, !writers.contains(function.symbol) { continue }
     if isReached, module.canOverlap(function) {
       paths.outside.append(
@@ -380,23 +438,32 @@ func findGlobalWriters(
       continue
     }
     let given = types.map { type, _ -> SilAction.Argument in
-      isSilMetatype(type) ? .fixed("0") : .sampled(type)
+      isSilMetatype(type) ? .fixed(module.metatypeValue(type)) : .sampled(type)
     }
     // A method that changes only its object is called on the objects that code outside can read.
     let direct = places.compactMap { place in
-      place.object.map { (object: $0, path: place.path) }
+      place.object.map { (object: $0, path: place.path, classes: place.classes) }
     }
     guard isMethod, direct.count == places.count, !places.isEmpty,
-      !writers.contains(function.symbol) || owner?.isActor == true
+      !writers.contains(function.symbol) || owner?.isActor == true || isInherited
     else {
+      if isInherited {
+        paths.leftOut.append((function, "is a method of a class with a superclass or subclasses"))
+        continue
+      }
       paths.actions.append(SilAction(function: function, arguments: given, isPooled: false))
       continue
     }
-    for (object, path) in direct {
-      paths.actions.append(
-        SilAction(
-          function: function, arguments: given.dropLast() + [.fixed(object)], holder: path,
-          isPooled: false))
+    for (object, path, classes) in direct {
+      var action = SilAction(
+        function: function, arguments: given.dropLast() + [.fixed(object)], holder: path,
+        isPooled: false)
+      action.limit(to: classes.running, of: classes.all, object)
+      paths.actions.append(action)
+    }
+    if isInherited, writers.contains(function.symbol) {
+      paths.outside.append(
+        "code outside that calls \(function.name) on an object that it made itself")
     }
   }
   if !settable.isEmpty {
@@ -426,7 +493,7 @@ func findHiddenWriters(
     : []
   let deinits = coverage.functions.filter { function in
     function.name.hasSuffix(".deinit") && function.name != nominal.name + ".deinit"
-      && isWrittenDeinit(function) && coverage.writesType(nominal, except: [], function)
+      && isWrittenDeinit(function, in: module) && coverage.writesType(nominal, except: [], function)
   }
   let leftOut =
     found

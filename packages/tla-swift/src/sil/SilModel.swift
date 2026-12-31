@@ -210,7 +210,7 @@ func callableFunctions(_ module: SilModule) -> [SilFunction] {
         "closure #", "implicit closure #", "default argument ",
         "variable initialization expression ",
         "one-time initialization ", "protocol witness ", "property wrapper backing initializer ",
-        "key path ", "globalinit",
+        "key path ", "globalinit", "vtable thunk for ",
       ].contains(where: function.name.hasPrefix)
   }
 }
@@ -229,20 +229,27 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
   return found
 }
 
-/// The deinits with code of their own, for the classes that these functions make.
+/// The deinits with code of their own, for the classes that these functions make. Those of
+/// subclasses call the one of the superclass.
 private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) -> [String] {
   let made = Set(
     functions.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "alloc_ref" }.compactMap
-    { $0.text.split(separator: "$").last.map(String.init) })
+    { $0.text.split(separator: "$").last.map(String.init) }.flatMap(module.superclasses))
   return module.order.compactMap { module.functions[$0] }.filter { function in
-    made.contains(String(function.name.dropLast(7))) && isWrittenDeinit(function)
+    made.contains(String(function.name.dropLast(7))) && isWrittenDeinit(function, in: module)
   }.map(\.name)
 }
 
-func isWrittenDeinit(_ function: SilFunction) -> Bool {
+/// The compiler lets the deinit of a subclass call the one of its superclass.
+func isWrittenDeinit(_ function: SilFunction, in module: SilModule) -> Bool {
   function.name.hasSuffix(".deinit")
-    && function.blocks.flatMap(\.instructions).contains {
-      ["apply", "try_apply", "begin_apply", "store", "global_addr"].contains($0.name)
+    && function.blocks.flatMap(\.instructions).contains { instruction in
+      if ["try_apply", "begin_apply", "store", "global_addr"].contains(instruction.name) {
+        return true
+      }
+      let symbol = String(instruction.text.prefix { $0 != " " })
+      return instruction.name == "function_ref"
+        && module.functions[symbol]?.name.hasSuffix(".deinit") != true
     }
 }
 
@@ -1573,10 +1580,16 @@ func makeSilModel(
   if isActor, driver != nil {
     throw SilError(description: "generic actor state is not translated yet")
   }
-  if isObject, let stateName, let nominal = module.nominals[stateName], !isActor {
-    guard !module.nominals.declared.contains(where: { $0.value.superclass == stateName }),
-      nominal.superclass.flatMap({ module.nominals[$0] })?.kind != .object
-    else { throw SilError(description: "class inheritance for \(stateName) is not translated yet") }
+  let isInherited = isObject && !isActor && stateName.map(module.hasInheritance) == true
+  if isInherited, let stateName {
+    if driver != nil || module.nominals[stateName]?.generics.isEmpty == false {
+      throw SilError(
+        description: "class inheritance for the generic \(stateName) is not translated yet")
+    }
+    if let reason = module.nominals[stateName]?.layoutRefusal {
+      throw SilError(description: reason)
+    }
+  } else if isObject, let stateName, !isActor {
     for symbol in module.order {
       guard let function = module.functions[symbol], !function.isLibrary,
         function.lines.contains(where: { $0.contains("class_method ") })
@@ -1586,10 +1599,11 @@ func makeSilModel(
         resolved.instructions = block.instructions.map { instruction in
           guard instruction.name == "class_method",
             let method = silLookedUpMethod(instruction),
-            let target = nominal.methods[method]
+            let target = module.implementations(method).first(where: { $0.tag == stateName })
           else { return instruction }
           return SilInstruction(
-            results: instruction.results, name: "function_ref", text: target, isTupleResult: false)
+            results: instruction.results, name: "function_ref", text: target.symbol,
+            isTupleResult: false)
         }
         return resolved
       }
@@ -1670,10 +1684,32 @@ func makeSilModel(
       found.add(global.type, "G.\(field)", path: field)
     }
   }
+  func classPrefix(_ function: SilFunction) -> String {
+    (module.classOf(function) ?? "").replacingOccurrences(of: ".", with: "_") + "_"
+  }
+  /// Calls of a method on the objects that run this very code, or nil when it is not a method of the state.
+  func objectAction(_ function: SilFunction, _ stateName: String) -> SilAction? {
+    let types = silParameters(function)
+    guard types.last?.type == module.classOf(function), !isGeneric(function) else { return nil }
+    let receivers = module.receivers(of: function, under: stateName)
+    guard !receivers.isEmpty else { return nil }
+    var action = methodAction(function, types)
+    action.limit(to: receivers, of: module.subclasses(stateName), "state")
+    return action
+  }
   var candidateActions: [SilAction] = []
   for function in own
   where !isStateless && !predicates.contains(where: { $0.symbol == function.symbol }) {
     let types = silParameters(function)
+    if isInherited, let stateName, !isGeneric(function), let owner = module.classOf(function),
+      !Set(module.superclasses(owner)).isDisjoint(with: module.subclasses(stateName))
+        || module.superclasses(stateName).contains(owner)
+    {
+      if initializedType(function.name) == nil, let action = objectAction(function, stateName) {
+        candidateActions.append(action)
+      }
+      continue
+    }
     if let stateType, let stateName {
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<"),
         initializedType(function.name) == nil, let last = types.last, last.isInout || isObject,
@@ -1702,7 +1738,9 @@ func makeSilModel(
         candidateActions.append(
           SilAction(
             function: function,
-            arguments: types.map { isSilMetatype($0.type) ? .fixed("0") : .sampled($0.type) }))
+            arguments: types.map {
+              isSilMetatype($0.type) ? .fixed(module.metatypeValue($0.type)) : .sampled($0.type)
+            }))
       }
     }
   }
@@ -1711,19 +1749,33 @@ func makeSilModel(
   if !isActor, let stateName {
     for function in module.order.compactMap({ module.functions[$0] })
     where !function.isPrivate && !function.isForeign && !function.isLibrary
-      && function.name.hasPrefix(stateName + ".") && function.name.hasSuffix(".setter")
+      && function.name.hasSuffix(".setter")
     {
-      let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
+      let owner = isInherited ? module.classOf(function) ?? stateName : stateName
+      guard function.name.hasPrefix(owner + ".") else { continue }
+      let field = String(function.name.dropFirst(owner.count + 1).dropLast(7))
       let isPublic = module.publicNames.contains(function.name)
       guard !field.contains("."), !field.hasPrefix("$"),
-        module.nominals[stateName]?.protectedFields.contains(field) != true,
+        module.nominals[owner]?.protectedFields.contains(field) != true,
         !module.protectedSetters.contains(function.name),
         !isPublicOnly || isPublic
       else { continue }
       let types = silParameters(function)
       // A setter with code of its own is a method in all but name.
-      let isStored = module.nominals[stateName]?.fields.contains { $0.name == field } == true
+      let isStored =
+        module.nominals[owner]?.fields.contains { $0.name == field } == true
+        && module.nominals[owner]?.fieldOwners[field] == nil
       let isCalled = isStored ? isPublic && !isObject : isPublic || abstract == nil
+      if isInherited {
+        guard !module.receivers(of: function, under: stateName).isEmpty else { continue }
+        if !isStored, let action = objectAction(function, stateName) {
+          candidateActions.append(action)
+        } else {
+          settable.append(field)
+          settableSetters.append(function)
+        }
+        continue
+      }
       if isCalled, driver == nil, !isGeneric(function),
         let last = types.last, last.isInout || isObject, last.type == stateType
       {
@@ -1753,19 +1805,33 @@ func makeSilModel(
   var other = SilOtherPaths()
   if let stateType, let stateName, abstract == nil {
     let known = predicates + candidateActions.map(\.function)
+    let family =
+      isInherited
+      ? module.superclasses(stateName) + module.subclasses(stateName).dropFirst() : [stateType]
     other = findOtherPaths(
       own, in: module, stateType: stateType, stateName: stateName,
       excluding: Set(known.map(\.symbol)), isPublicOnly: isPublicOnly)
     let shown =
       known + other.actions.map(\.function) + other.makers + other.leftOut.map(\.function)
-      + own.filter { $0.name.hasPrefix(stateName + ".") }
-    if driver == nil, let nominal = module.nominals[stateType] {
+      + own.filter { function in family.contains { function.name.hasPrefix($0 + ".") } }
+    var covered = Set(shown.map(\.symbol)).union(settableSetters.map(\.symbol))
+    if isInherited {
+      // No object of the state runs what every class under it overrides.
+      covered.formUnion(
+        module.functions.values.filter { function in
+          module.classOf(function).map(family.contains) == true
+            && module.receivers(of: function, under: stateName).isEmpty
+        }.map(\.symbol))
+    }
+    for nominal in driver == nil ? family.compactMap({ module.nominals[$0] }) : [] {
       let hidden = findHiddenWriters(
-        of: nominal, in: module,
-        excluding: Set(shown.map(\.symbol)).union(settableSetters.map(\.symbol)),
-        isOffered: isOffered)
+        of: nominal, in: module, excluding: covered, isOffered: isOffered)
       other.leftOut += hidden.leftOut
-      other.deinits = hidden.deinits
+      let seen = Set(other.deinits.map(\.symbol))
+      other.deinits += hidden.deinits.filter { function in
+        !seen.contains(function.symbol) && !family.contains { function.name == $0 + ".deinit" }
+      }
+      covered.formUnion(hidden.leftOut.map(\.function.symbol))
     }
   } else if stateType == nil, !isStateless {
     var readable = SilReadableObjects(module, isOffered: isOffered)
@@ -1797,15 +1863,16 @@ func makeSilModel(
   var uncoveredStarts: [String] = []
   /// The object of a class that code outside can't make another one of.
   var shared: SilGlobal?
-  var outside = other.outside + module.genericLimits
+  var outside = other.outside + module.genericLimits + module.metatypeLimits(own)
   if let stateType, let stateName {
+    let madeTypes = isInherited ? module.subclasses(stateName) : [stateType]
     starts = own.filter { function in
       let isInit =
         isObject && driver == nil
-        ? function.name.hasPrefix(stateName + ".__allocating_init(")
+        ? madeTypes.contains { function.name.hasPrefix($0 + ".__allocating_init(") }
         : initializedType(function.name) == stateName
       return isInit
-        && [stateType, "Optional<\(stateType)>"].contains(returnedType(function))
+        && madeTypes.contains { [$0, "Optional<\($0)>"].contains(returnedType(function)) }
     }
     makers = other.makers
     let canCallInit = module.declarations.contains {
@@ -1836,6 +1903,7 @@ func makeSilModel(
       }
       starts = written
     }
+    uncoveredStarts += isInherited ? madeTypes.flatMap(module.inheritedInits) : []
   }
   func refusedCallback(_ function: SilFunction) -> String? {
     for (type, _) in silParameters(function) {
@@ -2452,13 +2520,14 @@ func makeSilModel(
   for (start, sets) in zip(usedStarts, startDomains) {
     let names = sets.indices.map { "p\($0 + 1)" }
     let prefix = choose(start.name, sets).quantify("\\E", names)
-    let metatype = silParameters(start).contains { isSilMetatype($0.type) } ? ["0"] : []
+    let metatype = silParameters(start).map(\.type).filter(isSilMetatype).prefix(1).map(
+      module.metatypeValue)
     let ready = SilPreparedCall(
       names, sets, globals: hasGlobals ? firstGlobals : "0", heap: firstHeap, indent: " ")
     let made = try call(
       start, ready.arguments + metatype, globals: ready.globals, heap: ready.heap)
     let value = returnedValue(start, "made")
-    let isOptional = returnedType(start) != stateType
+    let isOptional = returnedType(start) != stateType && returnedType(start).hasPrefix("Optional<")
     let isMade = "made.k = \"ret\"" + (isOptional ? " /\\ \(value).t = \"some\"" : "")
     var updates = [isMade, "state = \(value)\(isOptional ? ".v" : "")"]
     if hasGlobals {
@@ -2545,7 +2614,8 @@ func makeSilModel(
           "\(function.name) returns the state after an await, which is not translated yet")
     case .result:
       let value = returnedValue(function, "done")
-      let isOptional = returnedType(function) != stateType
+      let result = returnedType(function)
+      let isOptional = result != stateType && result.hasPrefix("Optional<")
       let isMade = "done.k = \"ret\"" + (isOptional ? " /\\ \(value).t = \"some\"" : "")
       updates.append("state' = IF \(isMade) THEN \(value)\(isOptional ? ".v" : "") ELSE state")
     }
@@ -2576,6 +2646,7 @@ func makeSilModel(
       : function.name.hasSuffix(".getter")
         ? SilTranslator.identifier(String(function.name.dropLast(7)))
         : (action.holder.map { $0.replacingOccurrences(of: ".", with: "_") + "_" } ?? "")
+          + (action.isOverride(in: module) ? classPrefix(function) : "")
           + shortName(function)
           + (silGenericTypes(function.name).map {
             "_" + $0.filter { $0.isLetter || $0.isNumber || $0 == "_" }
@@ -2610,8 +2681,11 @@ func makeSilModel(
       isScheduled
         ? try translator.place(of: function, resultAddresses(function, translator) + given) : ""
     }
+    let plain =
+      action.isOverride(in: module)
+      ? name.replacingOccurrences(of: classPrefix(function), with: "") : name
     let shown = SilView.Action(
-      label: name, name: name, parameters: action.parameters.map(\.type),
+      label: name, name: plain, parameters: action.parameters.map(\.type),
       names: silParameterNames(function, in: module), result: returnedType(function))
     shownActions[name] = shown
     if isTask {
@@ -2642,16 +2716,19 @@ func makeSilModel(
         children: "SilActive(SilNoChildren, 0, FALSE, \(try isolate(recorded)), 0)")
       if isTask {
         schedule.addTask(
-          name, arguments: arguments, quantify: prefix, call: invocation, executor: place,
+          name, arguments: arguments, quantify: prefix, condition: action.condition,
+          call: invocation, executor: place,
           alone: alone, updates: updates)
       } else {
         schedule.addCall(
-          name, arguments: arguments, quantify: prefix, call: invocation, alone: alone,
+          name, arguments: arguments, quantify: prefix, condition: action.condition,
+          call: invocation, alone: alone,
           updates: updates)
       }
     } else {
+      let condition = action.condition.map { "\($0) /\\\n  " } ?? ""
       body.append(
-        "\(head) ==\n  \(ready.text)LET done == \(invocation) IN\n  /\\ "
+        "\(head) ==\n  \(condition)\(ready.text)LET done == \(invocation) IN\n  /\\ "
           + updates.joined(separator: "\n  /\\ "))
       steps.append(prefix + head)
     }

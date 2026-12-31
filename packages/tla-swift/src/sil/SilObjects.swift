@@ -53,9 +53,30 @@ struct SilReadableObjects {
       inside = "H[\(value)]"
     }
     guard seen.insert(type).inserted else { return }
-    for field in nominal.fields where readable.contains("\(type).\(field.name).getter") {
+    for field in nominal.fields
+    where readable.contains("\(nominal.fieldOwners[field.name] ?? type).\(field.name).getter") {
       let name = path.isEmpty ? field.name : "\(path).\(field.name)"
       add(field.type, "\(inside).\(field.name)", path: name, within: within, isAlways: isAlways)
+    }
+  }
+}
+
+extension SilReadableObjects {
+  struct Place {
+    let path: String
+    let object: String?
+    /// The classes that an object there can have, and those that run the method.
+    let classes: (running: [String], all: [String])
+  }
+
+  /// Where code outside can find an object to call a method on.
+  func places(for method: SilFunction, in module: SilModule) -> [Place] {
+    places.sorted { $0.key < $1.key }.flatMap { type, found -> [Place] in
+      let running = module.receivers(of: method, under: type)
+      if running.isEmpty { return [] }
+      return found.map {
+        Place(path: $0.path, object: $0.object, classes: (running, module.subclasses(type)))
+      }
     }
   }
 }

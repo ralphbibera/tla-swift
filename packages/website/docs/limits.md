@@ -14,6 +14,16 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 - `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails, so the output lists it apart from the rules, with a warning. On a state type it can also take the states before and after a call, and then drops the calls where it returns false. The checker refuses a constraint that is false in every starting state. A constraint without parameters can read global and static variables next to rules about a type.
 - `@skipsCrashes` excludes calls that crash. A pass under this option cannot establish crash safety.
 
+## Classes that inherit
+
+A state can be a class that inherits from other classes, or that has subclasses. The check then starts with an object of each class, and each call runs the override of that class. These parts are refused or named in a `NOT COVERED` line:
+
+- a superclass that is generic and has stored properties
+- calls of a method such as `add(a:)` next to `add(b:)` with the same types, because the compiler's output doesn't say which one is called
+- an override that takes or returns a class where the method has an optional one
+- `+=` and other changes in place of a property that a subclass overrides, when the compiler doesn't know the class
+- a function that can replace the object through `inout`, and a convenience init that a subclass inherits
+
 ## Async code
 
 The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, checked and unsafe continuations, and `AsyncStream` and `AsyncThrowingStream`. Each of these can let other calls run, also when nothing has to wait. [Overlapping calls](/state-and-actions#overlapping-calls) has the rule. These cases are not covered or are refused:

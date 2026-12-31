@@ -116,6 +116,14 @@ struct SilNominal {
   var fields: [(name: String, type: String)] = []
   /// For a class, the first type it inherits from, which can also be a protocol.
   var superclass: String?
+  var inheritsInits = false
+  var hasInheritedFields = false
+  /// What the model calls private properties whose name a subclass uses again.
+  var renamedFields: [String: String] = [:]
+  /// The classes that declare the inherited stored properties.
+  var fieldOwners: [String: String] = [:]
+  /// Why the stored properties of an object of the class are not known.
+  var layoutRefusal: String?
   var isFinalClass = false
   var isActor = false
   var isObjC = false
@@ -408,6 +416,7 @@ func parseSil(_ text: String) throws -> SilModule {
   var global: SilGlobal?
   var isInHeader = true
   var table: String?
+  var methods: [String: String] = [:]
   var witnessType: String?
   for raw in source.split(separator: "\n", omittingEmptySubsequences: true) {
     if let current = function {
@@ -448,11 +457,17 @@ func parseSil(_ text: String) throws -> SilModule {
     }
     if let type = table {
       if line == "}" {
+        module.nominals[type]?.methods = methods
         table = nil
+        methods = [:]
+      } else if let owner = silBetween(line, "#", ".deinit!deallocator") {
+        // SIL leaves out the types around a class before its table, but not here.
+        table = owner
       } else if let mark = line.firstIndex(of: "#"), let marker = line.range(of: " : @") {
-        let method = silMethodKey(line[line.index(after: mark)..<marker.lowerBound])
+        var method = silMethodKey(line[line.index(after: mark)..<marker.lowerBound])
+        while methods[method] != nil { method += silSecondEntry }
         let target = line[line.index(before: marker.upperBound)...].prefix { !$0.isWhitespace }
-        module.nominals[type]?.methods[method] = String(target)
+        methods[method] = String(target)
       }
       continue
     }
@@ -628,6 +643,7 @@ func parseSil(_ text: String) throws -> SilModule {
         nominal.isFinalClass =
           word == "class " && line[..<range.lowerBound].split(separator: " ").contains("final")
         nominal.isActor = word == "actor "
+        nominal.inheritsInits = line.contains("@_inheritsConvenienceInitializers")
         nominal.isObjC = line[..<range.lowerBound].split(separator: " ").contains("@objc")
         let after = line[range.upperBound...].dropFirst(name.count)
         if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
@@ -671,5 +687,6 @@ func parseSil(_ text: String) throws -> SilModule {
   }
   module.observationFunctions.subtract(ownObservation)
   module.nameObservedStorage(accessedProperties, storage: observedStorage)
+  module.inheritFields()
   return module
 }

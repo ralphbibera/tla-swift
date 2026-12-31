@@ -1134,8 +1134,8 @@ struct SilSchedule {
 
   /// Adds a function that runs from start to end, whatever else is waiting.
   mutating func addCall(
-    _ name: String, arguments: String, quantify: String, call: String, alone: String,
-    updates: [String]
+    _ name: String, arguments: String, quantify: String, condition: String?, call: String,
+    alone: String, updates: [String]
   ) {
     let invocation = call
     addAlone(name, alone, SilPlace.anywhere)
@@ -1150,7 +1150,7 @@ struct SilSchedule {
     definitions.append(
       """
       \(name)\(arguments) ==
-        /\\ \(canStart)
+        /\\ \(join([canStart] + (condition.map { [$0] } ?? [])))
         /\\ LET done == \(invocation) IN
            /\\ \(join(updates))
       """)
@@ -1171,8 +1171,8 @@ struct SilSchedule {
 
   /// Adds an async function. `executor` is what its first piece of code runs on.
   mutating func addTask(
-    _ name: String, arguments: String, quantify: String, call: String, executor: String,
-    alone: String, updates: [String]
+    _ name: String, arguments: String, quantify: String, condition: String?, call: String,
+    executor: String, alone: String, updates: [String]
   ) {
     names.append(name)
     addAlone(name, alone, executor)
@@ -1188,7 +1188,7 @@ struct SilSchedule {
       definitions.append(
         """
         \(start)\(arguments) ==
-          /\\ \(canStart) /\\ \(earlier)\(task).stack = <<>>
+          /\\ \(canStart) /\\ \(condition.map { "\($0) /\\ " } ?? "")\(earlier)\(task).stack = <<>>
           /\\ LET done == \(call)
                  next == \(hasChildren ? "SilForward" : "")(SilThen(done, <<>>, \(executor), \(children(on: executor)), \(memory)))
              IN

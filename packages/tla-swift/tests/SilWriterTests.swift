@@ -171,6 +171,9 @@ final class SilWriterTests: XCTestCase {
         Writer(
           "class with a subclass", .named, "Clerk.take()",
           "class Clerk { \(take) }\nfinal class Head: Clerk {}"),
+        Writer(
+          "override of a method", .named, "Head.take()",
+          "class Clerk { func take() {} }\nfinal class Head: Clerk { override \(take) }"),
         Writer("actor method", .named, "Clerk.take()", "actor Clerk { \(take) }"),
         Writer(
           "stored closure", .named, "closure #1",
