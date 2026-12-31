@@ -2,7 +2,7 @@ actor ImageCache {
   var hasEntry: Bool = false
   var loads: Int = 0
 
-  func fetchFromNetwork() async {}
+  func fetchFromNetwork() async { await Task.yield() }
 
   func load() async {
     if hasEntry { return }

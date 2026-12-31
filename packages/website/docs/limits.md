@@ -6,11 +6,25 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 
 - A synchronous check of a state type tries up to six calls by default. Change the bound with `-calls`.
 - For synchronous global state, the checker first searches without a call bound. If it exceeds 10,000 distinct states, it retries the safety check with the call bound and reports that change.
+- A program with async calls is searched with up to two calls of each async function at once and up to six calls in all. `-calls N` changes this to `N` at once and `3 * N` in all. A rule such as "at most 2 inside" needs `-calls 3` when only one function enters.
 - [Liveness](/temporal-properties) needs the full graph. The checker refuses an oversized search with `liveness requires a finite state graph, search exceeded 10000 distinct states`.
 - `@symmetric` above a Swift enum with at least two cases and no associated values treats its cases as interchangeable. Use it only when renaming the cases preserves every call and rule. A check that singles out a case can miss a violation.
 - `@view` marks one synchronous, nonthrowing Swift function whose return value determines when two states count as the same. Use it only for value state. Keep every distinction that affects a rule or a future call. Omitting one can hide a violation.
 - `@constraint` limits which states the checker explores further. A constraint can exclude behavior where a rule fails, so the output lists it apart from the rules, with a warning. On a state type it can also take the states before and after a call, and then drops the calls where it returns false. The checker refuses a constraint that is false in every starting state.
 - `@skipsCrashes` excludes calls that crash. A pass under this option cannot establish crash safety.
+
+## Async code
+
+The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep` and `try await`. These cases are not covered or are refused:
+
+- Code outside an actor can run in parallel with itself between two `await`s. The checker runs that code as one step, so it misses races on single reads and writes. A `NOT COVERED` line names the functions.
+- A synchronous class that uses `NSLock` is checked one call at a time. A `NOT COVERED` line says that lost updates between overlapping calls are missed. Locks in a program with async calls are refused.
+- Nothing cancels a task, so `Task.sleep` always ends normally. `Task.cancel()` on a running task is refused.
+- A weak reference never becomes `nil`, because the checker doesn't free objects.
+- Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to the protocol. The checker lets other calls run while a fake outside an actor is awaited, even when the fake returns at once.
+- Task groups, continuations, `AsyncStream` and recursive async functions are refused.
+
+An async function is never left out. If the checker can't try values for its parameters, it refuses the program, because a call that is missing could hide a violation.
 
 ## Text
 

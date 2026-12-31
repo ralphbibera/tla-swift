@@ -152,47 +152,88 @@ Exit status: `0`.
 
 ## `AsyncCache.swift`
 
-A Swift `actor` checks `hasEntry`, suspends at `await fetchFromNetwork()`, and then records the load. Two concurrent calls pass the guard before either sets `hasEntry = true`, violating `cache_loadsAtMostOnce`. Output:
+A Swift `actor` checks `hasEntry`, suspends inside `await fetchFromNetwork()`, and then records the load. Two concurrent calls pass the guard before either sets `hasEntry = true`, violating `loadsAtMostOnce`. Output:
 
 ```text
-TLA-swift checked for at most 2 calls of each async function at the same time
-TLA-swift checked for cache numbers in -3..3
-Starting... (2026-12-30 13:23:56)
+state: ImageCache
+actions: ImageCache.fetchFromNetwork(), ImageCache.load()
+rules: loadsAtMostOnce
+search: every order of up to 6 calls
+up to 2 calls of each async function at once, interleaved where an await can let other code run
+Starting... (2026-12-31 15:41:20)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 13:23:56.
-Error: Invariant cache_loadsAtMostOnce is violated.
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:41:20.
+Error: Invariant loadsAtMostOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ cache.hasEntry = FALSE
-/\ cache.loads = 0
+/\ SilStarted = 0
+/\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
+/\ state = 1
+/\ SilTasks = [ fetchFromNetwork |->
+      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
+  load |-> <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>> ]
 
 State 2: <load (call 1) starts>
-/\ cache.hasEntry = FALSE
-/\ cache.loads = 0
+/\ SilStarted = 1
+/\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
+/\ state = 1
+/\ SilTasks = [ fetchFromNetwork |->
+      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
+  load |->
+      << [ stack |->
+               << [ pc |-> "F1_fetchFromNetwork_resume1",
+                    live |-> <<>>,
+                    on |-> 1 ],
+                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
+           reply |-> 0 ],
+         [stack |-> <<>>, reply |-> 0] >> ]
 
-State 3: <fetchFromNetwork (call 1) starts>
-/\ cache.hasEntry = FALSE
-/\ cache.loads = 0
+State 3: <load (call 2) starts>
+/\ SilStarted = 2
+/\ H = <<[hasEntry |-> FALSE, loads |-> 0, cls |-> "ImageCache"]>>
+/\ state = 1
+/\ SilTasks = [ fetchFromNetwork |->
+      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
+  load |->
+      << [ stack |->
+               << [ pc |-> "F1_fetchFromNetwork_resume1",
+                    live |-> <<>>,
+                    on |-> 1 ],
+                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
+           reply |-> 0 ],
+         [ stack |->
+               << [ pc |-> "F1_fetchFromNetwork_resume1",
+                    live |-> <<>>,
+                    on |-> 1 ],
+                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
+           reply |-> 0 ] >> ]
 
-State 4: <load (call 2) starts>
-/\ cache.hasEntry = FALSE
-/\ cache.loads = 0
+State 4: <load (call 1) resumes>
+/\ SilStarted = 2
+/\ H = <<[hasEntry |-> TRUE, loads |-> 1, cls |-> "ImageCache"]>>
+/\ state = 1
+/\ SilTasks = [ fetchFromNetwork |->
+      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
+  load |->
+      << [stack |-> <<>>, reply |-> 0],
+         [ stack |->
+               << [ pc |-> "F1_fetchFromNetwork_resume1",
+                    live |-> <<>>,
+                    on |-> 1 ],
+                  [pc |-> "F2_load_resume1", live |-> <<1>>, on |-> -2] >>,
+           reply |-> 0 ] >> ]
 
-State 5: <fetchFromNetwork (call 2) starts>
-/\ cache.hasEntry = FALSE
-/\ cache.loads = 0
+State 5: <load (call 2) resumes>
+/\ SilStarted = 2
+/\ H = <<[hasEntry |-> TRUE, loads |-> 2, cls |-> "ImageCache"]>>
+/\ state = 1
+/\ SilTasks = [ fetchFromNetwork |->
+      <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>>,
+  load |-> <<[stack |-> <<>>, reply |-> 0], [stack |-> <<>>, reply |-> 0]>> ]
 
-State 6: <load (call 1) continues after the await in line 9>
-/\ cache.hasEntry = TRUE
-/\ cache.loads = 1
-
-State 7: <load (call 2) continues after the await in line 9>
-/\ cache.hasEntry = TRUE
-/\ cache.loads = 2
-
-39 states generated, 25 distinct states found, 5 states left on queue.
-The depth of the complete state graph search is 7.
-Finished in 00s at (2026-12-30 13:23:56)
+48 states generated, 30 distinct states found, 13 states left on queue.
+The depth of the complete state graph search is 5.
+Finished in 00s at (2026-12-31 15:41:20)
 ```
 
 Exit status: `12`.
