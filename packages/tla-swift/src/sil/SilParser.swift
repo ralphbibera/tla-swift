@@ -142,6 +142,8 @@ struct SilModule {
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
   var imports: [String] = []
+  /// Whether the program starts a task anywhere. If not, there is none to cancel.
+  private(set) var startsTasks = false
   /// Generic functions that the compiler copied for certain types.
   var copies: [String: SilCopy] = [:]
   /// The names of library functions whose symbols differ between compilers and systems.
@@ -279,6 +281,19 @@ private func parseInstruction(_ line: String) -> SilInstruction {
 }
 
 extension SilModule {
+  mutating func findTaskStarts() {
+    startsTasks = functions.values.contains { function in
+      !function.isLibrary
+        && function.lines.contains { line in
+          if line.contains("\"startAsyncLet") { return true }
+          guard let start = line.range(of: "function_ref ")?.upperBound else { return false }
+          let symbol = String(line[start...].prefix { $0 != " " })
+          if case .with? = SilGroupCall(symbol) { return true }
+          return isSilTaskInit(symbol)
+        }
+    }
+  }
+
   /// Adds the code of a module that this one imports. A type name that both declare differently is
   /// left out, with the functions that use it, because SIL prints no module with a type.
   mutating func add(_ other: SilModule) {

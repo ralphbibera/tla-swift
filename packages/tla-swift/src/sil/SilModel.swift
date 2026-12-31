@@ -5,8 +5,7 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silSortingModule, silUnorderedModule, silFoundationModule, silTaskModule, silOrderModule,
-  silValueModule, "\n====\n",
+  silSortingModule, silUnorderedModule, silFoundationModule, silValueModule, "\n====\n",
 ].joined(separator: "\n")
 
 struct SilModel {
@@ -979,6 +978,7 @@ func makeSilModel(
   let areCrashesSkipped = tags.areCrashesSkipped
   var module = parsed
   addStaticStarts(to: &module)
+  module.findTaskStarts()
   module.collectClosures()
   var imported: Set<String> = []
   for (name, fields) in [("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"])]
@@ -2393,6 +2393,9 @@ func makeSilModel(
   text += constants
   text += "SilTrap(message) == \(trap)\n"
   text += "SilStrings == {\(strings.joined(separator: ", "))}\n\n"
+  // TLC prints variables in an order that depends on every name, so other programs don't get these.
+  if hasChildren { text += silTaskModule + "\n\n" }
+  if isOrderChecked { text += silOrderModule + "\n\n" }
   text += translator.declarations.joined(separator: "\n") + "\n\n"
   text += translator.definitions.joined(separator: "\n\n") + "\n\n"
   text += first

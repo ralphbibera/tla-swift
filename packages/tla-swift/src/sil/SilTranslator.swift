@@ -440,7 +440,7 @@ final class SilTranslator {
       guard seen.insert(symbol).inserted, !module.isDescribed(symbol),
         let function = module.functions[symbol], symbol == root || !function.isAsync
       else { continue }
-      found = function.usesTasks
+      found = module.startsTasks && function.usesTasks
       pending += module.references(function)
     }
     taskUsers[root] = found
@@ -1177,6 +1177,21 @@ final class SilTranslator {
     private func useCancellation(
       _ symbol: String, _ arguments: [Int], _ instruction: SilInstruction
     ) throws {
+      guard owner.module.startsTasks else {
+        if symbol == SilCancellation.cancel {
+          symbols[instruction.results.first ?? -1] = .constant("0")
+          return
+        }
+        owner.readsCancellation = true
+        if symbol == SilCancellation.isCurrentCancelled {
+          symbols[instruction.results.first ?? -1] = .constant("FALSE")
+          return
+        }
+        let normal = try outcomes(instruction).normal
+        let takes = function.blocks.first { $0.label == normal }?.parameters.isEmpty == false
+        output += jump(normal, takes ? ["0"] : [])
+        return
+      }
       switch symbol {
       case SilCancellation.cancel:
         guard let task = arguments.last else { throw fail(instruction.text) }
