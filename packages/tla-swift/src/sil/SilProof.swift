@@ -113,10 +113,9 @@ struct ProofOperators {
     var defined: Set<String> = []
     while !pending.isEmpty {
       let start = pending.count
-      for name in pending
-      where uses(of: name).filter({ !SilProofUnfolder.isElementLoop($0) }).subtracting(loops)
-        .isSubset(of: defined)
-      {
+      for name in pending {
+        let needed = uses(of: name).filter { !SilProofUnfolder.isElementLoop($0) }
+        guard needed.subtracting(loops).isSubset(of: defined) else { continue }
         order.append(name)
         defined.insert(name)
       }
