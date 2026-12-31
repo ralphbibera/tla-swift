@@ -272,7 +272,7 @@ public enum TLA {
         throw ApiError.general(describeEngineError(error))
       }
     }
-    let parsed = try parseModule(source)
+    let parsed = try withLargeStack { try parseModule(source) }
     if let config {
       _ = try parseConfig(config)
     }
@@ -288,7 +288,7 @@ public enum TLA {
 
   public static func parseModule(_ source: String) throws -> TlaModule {
     do {
-      let parsed = try engineParseModule(source)
+      let parsed = try withLargeStack { try engineParseModule(source) }
       return TlaModule(
         name: parsed.name,
         extends: parsed.extends,

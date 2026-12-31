@@ -764,12 +764,13 @@ private func proveModule(
     }
   }
   for entry in unproved.reversed() {
-    let sequent = try entry.obligation.sequent
-    let rendered = renderDoc(
-      format(
-        "[ERROR]: @[<v2>Could not prove or check:@,%a@]",
-        try printSequent(sequent, settings.printing)),
-      35)
+    let rendered = try withLargeStack {
+      renderDoc(
+        format(
+          "[ERROR]: @[<v2>Could not prove or check:@,%a@]",
+          try printSequent(try entry.obligation.sequent, settings.printing)),
+        35)
+    }
     printStderr("\(getAtPrefix(entry.obligation.locus))\(rendered)")
   }
   let total = "\(module.obligations.count) obligation\(module.obligations.count > 1 ? "s" : "")"

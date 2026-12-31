@@ -159,13 +159,15 @@ private func runOnProverStack<Result>(
 ) async throws -> Result {
   try await withCheckedThrowingContinuation { continuation in
     let thread = Thread {
+      configureEngineStackLimit(
+        stackSize: largeStackSize, guardMargin: UInt(largeStackSize) / 2)
       do {
         continuation.resume(returning: try body())
       } catch {
         continuation.resume(throwing: error)
       }
     }
-    thread.stackSize = checkStackMb * 1024 * 1024
+    thread.stackSize = largeStackSize
     thread.start()
   }
 }
@@ -548,6 +550,8 @@ func proveObligations(
       let reportTask = Task<ObligationProofReport, Error> {
         let result: (obligation: ProofObligation, attempts: [ProofAttempt])
         do {
+          // The text is kept, and every report reads it from a thread with a small stack.
+          try await runOnProverStack { _ = try obligation.text }
           result = try await proveWithBackends(obligation, index, run, onWarning)
         } catch {
           result = try await runOnProverStack { try getErrorReport(obligation, error, onWarning) }

@@ -91,6 +91,23 @@ final class ProveTests: XCTestCase {
     XCTAssertEqual(count, 1)
   }
 
+  func testDeepArithmeticIsProvedOnATaskThread() async throws {
+    try requireSolver()
+    let sum = String(repeating: "(1 + ", count: 400) + "x" + String(repeating: ")", count: 400)
+    let source = """
+      ---- MODULE Probe ----
+      EXTENDS Integers, TLAPS
+      THEOREM \\A x \\in Int : \(sum) = \(sum) BY Z3
+      THEOREM \\A x \\in Int : \(sum) = x BY Z3
+      ====
+      """
+    let result = try await TLA.prove(
+      TLA.compile(source: source, fileName: "Probe.tla"),
+      options: TLA.ProveOptions(isCacheDisabled: true))
+    XCTAssertEqual(
+      result.obligations.filter { $0.status != .trivial }.map(\.status), [.proved, .failed])
+  }
+
   func testUnreadableSolverAnswerEndsFailed() async throws {
     let input = try obligation(prover: "smt", timeLimitMs: 1000)
     let reports = try await proveObligations(

@@ -129,6 +129,9 @@ func withThreadStackLimit<T>(_ body: () throws -> T) rethrows -> T {
   return try body()
 }
 
+/// How much stack a walk over a formula of any depth gets. `checkEngineStack` stops it halfway.
+let largeStackSize = 512 * 1024 * 1024
+
 /// One call on another thread. It lets go of the closure before the caller goes on.
 private final class StackJob<Value>: @unchecked Sendable {
   // The caller reads the result only after the thread has signaled.
@@ -146,16 +149,16 @@ private final class StackJob<Value>: @unchecked Sendable {
 
 /// Runs deeply recursive code from a thread of the Swift runtime, which has a small stack.
 func withLargeStack<Value>(_ body: () throws -> Value) throws -> Value {
-  let size = 512 * 1024 * 1024
   return try withoutActuallyEscaping(body) { body in
     let job = StackJob(body)
     let done = DispatchSemaphore(value: 0)
     let thread = Thread {
-      configureEngineStackLimit(stackSize: size, guardMargin: UInt(size) / 2)
+      configureEngineStackLimit(
+        stackSize: largeStackSize, guardMargin: UInt(largeStackSize) / 2)
       job.run()
       done.signal()
     }
-    thread.stackSize = size
+    thread.stackSize = largeStackSize
     thread.start()
     done.wait()
     return try job.result.get()
