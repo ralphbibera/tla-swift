@@ -44,63 +44,38 @@ jobs:
         include:
           - runner: ubuntu-24.04
             asset: tla-swift-linux-x86_64
-            staticLinux: true
           - runner: ubuntu-24.04-arm
             asset: tla-swift-linux-arm64
-            staticLinux: true
-            useArmContainer: true
           - runner: macos-15
             asset: tla-swift-macos-arm64
-            staticLinux: false
-            useSystemSwift: true
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - if: ${{ !matrix.useArmContainer && !matrix.useSystemSwift }}
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.0.3"
-      - if: matrix.useSystemSwift
-        name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
-      - name: Build
-        shell: bash
+      - if: runner.os == 'macOS'
+        name: Build for macOS
         run: |
-          set -euo pipefail
-          if [[ "${{ matrix.useArmContainer }}" == "true" ]]; then
-            uname -m
-            docker run --rm -v "$PWD":/src -w /src swift:6.0.3-noble bash -euc '
-              swift build -c release -j 4 --static-swift-stdlib -Xswiftc -gnone --product tla
-              DEST="dist/tla-swift-linux-arm64"
-              mkdir -p "$DEST"
-              cp .build/release/tla "$DEST/tla"
-              chmod +x "$DEST/tla"
-              cp -R packages/tla-swift/modules "$DEST/modules"
-              cp LICENSE README.md "$DEST/"
-              tar -czf "tla-swift-linux-arm64.tar.gz" -C dist "tla-swift-linux-arm64"
-              sha256sum "tla-swift-linux-arm64.tar.gz" > "tla-swift-linux-arm64.tar.gz.sha256"
-            '
-          else
-            if [[ "${{ matrix.staticLinux }}" == "true" ]]; then
-              swift build -c release -j 4 --static-swift-stdlib -Xswiftc -gnone --product tla
-            else
-              swift build -c release -j 4 -Xswiftc -gnone --product tla
-            fi
-            BIN=".build/release/tla"
-            DEST="dist/${{ matrix.asset }}"
-            mkdir -p "$DEST"
-            cp "$BIN" "$DEST/tla"
-            chmod +x "$DEST/tla"
-            cp -R packages/tla-swift/modules "$DEST/modules"
-            cp LICENSE README.md "$DEST/"
-            ARCHIVE="${{ matrix.asset }}.tar.gz"
-            tar -czf "$ARCHIVE" -C dist "${{ matrix.asset }}"
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
-            else
-              shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
-            fi
-          fi
+          sudo xcode-select -s /Applications/Xcode.app
+          swift build -c release -j 4 -Xswiftc -gnone --product tla
+      - if: runner.os == 'Linux'
+        name: Build for Linux
+        # Built on Ubuntu 22.04, because a binary needs the glibc of its build system or a newer one.
+        run: |
+          docker run --rm -v "$PWD":/src -w /src swift:6.0.3-jammy \
+            swift build -c release -j 4 --static-swift-stdlib -Xswiftc -gnone --product tla
+          for image in ubuntu:22.04 debian:12 ubuntu:24.04; do
+            docker run --rm -v "$PWD":/src -w /src "$image" \
+              .build/release/tla .github/benchmarks/TwoPhase.tla \
+              -config .github/benchmarks/TwoPhase.cfg -noGenerateSpecTE
+          done
+      - name: Pack
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p "dist/$ASSET"
+          cp .build/release/tla LICENSE README.md "dist/$ASSET/"
+          cp -R packages/tla-swift/modules "dist/$ASSET/modules"
+          tar -czf "$ASSET.tar.gz" -C dist "$ASSET"
+          shasum -a 256 "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}

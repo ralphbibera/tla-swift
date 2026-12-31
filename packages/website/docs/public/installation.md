@@ -17,10 +17,10 @@ You can also download archives directly from [GitHub Releases](https://github.co
 | Platform | Archive |
 | --- | --- |
 | macOS (Apple silicon, arm64) | `tla-swift-macos-arm64.tar.gz` |
-| Linux (x86_64) | `tla-swift-linux-x86_64.tar.gz` |
-| Linux (arm64) | `tla-swift-linux-arm64.tar.gz` |
+| Linux with glibc 2.35 or newer (x86_64) | `tla-swift-linux-x86_64.tar.gz` |
+| Linux with glibc 2.35 or newer (arm64) | `tla-swift-linux-arm64.tar.gz` |
 
-The archive includes the standard TLA+ modules. Checking Swift code also requires a Swift toolchain with `swiftc` on your PATH. [Proving](/proving) requires separate provers.
+The Linux builds run on Ubuntu 22.04, Debian 12 and newer. There are no builds for Intel Macs or Windows. The archive includes the standard TLA+ modules. Checking Swift code also requires a Swift toolchain with `swiftc` on your PATH. [Proving](/proving) requires separate provers.
 
 ## Add it to a project
 
