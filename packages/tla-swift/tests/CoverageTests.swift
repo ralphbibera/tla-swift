@@ -58,6 +58,24 @@ final class CoverageTests: XCTestCase {
     }
   }
 
+  func testBuiltInOperatorArgumentHasNoSyntheticCoverage() throws {
+    let model = #"""
+      ---- MODULE Coverage ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1 - x
+      Test(Op(_)) == Op(x) \/ TRUE
+      Property == [][Test(UNCHANGED)]_x
+      ====
+      """#
+    let (status, output) = try run(
+      coverage: 9999, config: "INIT Init\nNEXT Next\nPROPERTY Property", source: model)
+    XCTAssertEqual(status, 0, output)
+    XCTAssertTrue(output.contains("line 6, col 19 to line 6, col 19 of module Coverage: 4"), output)
+    XCTAssertFalse(output.contains("Unknown location"), output)
+  }
+
   func testCoverageOffPrintsNoReport() throws {
     let (status, output) = try run(coverage: nil)
     XCTAssertEqual(status, 0, output)

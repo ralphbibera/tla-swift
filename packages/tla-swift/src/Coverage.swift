@@ -551,7 +551,7 @@ func buildCoverage(_ coverage: Coverage, _ environment: Environment, _ primedRan
   func getOperatorBody(_ argument: Expression, _ locals: Local?) -> Expression? {
     // SANY's OpArgNode names the operator constant an instance substitutes, so CostModelCreator connects no body to it.
     if substitutedExpressions.has(argument) { return nil }
-    if argument.kind == .lambda { return argument.body }
+    if argument.kind == .lambda { return argument.operatorName == nil ? argument.body : nil }
     if argument.kind != .identifier { return nil }
     let definition = resolve(argument, argument.name!, locals)?.definition
     if definition?.isLetSubstitute != nil { return nil }
@@ -566,6 +566,8 @@ func buildCoverage(_ coverage: Coverage, _ environment: Environment, _ primedRan
     throws
   {
     if argument.kind == .lambda {
+      // SANY represents a built-in operator argument as an OpArgNode with no body.
+      if argument.operatorName != nil { return }
       try walk(argument.body!, bindNames(argument.params, locals))
       return
     }
