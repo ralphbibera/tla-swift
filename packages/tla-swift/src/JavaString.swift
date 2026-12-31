@@ -53,12 +53,12 @@ func trimJava(_ text: [UInt16]) -> [UInt16] {
   return Array(text[start..<end])
 }
 
-nonisolated(unsafe) private let javaDecimal =
-  #/[+-]?(?:NaN|Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdD]?)/#
-nonisolated(unsafe) private let javaHexadecimal =
-  #/([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+)[fFdD]?/#
-
 func parseJavaDouble(_ text: [UInt16]) -> Double? {
+  let javaDecimal =
+    #/[+-]?(?:NaN|Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdD]?)/#
+  let javaHexadecimal =
+    #/([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+)[fFdD]?/#
+
   let trimmed = String(decoding: trimJava(text), as: UTF16.self)
   if trimmed.wholeMatch(of: javaDecimal) != nil {
     if trimmed.hasSuffix("NaN") { return .nan }

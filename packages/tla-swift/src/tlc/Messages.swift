@@ -92,18 +92,17 @@ private struct CodedMessagePattern {
   }
 }
 
-nonisolated(unsafe) private let placePattern = #/%[0-9]+%/#
+private let codedMessagePatterns: [CodedMessagePattern] = {
+  let placePattern = #/%[0-9]+%/#
 
-private let codedMessagePatterns: [CodedMessagePattern] = codedMessages.map { codedMessage in
-  CodedMessagePattern(
-    parts: codedMessage.template.split(separator: placePattern, omittingEmptySubsequences: false)
-      .map { Array($0.utf8) },
-    message: CodedMessage(
-      code: codedMessage.code, isEvalException: codedMessage.isEvalException))
-}
-
-nonisolated(unsafe) private let uncodedMessagePattern =
-  #/^Overflow when computing the number of elements in( |:\n\[(?![A-Za-z0-9_]+: ))|\nis an element of a set of [0-9]+-tuples\.\z|^In computing ENABLED, TLC encountered a temporal formula \(a (~> b|-\+-> formula)\)\./#
+  return codedMessages.map { codedMessage in
+    CodedMessagePattern(
+      parts: codedMessage.template.split(separator: placePattern, omittingEmptySubsequences: false)
+        .map { Array($0.utf8) },
+      message: CodedMessage(
+        code: codedMessage.code, isEvalException: codedMessage.isEvalException))
+  }
+}()
 
 private let javaExceptionPrefixes = [
   "tlc2.tool.EvalException: ", "util.Assert$TLCRuntimeException: ",
@@ -125,6 +124,9 @@ func createMessagePrinter(_ options: MessagePrinterOptions) -> MessagePrinter {
 }
 
 func getCodedMessage(_ text: String) -> CodedMessage? {
+  let uncodedMessagePattern =
+    #/^Overflow when computing the number of elements in( |:\n\[(?![A-Za-z0-9_]+: ))|\nis an element of a set of [0-9]+-tuples\.\z|^In computing ENABLED, TLC encountered a temporal formula \(a (~> b|-\+-> formula)\)\./#
+
   if text.firstMatch(of: uncodedMessagePattern) != nil { return nil }
   let bytes = Array(text.utf8)
   return codedMessagePatterns.first { $0.matches(bytes) }?.message
