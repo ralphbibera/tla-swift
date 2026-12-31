@@ -6,7 +6,7 @@ let package = Package(
   platforms: [.macOS(.v13)],
   products: [
     .library(name: "TLA", targets: ["TLA"]),
-    .executable(name: "tla", targets: ["tla"]),
+    .executable(name: "tla", targets: ["TlaCommand"]),
   ],
   targets: [
     .target(
@@ -15,8 +15,9 @@ let package = Package(
       swiftSettings: [
         .swiftLanguageMode(.v5)
       ]),
+    // Not named "tla": older SwiftPM would mix up its build folder with that of TLA on a Mac.
     .executableTarget(
-      name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
+      name: "TlaCommand", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
       exclude: [
         "Cli.swift", "JavaLaunch.swift", "Options.swift",
         "Run.swift", "RuntimeInvariants.swift", "Shared.swift",

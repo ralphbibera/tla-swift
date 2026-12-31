@@ -149,6 +149,12 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(silValues("%12, \"%3\", %4 : $T"), [12, 4])
   }
 
+  func testNamesAMissingSwiftCompiler() {
+    XCTAssertThrowsError(try runSwiftTool(["tla-no-such-compiler"])) {
+      XCTAssertTrue("\($0)".contains("tla-no-such-compiler is not on your PATH"), "\($0)")
+    }
+  }
+
   func testReadsTheNameOfALibraryFunctionWhereItIsUsed() throws {
     let module = try parseSil(
       """

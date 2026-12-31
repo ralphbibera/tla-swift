@@ -95,6 +95,12 @@ func runSwiftTool(_ arguments: [String]) throws -> (status: Int32, output: Data,
   process.standardError = try FileHandle(forWritingTo: errors)
   try process.run()
   process.waitUntilExit()
+  if process.terminationStatus == 127 {
+    throw SilError(
+      description:
+        "\(arguments[0]) is not on your PATH, and checking Swift code needs the Swift compiler. Install it from https://www.swift.org/install"
+    )
+  }
   return (
     process.terminationStatus, try Data(contentsOf: output),
     try String(contentsOf: errors, encoding: .utf8)
