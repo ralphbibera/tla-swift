@@ -12,20 +12,78 @@ private indirect enum TypedMove {
   case function(TypedFunctionShape, slots: [Int], TypedMove)
 }
 
+/// What a permutation does to a variable, without references that the workers would count.
+private struct TypedVariableMove {
+  enum Move {
+    case none
+    case table(UnsafePointer<Int64>)
+    case set(TypedRemapDesc)
+    /// The position of a move with parts.
+    case parts(Int)
+  }
+
+  enum Order {
+    case number
+    case set
+    /// The first entries of a function are in the low bits, and this many bits hold one.
+    case entries(UInt64)
+    case shape(Int)
+  }
+
+  let offset: Int
+  let words: Int
+  let move: Move
+  let order: Order
+}
+
 /// One permutation of a SYMMETRY, in the order TLC compares variables.
-final class TypedPermutation {
-  private var moves: [(offset: Int, move: TypedMove, shape: TypedShape)] = []
+final class TypedPermutation: @unchecked Sendable {
+  // Nothing changes after the initializer, and the buffers live as long as the object.
+  private let steps: UnsafeMutableBufferPointer<TypedVariableMove>
+  private var moves: [TypedMove] = []
+  private var shapes: [TypedShape] = []
   private var buffers: [UnsafeMutablePointer<Int64>] = []
 
   init(_ images: Images, _ layout: TypedLayout, _ environment: Environment) throws {
     if hasTypedModelValues() { throw TypedDecline("symmetry with typed model values") }
-    for index in layout.tlcOrder {
+    steps = .allocate(capacity: layout.tlcOrder.count)
+    for (position, index) in layout.tlcOrder.enumerated() {
       let shape = layout.shapes[index]
-      moves.append((layout.wordOffsets[index], try getMove(shape, images), shape))
+      let move: TypedVariableMove.Move
+      switch try getMove(shape, images) {
+      case .none: move = .none
+      case .table(let table): move = .table(own(ContiguousArray(table)))
+      case .set(let remap): move = .set(remap)
+      case let parts:
+        moves.append(parts)
+        move = .parts(moves.count - 1)
+      }
+      shapes.append(shape)
+      steps.initializeElement(
+        at: position,
+        to: TypedVariableMove(
+          offset: layout.wordOffsets[index], words: shape.wordCount, move: move,
+          order: Self.getOrder(shape, position)))
     }
   }
 
+  private static func getOrder(_ shape: TypedShape, _ position: Int) -> TypedVariableMove.Order {
+    switch shape {
+    case .int, .bool, .element: return .number
+    case .set: return .set
+    case .function(let function):
+      guard let bits = function.rangeBits, bits > 0, function.wordCount == 1 else { break }
+      switch function.range {
+      case .int, .bool, .element: return .entries(UInt64(bits))
+      default: break
+      }
+    default: break
+    }
+    return .shape(position)
+  }
+
   deinit {
+    steps.deallocate()
     for buffer in buffers { buffer.deallocate() }
   }
 
@@ -95,15 +153,61 @@ final class TypedPermutation {
     _ permuted: UnsafeMutablePointer<Int64>, _ words: Int
   ) {
     var comparison = 0
-    for (offset, move, shape) in moves {
-      move.apply(state + offset, permuted + offset, shape)
+    for position in 0..<steps.count {
+      let step = steps[position]
+      let source = state + step.offset
+      let target = permuted + step.offset
+      switch step.move {
+      case .none:
+        if step.words == 1 {
+          target[0] = source[0]
+        } else {
+          target.update(from: source, count: step.words)
+        }
+      case .table(let table): target[0] = table[Int(source[0])]
+      case .set(let remap): remapTypedSet(remap, source, target)
+      case .parts(let index): moves[index].apply(source, target, shapes[position])
+      }
       if comparison == 0 {
-        comparison = compareTypedWords(shape, permuted + offset, smallest + offset)
+        comparison = compare(step, target, smallest + step.offset)
         if comparison > 0 { return }
       }
     }
     if comparison < 0 { smallest.update(from: permuted, count: words) }
   }
+}
+
+extension TypedPermutation {
+  private func compare(
+    _ step: TypedVariableMove, _ left: UnsafePointer<Int64>, _ right: UnsafePointer<Int64>
+  ) -> Int {
+    switch step.order {
+    case .number: return left[0] == right[0] ? 0 : left[0] < right[0] ? -1 : 1
+    case .set: return compareTypedSets(left, right, step.words)
+    case .entries(let bits):
+      let difference = UInt64(bitPattern: left[0] ^ right[0])
+      if difference == 0 { return 0 }
+      let shift = UInt64(difference.trailingZeroBitCount) / bits * bits
+      let mask = getTypedMask(Int(bits))
+      let first = (UInt64(bitPattern: left[0]) >> shift) & mask
+      return first < (UInt64(bitPattern: right[0]) >> shift) & mask ? -1 : 1
+    case .shape(let position): return compareTypedWords(shapes[position], left, right)
+    }
+  }
+}
+
+/// TLC orders sets by size, then by their first different element.
+private func compareTypedSets(
+  _ left: UnsafePointer<Int64>, _ right: UnsafePointer<Int64>, _ words: Int
+) -> Int {
+  var size = 0
+  for word in 0..<words { size += left[word].nonzeroBitCount - right[word].nonzeroBitCount }
+  if size != 0 { return size }
+  for word in 0..<words where left[word] != right[word] {
+    let bit = (left[word] ^ right[word]).trailingZeroBitCount
+    return (left[word] >> Int64(bit)) & 1 != 0 ? -1 : 1
+  }
+  return 0
 }
 
 extension TypedMove {
@@ -174,16 +278,7 @@ func compareTypedWords(
   }
   switch shape {
   case .int, .bool, .element: return left[0] < right[0] ? -1 : 1
-  case .set(let universe):
-    let words = universe.setWords
-    var size = 0
-    for word in 0..<words { size += left[word].nonzeroBitCount - right[word].nonzeroBitCount }
-    if size != 0 { return size }
-    for word in 0..<words where left[word] != right[word] {
-      let bit = (left[word] ^ right[word]).trailingZeroBitCount
-      return (left[word] >> Int64(bit)) & 1 != 0 ? -1 : 1
-    }
-    return 0
+  case .set(let universe): return compareTypedSets(left, right, universe.setWords)
   case .product(let product):
     for (index, component) in product.components.enumerated() {
       let offset = product.offsets[index]
@@ -223,16 +318,13 @@ final class TypedCanonicalizer {
   private let permutations: [TypedPermutation]
   private let words: Int
   private let permuted: UnsafeMutablePointer<Int64>
-  let smallest: UnsafeMutablePointer<Int64>
-  /// The states that need no second look.
-  private let known: TypedStateStore
+  private let smallest: UnsafeMutablePointer<Int64>
 
   init(_ permutations: [TypedPermutation], words: Int) {
     self.permutations = permutations
     self.words = words
     permuted = .allocate(capacity: words)
     smallest = .allocate(capacity: words)
-    known = TypedStateStore(stride: words)
   }
 
   deinit {
@@ -240,16 +332,13 @@ final class TypedCanonicalizer {
     smallest.deallocate()
   }
 
-  /// False for a state that came before.
-  func canonicalize(_ state: UnsafePointer<Int64>) -> Bool {
-    if !known.insert(state, parent: 0, depth: 0).inserted { return false }
-    _ = findSmallest(state)
-    return true
-  }
-
-  func findSmallest(_ state: UnsafePointer<Int64>) -> UnsafeMutablePointer<Int64> {
+  func findSmallest(_ state: UnsafePointer<Int64>) -> UnsafePointer<Int64> {
     smallest.update(from: state, count: words)
-    for permutation in permutations { permutation.apply(state, smallest, permuted, words) }
-    return smallest
+    permutations.withUnsafeBufferPointer { permutations in
+      for position in 0..<permutations.count {
+        permutations[position].apply(state, smallest, permuted, words)
+      }
+    }
+    return UnsafePointer(smallest)
   }
 }

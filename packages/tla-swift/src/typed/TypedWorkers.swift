@@ -158,6 +158,8 @@ private final class TypedWorkerScratch {
 private struct TypedParallelSink: TypedSuccessorSink {
   let program: TypedProgram
   let shards: [TypedShard]
+  /// The states that have a key already, under a SYMMETRY.
+  let known: [TypedShard]
   let shardMask: Int
   let scratch: TypedWorkerScratch
   let stop: TypedStopState
@@ -184,11 +186,15 @@ private struct TypedParallelSink: TypedSuccessorSink {
     let stride = program.tables.totalWords
     var isNew = false
     if isInModel {
-      let isKnown = scratch.canonicalizer.map { !$0.canonicalize(next) } ?? false
-      if !isKnown {
-        let key = scratch.canonicalizer.map { UnsafePointer($0.smallest) } ?? next
-        let hash = hashTypedWords(key, stride)
-        isNew = shards[Int(hash >> 58) & shardMask].insert(key, hash: hash)
+      let hash = hashTypedWords(next, stride)
+      if let canonicalizer = scratch.canonicalizer {
+        if known[Int(hash >> 55) & shardMask].insert(next, hash: hash) {
+          let key = canonicalizer.findSmallest(next)
+          let hash = hashTypedWords(key, stride)
+          isNew = shards[Int(hash >> 55) & shardMask].insert(key, hash: hash)
+        }
+      } else {
+        isNew = shards[Int(hash >> 55) & shardMask].insert(next, hash: hash)
       }
     }
     if isNew {
@@ -230,6 +236,7 @@ private final class TypedParallelContext: @unchecked Sendable {
   // Read-only shared program, synchronized shards, and disjoint per-worker scratch objects.
   let program: TypedProgram
   let shards: [TypedShard]
+  let known: [TypedShard]
   let shardMask: Int
   let frontierPtr: UnsafePointer<Int64>
   let scratches: [TypedWorkerScratch]
@@ -240,6 +247,7 @@ private final class TypedParallelContext: @unchecked Sendable {
   init(
     program: TypedProgram,
     shards: [TypedShard],
+    known: [TypedShard],
     shardMask: Int,
     frontierPtr: UnsafePointer<Int64>,
     scratches: [TypedWorkerScratch],
@@ -249,6 +257,7 @@ private final class TypedParallelContext: @unchecked Sendable {
   ) {
     self.program = program
     self.shards = shards
+    self.known = known
     self.shardMask = shardMask
     self.frontierPtr = frontierPtr
     self.scratches = scratches
@@ -314,9 +323,12 @@ private func executeTypedParallel(
   workers: Int
 ) throws -> TypedParallelOutcome {
   let stride = program.tables.totalWords
-  let shardCount = 64
+  let shardCount = 512
   let shardMask = shardCount - 1
-  let shards = (0..<shardCount).map { _ in TypedShard(stride: stride, initialCapacity: 256) }
+  let shards = (0..<shardCount).map { _ in TypedShard(stride: stride, initialCapacity: 64) }
+  let known =
+    program.permutations == nil
+    ? [] : (0..<shardCount).map { _ in TypedShard(stride: stride, initialCapacity: 64) }
   let initStore = TypedStateStore(stride: stride, isKeyed: program.permutations != nil)
   let scratches = (0..<workers).map { _ in
     TypedWorkerScratch(
@@ -325,7 +337,7 @@ private func executeTypedParallel(
 
   var initSink = TypedInitSink(
     program: program, store: initStore, vm: scratches[0].vm,
-    canonicalizer: scratches[0].canonicalizer)
+    canonicalizer: scratches[0].canonicalizer, known: nil)
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, scratches[0].curBuf, scratches[0].nextBuf,
     scratches[0].vm, &initSink)
@@ -354,7 +366,7 @@ private func executeTypedParallel(
     let ptr = initStore.dataPtr.advanced(by: idx * stride)
     let key = initStore.keys + idx * stride
     let hash = hashTypedWords(key, stride)
-    _ = shards[Int(hash >> 58) & shardMask].insert(key, hash: hash)
+    _ = shards[Int(hash >> 55) & shardMask].insert(key, hash: hash)
     for word in 0..<stride { frontier.append(ptr[word]) }
   }
 
@@ -372,7 +384,7 @@ private func executeTypedParallel(
     if activeWorkers == 1 {
       let scratch = scratches[0]
       var sink = TypedParallelSink(
-        program: program, shards: shards, shardMask: shardMask,
+        program: program, shards: shards, known: known, shardMask: shardMask,
         scratch: scratch, stop: stop)
       frontier.withUnsafeBufferPointer { buffer in
         guard let base = buffer.baseAddress else { return }
@@ -399,7 +411,7 @@ private func executeTypedParallel(
       frontier.withUnsafeBufferPointer { buffer in
         guard let base = buffer.baseAddress else { return }
         let ctx = TypedParallelContext(
-          program: program, shards: shards, shardMask: shardMask,
+          program: program, shards: shards, known: known, shardMask: shardMask,
           frontierPtr: base, scratches: scratches, stop: stop,
           workerCount: activeWorkers, totalStates: totalStates)
         DispatchQueue.concurrentPerform(iterations: activeWorkers) { workerIdx in
@@ -410,7 +422,7 @@ private func executeTypedParallel(
           let scratch = ctx.scratches[workerIdx]
           let wStride = ctx.program.tables.totalWords
           var sink = TypedParallelSink(
-            program: ctx.program, shards: ctx.shards, shardMask: ctx.shardMask,
+            program: ctx.program, shards: ctx.shards, known: ctx.known, shardMask: ctx.shardMask,
             scratch: scratch, stop: ctx.stop)
           for stateIdx in start..<end {
             if (stateIdx & 255) == 0 && ctx.stop.load() != .none { return }

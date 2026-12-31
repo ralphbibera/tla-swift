@@ -150,7 +150,9 @@ struct TypedInitSink: TypedSuccessorSink {
   let program: TypedProgram
   let store: TypedStateStore
   let vm: TypedVMState
-  var canonicalizer: TypedCanonicalizer?
+  let canonicalizer: TypedCanonicalizer?
+  /// The states that have a key already.
+  let known: TypedStateStore?
   var generatedStates = 0
   var progressCounts: [Int] = []
   var hasExcludedState = false
@@ -174,8 +176,10 @@ struct TypedInitSink: TypedSuccessorSink {
       }
     }
     if isInModel {
-      if let canonicalizer, !canonicalizer.canonicalize(state) { return .ok }
-      if !store.insert(state, key: canonicalizer?.smallest, parent: -1, depth: 1).inserted {
+      if let known, !known.insert(state, parent: 0, depth: 0).inserted { return .ok }
+      if !store.insert(state, key: canonicalizer?.findSmallest(state), parent: -1, depth: 1)
+        .inserted
+      {
         return .ok
       }
     } else {
@@ -207,6 +211,7 @@ private struct TypedNextSink: TypedSuccessorSink {
   let store: TypedStateStore
   let vm: TypedVMState
   let canonicalizer: TypedCanonicalizer?
+  let known: TypedStateStore?
   let liveness: TypedLiveness?
   var currentAction = 0
   var currentParentIndex = 0
@@ -235,11 +240,11 @@ private struct TypedNextSink: TypedSuccessorSink {
     }
     var isNew = false
     if isInModel {
-      if let canonicalizer {
+      if let canonicalizer, let known {
         isNew =
-          canonicalizer.canonicalize(next)
+          known.insert(next, parent: 0, depth: 0).inserted
           && store.insert(
-            next, key: canonicalizer.smallest, parent: Int32(currentParentIndex),
+            next, key: canonicalizer.findSmallest(next), parent: Int32(currentParentIndex),
             depth: currentDepth + 1
           ).inserted
       } else {
@@ -367,6 +372,7 @@ func executeTypedProgram(
   let vm = TypedVMState(registerCount: program.registerCount, seqPool: seqPool)
   let store = TypedStateStore(stride: stride, isKeyed: program.permutations != nil)
   let canonicalizer = program.permutations.map { TypedCanonicalizer($0, words: stride) }
+  let known = canonicalizer.map { _ in TypedStateStore(stride: stride) }
   let current = TypedLiveState(index: 0, wordCount: stride)
   current.words.initialize(repeating: 0, count: stride)
   let nextBuf = UnsafeMutablePointer<Int64>.allocate(capacity: stride)
@@ -378,7 +384,7 @@ func executeTypedProgram(
     search.didEmitInitialStatesStarted = true
   }
   var initSink = TypedInitSink(
-    program: program, store: store, vm: vm, canonicalizer: canonicalizer)
+    program: program, store: store, vm: vm, canonicalizer: canonicalizer, known: known)
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, current.words, nextBuf, vm, &initSink)
   // The interpreter needs the original form of an initial state for a trace file, a SYMMETRY and the behavior graph.
@@ -424,7 +430,8 @@ func executeTypedProgram(
   try search.options.onProgress?(.initialStatesComputed(initialStates: initialStates))
   search.didEmitInitialStatesComputed = true
   var nextSink = TypedNextSink(
-    program: program, store: store, vm: vm, canonicalizer: canonicalizer, liveness: liveness)
+    program: program, store: store, vm: vm, canonicalizer: canonicalizer, known: known,
+    liveness: liveness)
   nextSink.generatedStates = initSink.generatedStates
   nextSink.hasExcludedState = initSink.hasExcludedState
   nextSink.maxDepth = store.count == 0 ? 0 : 1
@@ -545,7 +552,7 @@ private struct TypedSeenSink: TypedSuccessorSink {
   mutating func emit(
     state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
   ) -> TypedEmitStatus {
-    let key = canonicalizer.map { UnsafePointer($0.findSmallest(next)) } ?? next
+    let key = canonicalizer.map { $0.findSmallest(next) } ?? next
     if let index = store.find(key), index < limit { indexes.insert(index) }
     return .ok
   }
