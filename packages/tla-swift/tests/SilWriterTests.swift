@@ -75,6 +75,7 @@ final class SilWriterTests: XCTestCase {
     try check(
       [
         Writer("function", .found, "take()", "func take() { balance = -1 }"),
+        Writer("closure", .found, "take()", "func take() { [1, 2].forEach { balance = -$0 } }"),
         Writer("throwing", .found, "take()", "func take() throws { balance = -1 }"),
         Writer("generic", .found, "take", "func take<T>(_ t: T) { balance = -1 }"),
         Writer(
@@ -342,6 +343,9 @@ final class SilWriterTests: XCTestCase {
         Writer(
           "stored closure", .named, "closure #1",
           "nonisolated(unsafe) var hook: (Till) -> Void = { $0.n = -1 }"),
+        Writer(
+          "closure inside a function", .named, "rob()",
+          "let shared = Till()\nfunc rob() { [1, 2].forEach { shared.n = -$0 } }"),
         Writer(
           "property of a class", .named, "Bank.rob()",
           "final class Bank { let till = Till(); func rob() { till.n = -1 } }"),
