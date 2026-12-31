@@ -204,9 +204,11 @@ func silSplit(_ text: String) -> [String] {
   var part = ""
   var depth = 0
   var isQuoted = false
+  var isEscaped = false
   var previous: Character = " "
   for character in text {
-    if character == "\"" { isQuoted.toggle() }
+    if character == "\"", !isEscaped { isQuoted.toggle() }
+    isEscaped = isQuoted && character == "\\" && !isEscaped
     if !isQuoted {
       if "([{<".contains(character) { depth += 1 }
       if ")]}".contains(character) || (character == ">" && previous != "-") { depth -= 1 }
@@ -233,14 +235,14 @@ func silBetween(_ text: String, _ start: String, _ end: String) -> String? {
 
 private func withoutComment(_ line: String) -> String {
   var isQuoted = false
-  var previous: Character = " "
+  var isEscaped = false
   for index in line.indices {
     let character = line[index]
-    if character == "\"" && previous != "\\" { isQuoted.toggle() }
+    if character == "\"", !isEscaped { isQuoted.toggle() }
+    isEscaped = isQuoted && character == "\\" && !isEscaped
     if !isQuoted, character == "/", line[index...].hasPrefix("//") {
       return String(line[..<index]).trimmingCharacters(in: .whitespaces)
     }
-    previous = character
   }
   return line.trimmingCharacters(in: .whitespaces)
 }
