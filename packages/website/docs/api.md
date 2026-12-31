@@ -111,6 +111,27 @@ Finished in 00s at <time>
 | `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
 | `modules` | The source of each module that a TLA+ source imports, by name |
 
+`TLA.compile(files:)` takes the paths of Swift files and compiles them together, like `tla Checkout.swift CheckoutRules.swift`. A file in a Swift package is compiled with its module.
+
+```swift
+import Foundation
+import TLA
+
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+let app = folder.appendingPathComponent("Counter.swift")
+let rules = folder.appendingPathComponent("CounterRules.swift")
+try Data("struct Counter { private(set) var n = 0; mutating func up() { n += 1 } }".utf8).write(to: app)
+try Data("/// @always\nfunc low(_ counter: Counter) -> Bool { counter.n < 3 }".utf8).write(to: rules)
+let result = TLA.check(try TLA.compile(files: [app.path, rules.path]))
+print(result.status.rawValue, result.violation?.name ?? "", result.violation?.trace.count ?? 0)
+try FileManager.default.removeItem(at: folder)
+```
+
+```text
+invariant-violation low 4
+```
+
 `compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for Swift compilation or translation failures and other engine errors. It does not throw for semantic errors the checker finds later.
 
 | `CompiledSpec` field | Description |
@@ -229,12 +250,7 @@ Counter
 ["Small"]
 ```
 
-`TlaConfig` holds the configuration as data. Its fields include `initial`, `next`, `specification`, `view`, `invariants`, `properties`, `constraints`, `actionConstraints`, `constants` and `checksDeadlock`. You can change them before building a configuration text:
-
-```swift
-var config = try TLA.parseConfig(configSource)
-config.invariants.append("TypeOK")
-```
+`TlaConfig` holds the configuration as data. Its fields include `initial`, `next`, `specification`, `view`, `invariants`, `properties`, `constraints`, `actionConstraints`, `constants` and `checksDeadlock`. It is for reading: it leaves out what has no field here, such as `SYMMETRY`, `ALIAS` and constants with arguments, so `compile` doesn't take one back. To check with another configuration, change its text and pass that as `config`.
 
 ## `formatValue`
 

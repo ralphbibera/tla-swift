@@ -39,8 +39,13 @@ public enum TLA {
     public let config: String
     public let fileName: String
 
-    let swiftSource: String?
-    var isSwift: Bool { swiftSource != nil }
+    /// The Swift code to compile again for a proof.
+    enum Swift: Sendable {
+      case text(String)
+      case files([String])
+    }
+    let swift: Swift?
+    var isSwift: Bool { swift != nil }
     let externalModules: [String: String]
     let narrowed: SilModel?
     let strict: SilModel?
@@ -50,7 +55,7 @@ public enum TLA {
       source: String,
       config: String,
       fileName: String,
-      swiftSource: String?,
+      swift: Swift?,
       externalModules: [String: String] = [:],
       narrowed: SilModel? = nil,
       strict: SilModel? = nil
@@ -59,7 +64,7 @@ public enum TLA {
       self.source = source
       self.config = config
       self.fileName = fileName
-      self.swiftSource = swiftSource
+      self.swift = swift
       self.externalModules = externalModules
       self.narrowed = narrowed
       self.strict = strict
@@ -265,7 +270,7 @@ public enum TLA {
         if let config { _ = try parseConfig(config) }
         return CompiledSpec(
           name: "Program", source: model.module, config: config ?? model.config,
-          fileName: fileName, swiftSource: source,
+          fileName: fileName, swift: .text(source),
           externalModules: model.modules, narrowed: config == nil ? model.narrowed.first : nil,
           strict: config == nil ? model.strict.first : nil)
       } catch let error as SilError {
@@ -285,9 +290,28 @@ public enum TLA {
       source: source,
       config: config ?? "",
       fileName: fileName,
-      swiftSource: nil,
+      swift: nil,
       externalModules: modules
     )
+  }
+
+  /// Compiles Swift files together, as `tla` does with files named one by one. A file in a Swift
+  /// package is compiled with its module.
+  public static func compile(files: [String]) throws -> CompiledSpec {
+    guard let first = files.first, files.allSatisfy(isSwiftSourcePath) else {
+      throw ApiError.unsupported("compile(files:) takes one or more Swift files")
+    }
+    do {
+      let model = try compileSil(files, calls: silDefaultCalls)
+      return CompiledSpec(
+        name: "Program", source: model.module, config: model.config, fileName: first,
+        swift: .files(files), externalModules: model.modules, narrowed: model.narrowed.first,
+        strict: model.strict.first)
+    } catch let error as SilError {
+      throw ApiError.general(error.description)
+    } catch {
+      throw ApiError.general(describeEngineError(error))
+    }
   }
 
   public static func parseModule(_ source: String) throws -> TlaModule {
@@ -431,14 +455,19 @@ public enum TLA {
   ) async throws -> ProveResult {
     var engineOptions = engineMakeProveOptions(spec, options)
     var notes: [String] = []
-    if let source = spec.swiftSource {
+    if let swift = spec.swift {
       engineOptions.isTyped = true
       do {
-        engineOptions.source = try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
-          let proof = try makeSilProof([$0.path], name: spec.name)
-          notes = proof.notes
-          return proof.source
-        }
+        let proof =
+          switch swift {
+          case .text(let source):
+            try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
+              try makeSilProof([$0.path], name: spec.name)
+            }
+          case .files(let files): try makeSilProof(files, name: spec.name)
+          }
+        notes = proof.notes
+        engineOptions.source = proof.source
       } catch {
         throw ApiError.unsupported(String(describing: error))
       }

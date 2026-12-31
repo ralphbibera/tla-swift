@@ -65,7 +65,7 @@ private let namedExamples: [(page: String, prefix: String, file: String)] = [
 private let snippetPrefixes = [
   "import TLA", "dependencies: [", "let result = try await TLA.prove",
   "let module = try TLA.parseModule",
-  "var config = try TLA.parseConfig", "// Deviation",
+  "// Deviation",
 ]
 
 func normalizedOutput(_ text: String) throws -> [String] {
