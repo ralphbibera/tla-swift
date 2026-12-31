@@ -6,11 +6,14 @@ import Foundation
 let silEmptyArray = "@_swiftEmptyArrayStorage"
 /// How the names of the storage of empty arrays, sets and dictionaries start.
 private let silEmptyStorage = "@_swiftEmpty"
+private let silNewLock = "@$sSo6NSLockCABycfC"
 private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
 func canonicalSymbol(_ symbol: String) -> String {
+  // Outside Apple's systems NSLock is a Swift class.
+  if symbol == "@$s10Foundation6NSLockCACycfC" { return silNewLock }
   let name = symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
   let contiguous = "@$ss15ContiguousArrayV"
   switch name {
@@ -48,7 +51,8 @@ private let silDictionaryAccessors = [
 
 /// Whether calls to a library function never use its body.
 func isSilDescribed(_ symbol: String) -> Bool {
-  return isSilConcurrency(symbol) || symbol == silNewArray || silArrayAccessors.contains(symbol)
+  return isSilConcurrency(symbol) || symbol == silNewLock || symbol == silNewArray
+    || silArrayAccessors.contains(symbol)
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
     || silFoundationLibrary[symbol] != nil
@@ -253,7 +257,8 @@ final class SilTranslator {
     var pending = [root]
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
-      if silUsesPointers(module.libraryName(symbol)) || symbol == "@$sSo6NSLockCABycfC" {
+      let library = module.libraryName(symbol)
+      if silUsesPointers(library) || library == silNewLock {
         touchesHeap.insert(symbol)
       }
       guard reached.insert(symbol).inserted, !module.isDescribed(symbol),
@@ -1449,6 +1454,10 @@ final class SilTranslator {
       case "objc_method"
       where text.contains("#NSLock.lock!foreign") || text.contains("#NSLock.unlock!foreign"):
         symbols[id] = .function("@NSLock.operation")
+      case "class_method"
+      where ["#NSLock.lock :", "#NSLock.unlock :"].contains(where: text.contains)
+        && text.contains(": (NSLock) -> () -> (),"):
+        symbols[id] = .function("@NSLock.operation")
       case "objc_method":
         guard let method = silBetween(text, "#", " "), silFoundationLibrary["@" + method] != nil
         else {
@@ -2000,7 +2009,7 @@ final class SilTranslator {
         symbols[spare] = value
         arguments.append(spare)
       }
-      if base == "@$sSo6NSLockCABycfC" {
+      if base == silNewLock {
         write(Place(root: "h"), "Append(\(current["h"] ?? "h"), [cls |-> \"NSLock\"])")
         bind(instruction, "Len(\(current["h"] ?? "h"))")
         return

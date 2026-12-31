@@ -305,21 +305,14 @@ final class SilAsyncTests: XCTestCase {
     try assertFixed(source, by: "total = before + price", "total += price", rule: "countsAll")
     assertRefused(
       """
-      import Foundation
       var size = 0
-      func load() async throws {
-        size = try await URLSession.shared.data(from: URL(string: "a")!).0.count
+      func step(_ clock: ContinuousClock, _ end: ContinuousClock.Instant) async throws {
+        try await clock.sleep(until: end, tolerance: nil)
+        size += 1
       }
       /// @always
       func valid() -> Bool { size >= 0 }
-      """, "is not translated yet")
-    assertRefused(
-      """
-      var size = 0
-      func run(_ clock: ContinuousClock) async throws { try await clock.sleep(for: .seconds(1)) }
-      /// @always
-      func valid() -> Bool { size >= 0 }
-      """, "not")
+      """, "Call it through a protocol")
   }
 
   func testEachAsyncFunctionHasItsOwnSlots() throws {
@@ -538,7 +531,7 @@ final class SilAsyncTests: XCTestCase {
       ("func move(to other: Account) { Task { await other.deposit() } }", leftOut + "takes a"),
       ("func move<T>(_ value: T) async { balance -= 1 }", leftOut + "is generic"),
       ("func move(to other: Account) { start(other) }", leftOut + "takes a"),
-      ("func move() { DispatchQueue.main.async { print(1) } }", "OS_dispatch_queue.main.getter"),
+      ("func move() { DispatchQueue.main.async { print(1) } }", ".main.getter is not described"),
     ] {
       assertRefused(
         """

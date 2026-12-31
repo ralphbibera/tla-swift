@@ -138,10 +138,12 @@ extension SilFunction {
   }
 
   fileprivate var usesDispatchQueue: Bool {
-    blocks.flatMap(\.instructions).contains { instruction in
+    // Dispatch is an Objective-C class on Apple's systems and a Swift class elsewhere.
+    let owners = ["@$sSo17OS_dispatch_queueC8DispatchE", "@$s8Dispatch0A5QueueC"]
+    return blocks.flatMap(\.instructions).contains { instruction in
       instruction.name == "function_ref"
-        && ["5async", "10asyncAfter"].contains {
-          instruction.text.hasPrefix("@$sSo17OS_dispatch_queueC8DispatchE" + $0)
+        && owners.contains { owner in
+          ["5async", "10asyncAfter"].contains { instruction.text.hasPrefix(owner + $0) }
         }
     }
   }
