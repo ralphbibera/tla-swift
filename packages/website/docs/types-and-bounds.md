@@ -53,7 +53,7 @@ State 2: <enter([constant |-> [t |-> "failure", v |-> [t |-> "another error", v 
 
 The gate stays open after an error. `defer { isOpen = false }` fixes it.
 
-These closures change nothing, so the check doesn't find a bug that needs a closure to call back into your code. A closure inside an array, an `async` one, and one that orders elements for `sort(by:)` are refused by name.
+These closures change nothing, so the check doesn't find a bug that needs a closure to call back into your code. An `async` closure waits once before it returns or throws, so other calls can run in between. A closure inside an array and one that orders elements for `sort(by:)` are refused by name.
 
 ## Objects
 

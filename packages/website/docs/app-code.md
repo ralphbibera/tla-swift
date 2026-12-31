@@ -33,6 +33,55 @@ The checker calls the nonprivate mutating methods of `Checkout`. This run starts
 
 For a Swift package, pass a file in the target and the rule file. The checker uses the package build settings. Check the actions list for the methods you intended to test.
 
+## Check a view model
+
+A class with `@Observable` is checked as if its properties were stored plainly. Its trace shows `count`, and not `_count`. `didSet` and `willSet` run as in Swift. Telling observers about a change has no effect here, and neither does `withAnimation`, which runs its closure at once.
+
+Save this as `Search.swift`.
+
+```swift
+import Observation
+
+@MainActor
+@Observable final class Search {
+  private(set) var results: [Int] = []
+  private(set) var isLoading = false
+
+  func load() async {
+    guard results.isEmpty else { return }
+    isLoading = true
+    await Task.yield()
+    results.append(1)
+    isLoading = false
+  }
+}
+
+/// @always
+@MainActor func hasNoDuplicates(_ search: Search) -> Bool {
+  search.results.count <= 1
+}
+```
+
+```shell
+tla Search.swift
+```
+
+```text
+Error: Invariant hasNoDuplicates is violated.
+State 2: <load (call 1) starts>
+State 3: <load (call 2) starts>
+State 4: <load (call 1) resumes>
+State 5: <load (call 2) resumes>
+```
+
+Two loads start before the first one ends, as when a view appears twice. Adding `!isLoading` to the guard fixes it.
+
+- A rule for a class on the main actor needs `@MainActor` too.
+- A view sets properties directly and gives the model its services. The checker doesn't, and a `NOT COVERED` line names those properties. To cover it, add a method to the rule file, such as `extension Search { func connect() { client = FakeClient() } }`.
+- The checker starts from `static let shared` when the init is private.
+- A function that calls `withObservationTracking` is left out by name, because its closure can change the model. If the init calls it, the check stops.
+- `UserDefaults` and `@AppStorage` are refused, because their values come from earlier runs.
+
 ## Change the search
 
 From the repository root, try a shorter search.
