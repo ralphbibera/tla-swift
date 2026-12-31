@@ -42,6 +42,7 @@ public enum TLA {
     let swiftSource: String?
     var isSwift: Bool { swiftSource != nil }
     let externalModules: [String: String]
+    let narrowed: SilModel?
 
     init(
       name: String,
@@ -49,7 +50,8 @@ public enum TLA {
       config: String,
       fileName: String,
       swiftSource: String?,
-      externalModules: [String: String] = [:]
+      externalModules: [String: String] = [:],
+      narrowed: SilModel? = nil
     ) {
       self.name = name
       self.source = source
@@ -57,6 +59,7 @@ public enum TLA {
       self.fileName = fileName
       self.swiftSource = swiftSource
       self.externalModules = externalModules
+      self.narrowed = narrowed
     }
   }
 
@@ -258,7 +261,7 @@ public enum TLA {
         return CompiledSpec(
           name: "Program", source: model.module, config: config ?? model.config,
           fileName: fileName, swiftSource: source,
-          externalModules: model.modules)
+          externalModules: model.modules, narrowed: config == nil ? model.narrowed.first : nil)
       } catch let error as SilError {
         throw ApiError.general(error.description)
       } catch let error as ApiError {
@@ -360,7 +363,7 @@ public enum TLA {
             validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
         } else {
           let result = try engineCheck(
-            engineOptions, clock: clock, isSwift: spec.isSwift)
+            engineOptions, clock: clock, isSwift: spec.isSwift, narrowed: spec.narrowed)
           converted = convertResult(result)
         }
       }
@@ -472,13 +475,14 @@ private func engineFormatValue(_ value: Value) -> String {
 }
 
 private func engineCheck(
-  _ options: CheckOptions, clock: Clock, isSwift: Bool
+  _ options: CheckOptions, clock: Clock, isSwift: Bool, narrowed: SilModel?
 ) throws -> CheckResult {
   var checkOptions = options
   checkOptions.allowsWideIntegers = isSwift
   if isSwift {
     return try checkSilSearch(
-      checkOptions, check: { try checkSequentially($0, clock.now(), clock) }, bounded: { _ in })
+      checkOptions, narrowed: narrowed, check: { try checkSequentially($0, clock.now(), clock) },
+      bounded: { _ in })
   }
   return try checkSequentially(checkOptions, clock.now(), clock)
 }

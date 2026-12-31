@@ -201,32 +201,44 @@ struct SilTags {
 }
 let silSearchLimit = "global search exceeded 10000 distinct states"
 
+/// Checks with every value first, and starts again with fewer values, and then with a limit on the
+/// calls, when the search is too long.
 func checkSilSearch(
-  _ options: CheckOptions, check: (CheckOptions) throws -> CheckResult,
-  bounded: (String) throws -> Void
+  _ options: CheckOptions, narrowed: SilModel? = nil,
+  check: (CheckOptions) throws -> CheckResult,
+  isNarrowing: (SilModel) throws -> Void = { _ in }, bounded: (String) throws -> Void
 ) throws -> CheckResult {
   var reported: ViolationProgress?
-  var unbounded = options
-  unbounded.onProgress = { progress in
+  var options = options
+  let report = options.onProgress
+  options.onProgress = { progress in
     if case .violation(let violation) = progress { reported = reported ?? violation }
-    try options.onProgress?(progress)
+    try report?(progress)
   }
-  let result = try checkReachesStates(unbounded, check)
-  guard result.failure?.message.contains(silSearchLimit) == true,
+  var result = try checkReachesStates(options, check)
+  if let narrowed, result.failure?.message.contains(silSampleMessage) == true {
+    try isNarrowing(narrowed)
+    let loadModule = options.loadModule
+    options.source = .text(narrowed.module)
+    options.config = .text(narrowed.config)
+    options.loadModule = { $0 == "Program" ? narrowed.module : try loadModule?($0) }
+    result = try checkReachesStates(options, check)
+  }
+  if result.failure?.message.contains(silSearchLimit) == true,
     case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
-  else { return result }
-  var limited = options
-  let replacement = config.replacingOccurrences(
-    of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
-  limited.config = .text(replacement)
-  try bounded(replacement)
-  var retried = try checkReachesStates(limited, check)
-  // A continued search reports a violation and goes on, so the shorter one must not hide it.
-  if let reported, retried.status == .success {
-    retried.status = reported.status
-    retried.violation = reported.violation
+  {
+    let replacement = config.replacingOccurrences(
+      of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
+    options.config = .text(replacement)
+    try bounded(replacement)
+    result = try checkReachesStates(options, check)
   }
-  return retried
+  // A continued search reports a violation and goes on, so a later one must not hide it.
+  if let reported, result.status == .success {
+    result.status = reported.status
+    result.violation = reported.violation
+  }
+  return result
 }
 
 private func checkReachesStates(

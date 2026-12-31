@@ -62,9 +62,14 @@ func compileSil(
     build = extended
   }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
-    try makeSilModel(
-      module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
-      abstractPrograms: abstractPrograms)
+    func make(isNarrow: Bool) throws -> SilModel {
+      try makeSilModel(
+        module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
+        isNarrow: isNarrow, abstractPrograms: abstractPrograms)
+    }
+    var model = try make(isNarrow: false)
+    if model.canNarrow { model.narrowed = [try make(isNarrow: true)] }
+    return model
   }
   var program: SilModule
   do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {

@@ -14,37 +14,16 @@ struct SilModel {
   let notes: [String]
   var actionLabels: [String: String] = [:]
   var modules = [silLibraryModuleName: silLibraryModule]
+  /// Whether a search with fewer values is possible.
+  var canNarrow = false
+  /// The same program with fewer values for each argument, for a search that is too long.
+  var narrowed: [SilModel] = []
 }
 
 /// The compiler leaves out an init that it makes itself and that nothing calls.
 struct SilMissingInit: Error {
   let type: String
 }
-
-/// The values to try for a type, as TLA+ sets.
-private struct SilDomain {
-  let all: String
-  /// At most two values, as different as possible, for a value that is part of another one.
-  let few: String
-  /// Roughly how many values `all` has.
-  let size: Int
-  /// The sets are empty until earlier calls have returned a value of each of these types.
-  var needs: Set<String> = []
-  /// Collections and values made of parts. They shrink before numbers do.
-  var isBuilt = true
-  /// Whether `all` has every value that a call can pass, or every value that a tag allows.
-  var isComplete = false
-}
-
-private let silValueModule = #"""
-  SilPick(set, n) == LET one == SilTake(set, 1) other == SilFew(set) \ one IN IF n = 1 \/ other = {} THEN one ELSE other
-  SilOptionals(set) == {SilNone} \cup {[t |-> "some", v |-> silItem] : silItem \in set}
-  SilArrays(few) == {<<>>} \cup {<<silItem>> : silItem \in few} \cup {<<silA, silB>> : silA, silB \in few}
-  SilFewArrays(few) == {<<>>} \cup {<<silA, silB>> : silA \in SilPick(few, 1), silB \in SilPick(few, 2)}
-  SilMade(set, isReady, type) == IF set = {} /\ isReady THEN Assert(FALSE, "tla-swift can't check this: no value it tries makes a " \o type) ELSE set
-  SilDicts(keys, values) == UNION {[silKeys -> values] : silKeys \in SUBSET keys}
-  SilFewDicts(keys, values) == [{} -> {}] \cup [keys -> SilPick(values, 2)]
-  """#
 
 /// TLC compares the fields of records in the order in which it first read their names. The case of an
 /// enum must come before its payload, because payloads of different types can't be compared.
@@ -308,16 +287,25 @@ private final class SilValues {
   /// Constants that the inits of sample values read.
   private(set) var constants: Set<String> = []
   private var samples: [String: SilDomain] = [:]
+  private var sets = 0
   private var visiting: Set<String> = []
   private var binders = 0
   private let functions: [String: SilFunction]
   private let starts: [String: [SilFunction]]
   private let lowered: Set<String>
+  /// How many strings there are to try.
+  private let strings: Int
+  private let isNarrow: Bool
+  private(set) var canNarrow = false
+  /// How many types the values are being chosen inside of.
+  private var depth = 0
 
   init(
     _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
-    imported: Set<String>
+    imported: Set<String>, strings: Int, isNarrow: Bool
   ) {
+    self.isNarrow = isNarrow
+    self.strings = strings
     self.module = module
     self.translator = translator
     self.returned = returned
@@ -355,13 +343,34 @@ private final class SilValues {
       ("Dictionary<", "[{} -> {}]"),
     ]
     guard let kind = kinds.first(where: { canonicalType(type).hasPrefix($0.0) }) else { return nil }
-    return SilDomain(all: kind.1, few: kind.1, size: 1)
+    return SilDomain(all: kind.1, few: kind.1, size: 1, fewSize: 1, fewText: "")
   }
 
   private func basic(
-    _ all: String, few: String, size: Int, isComplete: Bool = false
+    _ all: String, few: String? = nil, size: Int, fewSize: Int? = nil, _ fewText: String = "",
+    isComplete: Bool = false
   ) -> SilDomain {
-    SilDomain(all: all, few: few, size: size, isBuilt: false, isComplete: isComplete)
+    SilDomain(
+      all: all, few: few ?? all, size: size, fewSize: fewSize ?? size, fewText: fewText,
+      isComplete: isComplete)
+  }
+
+  /// Names a set, so that the checker works it out once.
+  private func named(_ made: SilDomain) -> SilDomain {
+    func name(_ set: String) -> String {
+      sets += 1
+      definitions.append("SilSample\(sets) == \(set)")
+      return "SilSample\(sets)"
+    }
+    let all = name(made.all)
+    var result = SilDomain(
+      all: all, few: made.few == made.all ? all : name(made.few), size: made.size,
+      fewSize: made.fewSize, fewText: made.fewText, some: made.some, limits: made.limits,
+      needs: made.needs, isComplete: made.isComplete, isPinned: made.isPinned)
+    if let some = made.some, some.size < made.size {
+      result.some = (name(some.set), some.size, some.limit)
+    }
+    return result
   }
 
   func bounded(_ type: String, _ bounds: [SilBound]) throws -> SilDomain {
@@ -369,8 +378,14 @@ private final class SilValues {
     let bound = bounds.first { $0.matches(type) }
     guard let bound else {
       if type.hasPrefix("Array<") || type.hasPrefix("Set<") || type.hasPrefix("Dictionary<") {
-        var made = try bounded(type, bounds + [.length(2)])
+        // More than this many values would make too many collections of three.
+        let isSmall = bounds.contains {
+          if case .numbers(_, let lower, let upper) = $0 { return upper - lower < 7 }
+          return false
+        }
+        var made = try bounded(type, bounds + [.length(isSmall ? 3 : 2)])
         made.isComplete = false
+        if !isSmall { made.limits.append("\(type) of up to 2 elements") }
         return made
       }
       return try domain(type, isBeforeCalls: true)
@@ -408,15 +423,32 @@ private final class SilValues {
         throw SilError(description: "@maxLength requires a collection, got \(type)")
       }
     }
-    return basic(set, few: set, size: 1, isComplete: isComplete)
+    var made = basic(set, size: 1, isComplete: isComplete)
+    made.isPinned = true
+    return made
   }
 
   /// Before the first call there are no values from earlier calls.
   private func domain(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
+    depth += 1
+    defer { depth -= 1 }
     let type = canonicalType(type)
+    let made = try list(type, isBeforeCalls: isBeforeCalls)
+    let isLeaf = SilTranslator.isScalar(type) || wholeNumberTypes.contains(type) || type == "String"
+    guard depth > 1, isLeaf, made.fewSize < made.size else { return made }
+    canNarrow = true
+    guard isNarrow else { return made }
+    var few = basic(made.few, size: made.fewSize, fewSize: made.fewSize, made.fewText)
+    few.limits = ["\(type) inside another value only from \(made.fewText)"]
+    return few
+  }
+
+  private func list(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
     if ["Range<Int>", "ClosedRange<Int>"].contains(type) {
       let ranges = "{[lowerBound |-> 0, upperBound |-> 0], [lowerBound |-> -1, upperBound |-> 2]}"
-      return basic(ranges, few: ranges, size: 2)
+      var made = basic(ranges, size: 2)
+      made.limits = ["\(type) as an empty one from 0 and one from -1 to 2"]
+      return made
     }
     // Contents that the checked code never looks at would only multiply the states.
     let isPassedOn =
@@ -425,9 +457,11 @@ private final class SilValues {
       return try domain(nominal, type, isBeforeCalls: isBeforeCalls)
     }
     switch type {
-    case "Int", "Int8", "Int16", "Int32", "Int64": return basic("-3..3", few: "{-1, 2}", size: 7)
-    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return basic("0..3", few: "{0, 2}", size: 4)
-    case "Character": return basic(#"{"a", "_"}"#, few: #"{"a", "_"}"#, size: 2)
+    case "Int", "Int8", "Int16", "Int32", "Int64":
+      return basic("-3..3", few: "{-1, 0, 2}", size: 7, fewSize: 3, "-1, 0 and 2")
+    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64":
+      return basic("0..3", few: "{0, 2}", size: 4, fewSize: 2, "0 and 2")
+    case "Character": return basic(#"{"a", "_"}"#, size: 2)
     case _ where type.hasPrefix("any "):
       let prefix = String(type.dropFirst(4)) + "."
       let types = Set(
@@ -444,24 +478,28 @@ private final class SilValues {
       }
       guard !choices.isEmpty else { throw unknown(type) }
       let set = "(" + choices.joined(separator: " \\cup ") + ")"
-      return basic(set, few: "SilFew(\(set))", size: choices.count)
+      return basic(
+        set, few: "SilFew(\(set))", size: choices.count, fewSize: min(2, choices.count),
+        "2 samples of \(type)")
     case "NSNull":
-      return basic("{[silNull |-> TRUE]}", few: "{[silNull |-> TRUE]}", size: 1)
+      return basic("{[silNull |-> TRUE]}", size: 1)
     case "NSNumber":
-      let set = #"{SilNumber("Int", n) : n \in {-1, 2}}"#
-      return basic(set, few: set, size: 2)
+      let set = #"{SilNumber("Int", n) : n \in {-1, 0, 2}}"#
+      return basic(set, size: 3)
     case "Any":
       samplesAny = true
-      let numbers = #"{[t |-> "Int", v |-> n] : n \in {-1, 2}}"#
+      let numbers = #"{[t |-> "Int", v |-> n] : n \in {-1, 0, 2}}"#
       let strings = #"{[t |-> "String", v |-> s] : s \in SilFew(SilStrings)}"#
       let set = "(\(numbers) \\cup \(strings))"
-      return basic(set, few: "SilFew(\(set))", size: 4)
-    case "Bool": return basic("BOOLEAN", few: "BOOLEAN", size: 2, isComplete: true)
-    case "String": return basic("SilStrings", few: "SilFew(SilStrings)", size: 5)
-    case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", few: "{\"uuid 1\", \"uuid 2\"}", size: 2)
+      return basic(set, size: 5)
+    case "Bool": return basic("BOOLEAN", size: 2, isComplete: true)
+    case "String":
+      return basic(
+        "SilStrings", few: "SilFew(SilStrings)", size: strings, fewSize: 2, "2 strings")
+    case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", size: 2)
     case _ where wholeNumberTypes.contains(type):
       wholeNumbers.insert(type)
-      return basic("{-1024, 0, 512, 1024}", few: "{0, 1024}", size: 4)
+      return basic("{-1024, 0, 512, 1024}", few: "{0, 1024}", size: 4, fewSize: 2, "0 and 1")
     default: break
     }
     if type.hasPrefix("("), findOutsideBrackets(" -> ", in: type) == nil {
@@ -469,7 +507,7 @@ private final class SilValues {
         try domain($0, isBeforeCalls: isBeforeCalls)
       }
       guard !parts.isEmpty else { throw unknown(type) }
-      return combine(parts) { "<<\($0.joined(separator: ", "))>>" }
+      return combine(parts, type) { "<<\($0.joined(separator: ", "))>>" }
     }
     if let open = type.firstIndex(of: "<"), type.hasSuffix(">") {
       let arguments = silSplit(String(type[type.index(after: open)...].dropLast()))
@@ -479,7 +517,9 @@ private final class SilValues {
           .map { "<<\"\($0.name)\">>" }
         guard !paths.isEmpty else { throw unknown(type) }
         let set = "{\(paths.joined(separator: ", "))}"
-        return basic(set, few: "SilFew(\(set))", size: paths.count)
+        return basic(
+          set, few: "SilFew(\(set))", size: paths.count, fewSize: min(2, paths.count),
+          "2 key paths")
       }
       guard ["Optional 1", "Array 1", "ContiguousArray 1", "Set 1", "Dictionary 2"].contains(kind)
       else {
@@ -487,27 +527,37 @@ private final class SilValues {
       }
       if kind == "Optional 1", visiting.contains(arguments[0]) {
         nilParents.insert(arguments[0])
-        return SilDomain(all: "{SilNone}", few: "{SilNone}", size: 1)
+        return basic("{SilNone}", size: 1)
       }
+      // An optional number is narrowed no sooner than a number.
+      let isOptional = kind == "Optional 1"
+      depth -= isOptional ? 1 : 0
+      defer { depth += isOptional ? 1 : 0 }
       let parts = try arguments.map { try domain($0, isBeforeCalls: isBeforeCalls) }
-      let few = parts[0].few
-      switch kind {
-      case "Optional 1":
+      if kind == "Optional 1" {
+        let part = parts[0]
         return SilDomain(
-          all: "SilOptionals(\(parts[0].all))", few: "SilOptionals(SilPick(\(few), 2))",
-          size: parts[0].size + 1, isBuilt: parts[0].isBuilt, isComplete: parts[0].isComplete)
-      case "Array 1", "ContiguousArray 1":
-        return SilDomain(all: "SilArrays(\(few))", few: "SilFewArrays(\(few))", size: 7)
-      case "Set 1" where module.nominals[arguments[0]]?.kind == .enumeration && parts[0].size <= 12:
-        return basic(
-          "(SUBSET \(parts[0].all))", few: "(SUBSET \(few))", size: 1 << parts[0].size,
-          isComplete: parts[0].isComplete)
-      case "Set 1": return SilDomain(all: "(SUBSET \(few))", few: "{{}, \(few)}", size: 4)
-      default:
-        return SilDomain(
-          all: "SilDicts(\(few), \(parts[1].few))", few: "SilFewDicts(\(few), \(parts[1].few))",
-          size: 9)
+          all: "SilOptionals(\(part.all))", few: "SilOptionals(\(part.few))",
+          size: part.size + 1, fewSize: part.fewSize + 1,
+          fewText: part.fewText.isEmpty ? "" : "nil, \(part.fewText)",
+          some: part.some.map { ("SilOptionals(\($0.set))", $0.size + 1, $0.limit) },
+          limits: part.limits, needs: part.needs, isComplete: part.isComplete)
       }
+      let isArray = kind.contains("Array")
+      var made = silCollectionSamples(
+        type, isArray ? "Array" : kind.hasPrefix("Set") ? "Set" : "Dictionary", parts,
+        length: isNarrow ? 2 : 3)
+      if isArray {
+        canNarrow = true
+        if isNarrow { made.limits.append("\(type) of up to 2 elements") }
+      }
+      if kind == "Set 1", module.nominals[arguments[0]]?.kind == .enumeration, parts[0].size <= 12 {
+        made = SilDomain(
+          all: "(SUBSET \(parts[0].all))", few: made.few, size: 1 << parts[0].size,
+          fewSize: made.fewSize, fewText: made.fewText, some: made.some, limits: parts[0].limits,
+          needs: made.needs, isComplete: parts[0].isComplete)
+      }
+      return named(made)
     }
     // The module's SIL doesn't declare a type of another module. Two different values stand for
     // all of them while the checked code only passes them on. They are records, because a library
@@ -520,7 +570,7 @@ private final class SilValues {
     }
     standIns.insert(type)
     let pair = "{[standIn |-> \"\(type) 1\"], [standIn |-> \"\(type) 2\"]}"
-    return basic(pair, few: pair, size: 2)
+    return basic(pair, size: 2)
   }
 
   private func unknown(_ type: String) -> SilError {
@@ -538,9 +588,13 @@ private final class SilValues {
       }) == true {
         let built = try domain(nominal, type, isBeforeCalls: true)
         let set = "(\(built.all) \\cup \(pool))"
-        return SilDomain(all: set, few: "SilFew(\(set))", size: built.size + 2)
+        return SilDomain(
+          all: set, few: "SilFew(\(set))", size: built.size + 2, fewSize: 2,
+          fewText: "2 samples of \(type)", limits: built.limits)
       }
-      return SilDomain(all: pool, few: "SilFew(\(pool))", size: 2, needs: [type])
+      return SilDomain(
+        all: pool, few: "SilFew(\(pool))", size: 2, fewSize: 2, fewText: "2 samples of \(type)",
+        needs: [type])
     }
     let key = isBeforeCalls ? "before calls \(type)" : type
     if let known = samples[key] { return known }
@@ -554,17 +608,13 @@ private final class SilValues {
     case .structure: made = try makeStructure(nominal, type, isBeforeCalls)
     case .object: throw SilError(description: "\(type) is a class")
     }
-    let name = "SilSample\(samples.count + 1)"
-    definitions.append("\(name) == \(made.all)")
-    if made.size > 2 { definitions.append("\(name)Few == \(made.few)") }
-    let sample = SilDomain(
-      all: name, few: made.size > 2 ? "\(name)Few" : name, size: made.size, needs: made.needs,
-      isBuilt: made.isBuilt, isComplete: made.isComplete)
+    let sample = named(made)
     samples[key] = sample
     return sample
   }
 
   private func makeEnumeration(_ nominal: SilNominal, _ isBeforeCalls: Bool) throws -> SilDomain {
+    let omitted = omittedCases.count
     let names = nominal.cases.filter { $0.payload == nil }.map { member in
       let tag = translator.symmetricCases["\(nominal.name).\(member.name)"] ?? "\"\(member.name)\""
       return "[t |-> \(tag)]"
@@ -572,7 +622,12 @@ private final class SilValues {
     let plain = "{\(names.joined(separator: ", "))}"
     var made =
       names.isEmpty
-      ? [] : [basic(plain, few: "SilFew(\(plain))", size: names.count, isComplete: true)]
+      ? []
+      : [
+        basic(
+          plain, few: "SilFew(\(plain))", size: names.count, fewSize: min(2, names.count),
+          "2 cases of \(nominal.name)", isComplete: true)
+      ]
     for (name, payload) in nominal.cases {
       guard let payload else { continue }
       guard payload.filter({ $0 == "(" }).count == payload.filter({ $0 == ")" }).count else {
@@ -586,7 +641,7 @@ private final class SilValues {
         continue
       }
       made.append(
-        combine(parts) { values in
+        combine(parts, "\(nominal.name).\(name)") { values in
           // SIL keeps a single payload with a label as a tuple.
           let value =
             values.count == 1 && labelLength(payload) == nil
@@ -602,9 +657,11 @@ private final class SilValues {
     let isFree = made.contains { $0.needs.isEmpty }
     return SilDomain(
       all: "(\(made.map(\.all).joined(separator: " \\cup ")))",
-      few: "(SilPick(\(first.few), 1) \\cup SilPick(\(last.few), 2))",
-      size: made.reduce(0) { $0 + $1.size },
-      needs: isFree ? [] : made.reduce(into: []) { $0.formUnion($1.needs) })
+      few: "(SilPick(\(first.few), 1) \\cup \(last.few))",
+      size: made.reduce(0) { $0 + $1.size }, fewSize: last.fewSize + 1,
+      fewText: "\(last.fewSize + 1) samples of \(nominal.name)", limits: made.flatMap(\.limits),
+      needs: isFree ? [] : made.reduce(into: []) { $0.formUnion($1.needs) },
+      isComplete: omitted == omittedCases.count && made.allSatisfy(\.isComplete))
   }
 
   private func makeStructure(
@@ -632,7 +689,7 @@ private final class SilValues {
       .dropLast()
     let sets = try types.map { try domain($0, isBeforeCalls: isBeforeCalls) }
     try checkAlone(start, body)
-    let made = try combine(sets) { try callAlone(start, $0 + ["0"]) }
+    let made = try combine(sets, returnedType(start)) { try callAlone(start, $0 + ["0"]) }
     let value = returnedValue(start, "silMade")
     let isReady = made.needs.compactMap { pools[$0] }.sorted().map { "\($0) # {}" }
     // Without a value the search would pass by never calling what takes one.
@@ -641,8 +698,14 @@ private final class SilValues {
         + (isReady.isEmpty ? "TRUE" : isReady.joined(separator: " /\\ "))
         + ", \"\(returnedType(start))\")"
     }
+    let calls = named(made)
+    let all = finished(calls.all)
     return SilDomain(
-      all: finished(made.all), few: finished(made.few), size: made.size, needs: made.needs)
+      all: all,
+      few:
+        "SilFewMade({\(value) : silMade \\in {silCall \\in \(calls.few) : silCall.k = \"ret\"}}, \(all))",
+      size: made.size, fewSize: made.fewSize, fewText: made.fewText, limits: made.limits,
+      needs: made.needs, isComplete: false)
   }
 
   /// The compiler leaves out the memberwise init when nothing calls it.
@@ -664,11 +727,14 @@ private final class SilValues {
       sets.append(
         try domain(getter.map(returnedType) ?? field.type, isBeforeCalls: isBeforeCalls))
     }
-    return combine(sets) { values in
+    var made = combine(sets, type) { values in
       var rest = values[...]
       let fields = nominal.fields.map { "\($0.name) |-> \(fixed[$0.name] ?? rest.removeFirst())" }
       return fields.isEmpty ? "0" : "[\(fields.joined(separator: ", "))]"
     }
+    // Its own methods can give a property with a first value another one.
+    if !fixed.isEmpty { made.isComplete = false }
+    return made
   }
 
   private func checkAlone(_ start: SilFunction, _ body: [SilFunction]) throws {
@@ -693,29 +759,11 @@ private final class SilValues {
     return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
   }
 
-  /// Values with one or two parts take every combination. Larger ones take two that differ in
-  /// every part, so the number of values doesn't grow with the number of parts.
   private func combine(
-    _ parts: [SilDomain], _ build: ([String]) throws -> String
+    _ parts: [SilDomain], _ noun: String, _ build: ([String]) throws -> String
   ) rethrows -> SilDomain {
     binders += 1
-    let id = binders
-    let names = parts.indices.map { "q\(id)_\($0 + 1)" }
-    let value = try build(names)
-    let needs = parts.reduce(into: Set<String>()) { $0.formUnion($1.needs) }
-    if parts.isEmpty { return SilDomain(all: "{\(value)}", few: "{\(value)}", size: 1) }
-    func choose(_ set: (SilDomain) -> String) -> String {
-      "{\(value) : " + zip(names, parts).map { "\($0) \\in \(set($1))" }.joined(separator: ", ")
-        + "}"
-    }
-    if parts.count == 1 {
-      return SilDomain(
-        all: choose(\.few), few: choose(\.few), size: min(parts[0].size, 2), needs: needs)
-    }
-    let few = "(UNION {\(choose { "SilPick(\($0.few), at\(id))" }) : at\(id) \\in 1..2})"
-    if parts.count > 2 { return SilDomain(all: few, few: few, size: 2, needs: needs) }
-    return SilDomain(
-      all: choose(\.few), few: few, size: parts.reduce(1) { $0 * min($1.size, 2) }, needs: needs)
+    return try combineSamples(parts, id: binders, noun: noun, build)
   }
 }
 
@@ -729,44 +777,6 @@ private func resultAddresses(_ function: SilFunction, _ translator: SilTranslato
     throw SilError(description: "\(function.name) has parameters that are not translated yet")
   }
   return entry.prefix(count).map { translator.initialValue(String($0.type.dropFirst())) }
-}
-
-/// `\E` for the parameters. Sets shrink to two values, largest first, until the number of
-/// combinations is small enough to try, unless every value has to be tried.
-private func quantify(
-  _ names: [String], _ domains: [SilDomain], isComplete: Bool = false
-) -> String {
-  guard !names.isEmpty else { return "" }
-  if isComplete {
-    let choices = zip(names, domains).map { "\($0) \\in \($1.all)" }
-    return "\\E \(choices.joined(separator: ", ")) : "
-  }
-  let (sets, isPaired) = chooseSets(domains)
-  if !isPaired {
-    return "\\E " + zip(names, sets).map { "\($0) \\in \($1)" }.joined(separator: ", ") + " : "
-  }
-  return "\\E silAt \\in 1..2 : \\E "
-    + zip(names, sets).map { "\($0) \\in SilPick(\($1), silAt)" }.joined(separator: ", ")
-    + " : "
-}
-
-/// The sets to combine, and whether only two combinations of their values are tried.
-private func chooseSets(_ domains: [SilDomain]) -> (sets: [String], isPaired: Bool) {
-  var sizes = domains.map(\.size)
-  var sets = domains.map(\.all)
-  func shrink(_ indices: [Int], to limit: Int) -> Bool {
-    while sizes.reduce(1, { min($0 * $1, limit + 1) }) > limit {
-      guard let index = indices.filter({ sizes[$0] > 2 }).max(by: { sizes[$0] < sizes[$1] }) else {
-        return false
-      }
-      sizes[index] = 2
-      sets[index] = domains[index].few
-    }
-    return true
-  }
-  _ = shrink(domains.indices.filter { domains[$0].isBuilt }, to: 100)
-  if shrink(Array(domains.indices), to: 2500) { return (sets, false) }
-  return (domains.map(\.few), true)
 }
 
 private struct SilContractCase {
@@ -939,7 +949,7 @@ private func checkAbstract(
 
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int,
-  isDeadlockChecked: Bool = false,
+  isDeadlockChecked: Bool = false, isNarrow: Bool = false,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
@@ -1330,6 +1340,9 @@ func makeSilModel(
   let reachable = findReachable(
     (candidateActions.map(\.function) + predicates + targeted + starts).map(\.symbol), in: module)
   let opened = openedTypes(reachable)
+  let literals = reachable.filter { !$0.isLibrary }.flatMap(\.blocks).flatMap(\.instructions)
+    .filter { $0.name == "string_literal" }.map(\.text)
+  let stringCount = Set(literals).subtracting(["utf8 \"\"", "utf8 \"a\""]).count + 2
 
   var symmetricCases: [String: String] = [:]
   var permutationSets: [String] = []
@@ -1353,7 +1366,9 @@ func makeSilModel(
   var actions = candidateActions
   var unmade: Set<String> = []
   var translator = SilTranslator(module)
-  var values = SilValues(module, translator, returned: [], opened: opened, imported: imported)
+  var values = SilValues(
+    module, translator, returned: [], opened: opened, imported: imported,
+    strings: stringCount, isNarrow: isNarrow)
   var domains: [[SilDomain]] = []
   while true {
     translator = SilTranslator(module)
@@ -1363,7 +1378,8 @@ func makeSilModel(
       ? Set(actions.filter { !$0.isReturningState }.map { returnedType($0.function) })
         .subtracting(unmade) : []
     values = SilValues(
-      module, translator, returned: returned, opened: opened, imported: imported)
+      module, translator, returned: returned, opened: opened, imported: imported,
+      strings: stringCount, isNarrow: isNarrow)
     domains = []
     var kept: [SilAction] = []
     for action in actions {
@@ -1683,8 +1699,24 @@ func makeSilModel(
   if !globals.isEmpty { (firstGlobals, firstHeap) = ("\(firstCall).g", "\(firstCall).h") }
   var initial: [String] = []
   var refused: [String] = []
+  var limited: [String] = []
+  /// Chooses the values of a call, and notes what they leave out.
+  func choose(_ name: String, _ sets: [SilDomain], _ limit: Int? = nil) -> SilSampleChoice {
+    let choice =
+      abstract == nil
+      ? limit.map { chooseSamples(sets, limit: $0) } ?? chooseSamples(sets)
+      : chooseSamples(sets, limit: .max)
+    if !choice.limits.isEmpty {
+      let limits = choice.limits.enumerated().filter { choice.limits.firstIndex(of: $1) == $0 }
+      let line =
+        "other values of \(name), tried with \(limits.map(\.element).joined(separator: "; "))"
+      if !limited.contains(line) { limited.append(line) }
+    }
+    return choice
+  }
   for (start, sets) in zip(usedStarts, startDomains) {
     let names = sets.indices.map { "p\($0 + 1)" }
+    let prefix = choose(start.name, sets).quantify("\\E", names)
     let metatype = silParameters(start).contains { isSilMetatype($0.type) } ? ["0"] : []
     let made = try call(start, names + metatype, globals: firstGlobals, heap: firstHeap)
     let value = returnedValue(start, "made")
@@ -1699,10 +1731,10 @@ func makeSilModel(
         "H = \(keepsObjects && translator.usesHeap(start.symbol) ? "made.h" : firstHeap)")
     }
     initial.append(
-      "(\(quantify(names, sets, isComplete: abstract != nil))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))"
+      "(\(prefix)LET made == \(made) IN \(updates.joined(separator: " /\\ ")))"
     )
     refused.append(
-      "~\(quantify(names, sets, isComplete: abstract != nil))LET made == \(made) IN \(isMade)")
+      "~\(prefix)LET made == \(made) IN \(isMade)")
   }
   let canAllFail =
     translator.skipsMemoryPressure
@@ -1804,6 +1836,10 @@ func makeSilModel(
     }
     if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
     if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
+    let kind = hasLiveness ? tags.fairness[shortName(function)] : nil
+    // Each combination of arguments gets a fairness condition of its own.
+    let choice = choose(action.label, sets, kind == nil ? nil : silFairLimit)
+    let prefix = choice.quantify("\\E", names)
     let invocation = try call(function, action.values(names))
     if isScheduled {
       guard pools.isEmpty else {
@@ -1811,21 +1847,20 @@ func makeSilModel(
           description: "sampling results from asynchronous calls is not translated yet")
       }
       schedule.add(
-        name, arguments: arguments, quantify: quantify(names, sets, isComplete: abstract != nil),
+        name, arguments: arguments, quantify: prefix,
         call: invocation,
         calls: calls, updates: updates, canSuspend: function.isAsync)
     } else {
       body.append(
         "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
           + updates.joined(separator: "\n  /\\ "))
-      let prefix = quantify(names, sets, isComplete: abstract != nil)
       steps.append(prefix + head)
-      if let kind = tags.fairness[shortName(function)], hasLiveness {
-        guard sets.allSatisfy({ $0.needs.isEmpty }), !prefix.contains("silAt") else {
+      if let kind {
+        guard sets.allSatisfy({ $0.needs.isEmpty }) else {
           throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
         }
         fairness.append(
-          "(" + prefix.replacingOccurrences(of: "\\E ", with: "\\A ") + "\(kind)_SilVars(\(head)))")
+          "(\(choice.quantify("\\A", names))\(kind)_SilVars(\(head)))")
       }
     }
   }
@@ -1941,7 +1976,7 @@ func makeSilModel(
     body.append(
       "\(head) ==\n  /\\ \(guards)\n  /\\ LET \(definitions)\n     IN\n     /\\ \(parts.joined(separator: "\n     /\\ "))"
     )
-    let prefix = quantify(names, sets)
+    let prefix = choose(target.name, sets).quantify("\\E", names)
     steps.append(prefix + head)
     let spoken = try ask(makeSpokenCopy(rule))
     silentContracts.append(
@@ -1968,7 +2003,7 @@ func makeSilModel(
     var parts = ["DOMAIN \(silTried) = {}", "\(silTried)' = [\(name) |-> [\(fields)]]"]
     if !isStateless { parts += ["TLCGet(\"level\") = 1", "UNCHANGED <<\(others)>>"] }
     body.append("\(head) ==\n  /\\ \(parts.joined(separator: "\n  /\\ "))")
-    steps.append(quantify(names, trial.sets) + head)
+    steps.append(choose(trial.rule.name, trial.sets).quantify("\\E", names) + head)
     schedule.labels["SilTry_\(name)"] = "\(name)"
     let arguments = trial.names.map { "\(silTried).\(name).\($0)" }
     func ask(_ function: SilFunction) throws -> String {
@@ -2106,10 +2141,7 @@ func makeSilModel(
       continue
     }
     let predicate = try call(rule, arguments) + ".r"
-    let prefix =
-      names.isEmpty
-      ? ""
-      : "\\A " + zip(names, sets).map { "\($0) \\in \($1.all)" }.joined(separator: ", ") + " : "
+    let prefix = names.isEmpty ? "" : choose(rule.name, sets).quantify("\\A", names)
     let expression: String
     switch property {
     case .refines(let path):
@@ -2189,6 +2221,14 @@ func makeSilModel(
   }
   if !isScheduled && !isStateless {
     config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
+  }
+
+  let canNarrow = values.canNarrow && !isNarrow
+  if canNarrow {
+    body.append(
+      "SilWithinSamples == Assert(TLCGet(\"generated\") <= \(silSampleLimit), \"\(silSampleMessage)\")"
+    )
+    config += "CONSTRAINT SilWithinSamples\n"
   }
 
   try translator.translateReachable()
@@ -2279,20 +2319,18 @@ func makeSilModel(
     SilTrial(rule: contract.rule, names: inputs.1, sets: inputs.0)
   }
   let allTrials = (trials + contractTrials).filter { !$0.names.isEmpty }
-  let chosen = allTrials.map { chooseSets($0.sets) }
+  let chosen = allTrials.map { chooseSamples($0.sets).taken }
   var listed =
     try chosen.isEmpty
     ? []
     : listValues(
-      chosen.flatMap(\.sets).filter { !isGrown($0) }, module: text,
+      chosen.flatMap(\.self).filter { !isGrown($0) }, module: text,
       constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined())[...]
   for (trial, choice) in zip(allTrials, chosen) {
-    let values = zip(trial.names, choice.sets).map { name, set in
+    let values = zip(trial.names, choice).map { name, set in
       "\(name): \(isGrown(set) ? "values that earlier calls returned" : listed.removeFirst())"
     }.joined(separator: "; ")
-    notes.append(
-      "tried: \(shortName(trial.rule)) with \(choice.isPaired ? "2 combinations of " : "")\(values)"
-    )
+    notes.append("tried: \(shortName(trial.rule)) with \(values)")
   }
   for type in tags.symmetric {
     notes.append(
@@ -2332,6 +2370,7 @@ func makeSilModel(
       "shown times 1024, and tried with -1, 0, 0.5 and 1 only: \(values.wholeNumbers.sorted().joined(separator: ", "))"
     )
   }
+  for item in limited { notes.append("NOT COVERED by this result: \(item)") }
   for start in uncoveredStarts { notes.append("NOT COVERED by this result: \(start)") }
   for action in leftOut { notes.append("NOT COVERED by this result: \(action)") }
   if !settable.isEmpty {
@@ -2351,5 +2390,6 @@ func makeSilModel(
         : "search: all reachable states, without a call bound")
   if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
   return SilModel(
-    module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules)
+    module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
+    canNarrow: canNarrow)
 }

@@ -589,10 +589,13 @@ private func checkSwift(
   }
   if let directory { try write(model, to: directory) }
   // A random run ends at its depth, and TLC has no count of distinct states there.
-  let config =
-    args.mode == .modelCheck
-    ? model.config
-    : model.config.replacingOccurrences(of: "CONSTRAINT SilWithinStates\n", with: "")
+  var config = model.config
+  if args.mode != .modelCheck {
+    config = config.replacingOccurrences(of: "CONSTRAINT SilWithinStates\n", with: "")
+  }
+  if args.mode != .modelCheck || args.dfidDepth != nil {
+    config = config.replacingOccurrences(of: "CONSTRAINT SilWithinSamples\n", with: "")
+  }
   printer.actionLabels = model.actionLabels
   try printWelcome(printer)
   try printStartupBanner(printer, args)
@@ -606,13 +609,22 @@ private func checkSwift(
     modules: model.modules,
     tlcDirname(paths[0]), args, dump, printer
   ) { options, clock in
-    try checkSilSearch(options, check: { try parallelCheckWithClock($0, clock) }) { config in
+    var current = model
+    return try checkSilSearch(
+      options, narrowed: model.narrowed.first, check: { try parallelCheckWithClock($0, clock) },
+      isNarrowing: { narrowed in
+        current = narrowed
+        writeStdout("search: \(silSampleMessage), so it starts again with fewer\n")
+        for note in narrowed.notes where !model.notes.contains(note) { writeStdout("\(note)\n") }
+        if let directory { try write(narrowed, to: directory) }
+      }
+    ) { config in
       writeStdout(
         "search: \(silSearchLimit), checking up to \(args.calls ?? silDefaultCalls) calls\n")
       if let directory {
         try write(
           SilModel(
-            module: model.module, config: config, notes: model.notes, modules: model.modules),
+            module: current.module, config: config, notes: current.notes, modules: current.modules),
           to: directory)
       }
     }
