@@ -24,19 +24,44 @@ let proofArithmetic = [
   "Tail(s) == [at |-> s.at + 1, end |-> s.end]",
 ]
 
+/// The values of a type, for the unfolder: `Either` joins the forms that a value can have, and
+/// `Tuple` lists the parts of a tuple.
 func proofDomain(_ type: String, in module: SilModule, depth: Int = 0) throws -> String {
+  let type = canonicalType(type)
   if type == "Int" { return "Int" }
   if type == "Bool" { return "BOOLEAN" }
-  if depth < 64, let nominal = module.nominals[type] {
-    switch nominal.kind {
-    case .enumeration
-    where !nominal.cases.isEmpty && nominal.cases.allSatisfy({ $0.payload == nil }):
-      return "{" + nominal.cases.map { "[t |-> \"\($0.name)\"]" }.joined(separator: ", ") + "}"
-    case .structure: return try proofRecord(nominal, in: module, depth: depth)
-    default: break
-    }
+  let refused = SilError(description: "a proof for \(type) is not translated yet")
+  guard depth < 64 else { throw refused }
+  func domain(_ part: String) throws -> String {
+    try proofDomain(part, in: module, depth: depth + 1)
   }
-  throw SilError(description: "a proof for \(type) is not translated yet")
+  func tagged(_ name: String, _ value: String) -> String { "[t: {\"\(name)\"}, v: \(value)]" }
+  if type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
+    return "Either({[t |-> \"none\"]}, \(tagged("some", try domain(wrapped))))"
+  }
+  if type.hasPrefix("("), type.hasSuffix(")"), type != "()", !type.contains(" -> ") {
+    let parts = try tupleTypes(String(type.dropFirst().dropLast())).map(domain)
+    return "Tuple(\(parts.joined(separator: ", ")))"
+  }
+  guard let nominal = module.nominals[type] else { throw refused }
+  switch nominal.kind {
+  case .enumeration where !nominal.cases.isEmpty:
+    let names = nominal.cases.filter { $0.payload == nil }.map { "[t |-> \"\($0.name)\"]" }
+    let plain = names.isEmpty ? [] : ["{\(names.joined(separator: ", "))}"]
+    let others = try nominal.cases.compactMap { item in
+      try item.payload.map { payload in
+        let parts = try tupleTypes(payload).map(domain)
+        // SIL keeps a single payload with a label as a tuple.
+        let isTuple = parts.count != 1 || labelLength(payload) != nil
+        return tagged(
+          item.name, isTuple ? "Tuple(\(parts.joined(separator: ", ")))" : parts[0])
+      }
+    }
+    let forms = plain + others
+    return forms.count == 1 ? forms[0] : "Either(\(forms.joined(separator: ", ")))"
+  case .structure: return try proofRecord(nominal, in: module, depth: depth)
+  default: throw refused
+  }
 }
 
 func proofRecord(_ nominal: SilNominal, in module: SilModule, depth: Int = 0) throws -> String {

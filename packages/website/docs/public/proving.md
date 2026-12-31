@@ -230,9 +230,9 @@ The checker does not use these two tags.
 
 ## What a Swift proof refuses
 
-State, parameters and stored properties can be `Int`, `Bool`, enums without payloads, and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
+State, parameters and stored properties can be `Int`, `Bool`, and optionals, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
 
-- loops without a `@loopInvariant`, recursion, arrays, other collections, optional state and strings as state
+- loops without a `@loopInvariant`, recursion, arrays, other collections, and strings as state
 - floating-point numbers, bitwise operators and unsigned comparisons
 - `async` functions, generic functions, and closures as parameters
 - unsafe pointers, classes with a superclass, and `_modify` accessors

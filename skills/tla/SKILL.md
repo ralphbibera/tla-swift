@@ -94,7 +94,7 @@ For a failure, map each step of the trace to the app's code, and decide whether 
 A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves `@always` rules for all of them, with Z3 on `PATH`. Check first: a trace says more than a failed proof.
 
 - It proves rules about global variables, about a struct or a final class, about a struct before and after a call, and about plain values.
-- Values can be `Int`, `Bool`, enums without payloads, and structs of these. Anything else is refused by name with exit status 255.
+- Values can be `Int`, `Bool`, and optionals, enums, tuples and structs of these. Anything else is refused by name with exit status 255.
 - Exit status 0 with `All N obligations proved` is a proof. Status 3 means that a theorem was not proved: the rule can be false, too weak for induction, or too hard for Z3 in 5 seconds.
 - The proof is about calls that finish. It doesn't show that no call crashes, or that a loop ends.
 - Report each `NOT COVERED` and `assumed:` line. The proof holds only with them.

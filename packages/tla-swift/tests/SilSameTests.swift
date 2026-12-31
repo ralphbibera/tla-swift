@@ -33,6 +33,18 @@ final class SilSameTests: XCTestCase {
     func asserted(_ x: Int) -> Int { assert(x >= 0); return x }
     func rare(_ x: Int) -> Int { x > 5000 && x < 5010 && x % 9 == 4 ? 1 : 0 }
     func never(_ x: Int) -> Int { 0 }
+    enum Step { case idle, pay(Int), done(id: Int, ok: Bool) }
+    struct Bill: Error { var cost: Int? }
+    func orZero(_ x: Int?) -> Int { x ?? 0 }
+    func orZeroLong(_ x: Int?) -> Int { if let x { return x }; return 0 }
+    func forced(_ x: Int?) -> Int { x! }
+    func forcedLong(_ x: Int?) -> Int { guard let x else { fatalError() }; return x }
+    func finish(_ s: Step) -> Step { if case .pay(let n) = s { return .done(id: n, ok: true) }; return s }
+    func finishAll(_ s: Step) -> Step { switch s { case .pay(let n): .done(id: n, ok: true); default: s } }
+    func finishMost(_ s: Step) -> Step { switch s { case .pay(let n): .done(id: n, ok: n != 99); default: s } }
+    func bill(_ x: Int?) throws -> Int { if let x, x <= 9 { return x }; throw Bill(cost: x) }
+    func billLong(_ x: Int?) throws -> Int { guard let x else { throw Bill(cost: nil) }; if x > 9 { throw Bill(cost: x) }; return x }
+    func billNil(_ x: Int?) throws -> Int { if let x, x <= 9 { return x }; throw Bill(cost: nil) }
     """
 
   private func compare(_ left: String, _ right: String) throws -> Int {
@@ -48,7 +60,8 @@ final class SilSameTests: XCTestCase {
       ("below", "belowOrAt"), ("below", "guarded"), ("pick", "pickHigh"), ("pick", "pickOther"),
       // Only a sum near the limits of Int tells these apart.
       ("double", "doubleWrapping"),
-      ("pick", "pickOrCrash"),
+      ("pick", "pickOrCrash"), ("orZero", "forced"), ("finish", "finishMost"),
+      ("bill", "billNil"),
     ] {
       XCTAssertEqual(try compare(left, right), 12, "\(left) \(right)")
     }
@@ -60,6 +73,8 @@ final class SilSameTests: XCTestCase {
     for (left, right) in [
       ("both", "bothSwapped"), ("raise", "raiseInPlace"), ("double", "doubleByTwo"),
       ("pick", "pickGuarded"), ("pickOrCrash", "crashOrPick"), ("pickTyped", "pickTyped"),
+      ("orZero", "orZeroLong"), ("forced", "forcedLong"), ("finish", "finishAll"),
+      ("bill", "billLong"),
     ] {
       XCTAssertEqual(try compare(left, right), 0, "\(left) \(right)")
     }

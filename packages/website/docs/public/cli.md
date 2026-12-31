@@ -175,7 +175,7 @@ same: clamp and clampWithMax do the same for every input
 
 This run exits with status 0. Two functions are the same if, for every input, they return equal values, throw equal errors, or both crash. An `Assumed:` line says what the answer takes for granted.
 
-For `Bool` parameters, enums without payloads and structs of those, it tries every input and needs no prover.
+For parameters made only of `Bool` and enum cases, it tries every input and needs no prover.
 
 ```shell
 tla same Clamp.swift:either Clamp.swift:neitherNot

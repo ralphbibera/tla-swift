@@ -76,22 +76,24 @@ final class SilProofUnfolder {
     required = []
     var body = goal
     var bounds: [String] = []
-    var values: Values = [:]
+    var starts: [(Values, UnfoldedPath)] = [([:], UnfoldedPath())]
     if goal.kind == .forall, let inner = goal.body {
       body = inner
-      for bound in goal.bounds {
-        guard let name = bound.pattern.name else { throw refuse(goal) }
-        values[name] = try makeValue(name, of: bound.set, &bounds)
-      }
+      starts = try makeStart(goal, UnfoldedPath(), &bounds)
     }
-    var start = UnfoldedPath()
-    for bound in bounds where isInRange && bound.hasSuffix(" \\in Int") {
+    let limits = bounds.filter { isInRange && $0.hasSuffix(" \\in Int") }.flatMap { bound in
       let name = bound.dropLast(" \\in Int".count)
-      start.steps.append(.assume("(\(name) >= -(4294967296 * 2147483648))"))
-      start.steps.append(.assume("(\(name) < 4294967296 * 2147483648)"))
+      return [
+        "(\(name) >= -(4294967296 * 2147483648))", "(\(name) < 4294967296 * 2147483648)",
+      ].map(UnfoldedPath.Step.assume)
     }
     var formulas: [String] = []
-    for (value, path) in try evaluate(body, values, start) {
+    let outcomes = try starts.flatMap { values, path in
+      var path = path
+      path.steps += limits
+      return try evaluate(body, values, path)
+    }
+    for (value, path) in outcomes {
       switch value {
       case .bool(true): continue
       case .bool, .truth: formulas.append(path.formula(ending: try text(value)))
@@ -118,37 +120,86 @@ final class SilProofUnfolder {
     return made
   }
 
-  /// Any value of a set, with a variable for each part.
-  private func makeValue(
-    _ name: String, of set: Expression, _ bounds: inout [String]
-  ) throws -> UnfoldedValue {
+  /// The forms that any value of a set can have, with a variable for each part.
+  private func makeValues(
+    _ name: String, of set: Expression, _ path: UnfoldedPath, _ bounds: inout [String]
+  ) throws -> [Outcome] {
     switch set.kind {
     case .identifier where set.name == "Int":
       let made = fresh(name)
       bounds.append("\(made) \\in Int")
-      return .atom(made, isInteger: true)
+      return [(.atom(made, isInteger: true), path)]
     case .identifier where set.name == "BOOLEAN":
       let made = fresh(name)
       bounds.append("\(made) \\in BOOLEAN")
-      return .truth(made, isNegated: false)
+      return [(.truth(made, isNegated: false), path)]
     case .recordSet:
-      return .record(
-        try set.fields.map {
-          ($0.name, try makeValue("\(name)_\($0.name)", of: $0.value, &bounds))
-        })
+      let parts = set.fields.map { ("\(name)_\($0.name)", $0.value) }
+      return try makeParts(parts, path, &bounds).map { items, path in
+        (.record(zip(set.fields, items).map { ($0.name, $1) }), path)
+      }
+    case .apply where set.operatorName == "Tuple":
+      let parts = set.args.enumerated().map { ("\(name)_\($0.offset + 1)", $0.element) }
+      return try makeParts(parts, path, &bounds).map { (.tuple($0), $1) }
+    case .apply where set.operatorName == "Either":
+      let form = fresh("\(name)_form")
+      bounds.append(
+        "\(form) \\in {\(set.args.indices.map { "\"form\($0)\"" }.joined(separator: ", "))}")
+      return try set.args.enumerated().flatMap { index, part -> [Outcome] in
+        var path = path
+        path.steps.append(.assume("(\(form) = \"form\(index)\")"))
+        return try makeValues(name, of: part, path, &bounds)
+      }
     case .setEnumeration where set.elements.count == 1 && set.elements[0].kind == .number:
-      return .atom(set.elements[0].text ?? "0", isInteger: true)
+      return [(.atom(set.elements[0].text ?? "0", isInteger: true), path)]
     case .setEnumeration:
       let tags = try set.elements.map { element -> String in
+        if element.kind == .string { return printerFormatString(element.stringValue ?? "") }
         guard element.kind == .record, element.fields.count == 1, element.fields[0].name == "t",
           let tag = element.fields[0].value.stringValue
         else { throw refuse(element) }
         return printerFormatString(tag)
       }
-      let made = fresh(name)
-      bounds.append("\(made) \\in {\(tags.joined(separator: ", "))}")
-      return .record([("t", .atom(made, isInteger: false))])
+      let isRecord = set.elements[0].kind == .record
+      var value = UnfoldedValue.atom(tags[0], isInteger: false)
+      if tags.count > 1 {
+        let made = fresh(name)
+        bounds.append("\(made) \\in {\(tags.joined(separator: ", "))}")
+        value = .atom(made, isInteger: false)
+      }
+      return [(isRecord ? .record([("t", value)]) : value, path)]
     default: throw refuse(set)
+    }
+  }
+
+  private func makeParts(
+    _ parts: [(name: String, set: Expression)], _ path: UnfoldedPath, _ bounds: inout [String]
+  ) throws -> [([UnfoldedValue], UnfoldedPath)] {
+    var known: [([UnfoldedValue], UnfoldedPath)] = [([], path)]
+    for part in parts {
+      var next: [([UnfoldedValue], UnfoldedPath)] = []
+      for (items, path) in known {
+        for (value, path) in try makeValues(part.name, of: part.set, path, &bounds) {
+          next.append((items + [value], path))
+        }
+      }
+      guard next.count <= 4096 else {
+        throw SilError(description: "the values of the parameters have too many forms for a proof")
+      }
+      known = next
+    }
+    return known
+  }
+
+  private func makeStart(
+    _ goal: Expression, _ path: UnfoldedPath, _ bounds: inout [String]
+  ) throws -> [(Values, UnfoldedPath)] {
+    let parts = try goal.bounds.map { bound in
+      guard let name = bound.pattern.name else { throw refuse(goal) }
+      return (name, bound.set)
+    }
+    return try makeParts(parts, path, &bounds).map { items, path in
+      (Dictionary(zip(parts.map(\.0), items)) { first, _ in first }, path)
     }
   }
 
@@ -477,36 +528,36 @@ final class SilProofUnfolder {
     }
     var changed: Set<String> = []
     var unbounded: Set<String> = []
+    var forms: [String: [UnfoldedValue]] = [:]
     var isStable = false
     let known = required
     while !isStable {
-      var trial = path
-      let start = try forget(given, definition, nil, unbounded, &trial)
-      turns[name] = []
-      _ = try evaluate(definition.body, start, trial)
-      let ends = turns.removeValue(forKey: name) ?? []
-      let count = unbounded.count
+      let count = unbounded.count + forms.values.map(\.count).reduce(0, +)
       changed = []
-      for end in ends {
-        for parameter in definition.params.map(\.name) {
-          guard let before = start[parameter], let after = end[parameter] else { continue }
-          try compareTurn(parameter, before, after, &changed, &unbounded)
+      for (start, trial) in try forget(given, definition, nil, unbounded, forms, path) {
+        turns[name] = []
+        _ = try evaluate(definition.body, start, trial)
+        for end in turns.removeValue(forKey: name) ?? [] {
+          for parameter in definition.params.map(\.name) {
+            guard let before = start[parameter], let after = end[parameter] else { continue }
+            try compareTurn(parameter, before, after, &changed, &unbounded, &forms)
+          }
         }
       }
       guard objects[name]?.isDisjoint(with: changed) != false else {
         throw SilError(description: "a loop goes from one object to another")
       }
-      isStable = count == unbounded.count
+      isStable = count == unbounded.count + forms.values.map(\.count).reduce(0, +)
     }
     required = known
     try require(turn, given, path)
-    var next = path
-    let start = try forget(given, definition, changed, unbounded, &next)
     var found: [Outcome] = []
     turns[name] = []
-    for outcome in try evaluate(turn.body, start, next) {
-      for (holds, path) in try split(outcome) where holds {
-        found += try evaluate(definition.body, start, path)
+    for (start, next) in try forget(given, definition, changed, unbounded, forms, path) {
+      for outcome in try evaluate(turn.body, start, next) {
+        for (holds, path) in try split(outcome) where holds {
+          found += try evaluate(definition.body, start, path)
+        }
       }
     }
     turns[name] = nil
@@ -520,56 +571,109 @@ final class SilProofUnfolder {
     }
   }
 
-  /// Any values in place of those that a turn can change, or in place of all of them.
+  /// Any values in place of those that a turn can change, or in place of all of them. A value that
+  /// changes its form, such as an optional, gets a path for each form.
   private func forget(
     _ given: Values, _ definition: Definition, _ changed: Set<String>?, _ unbounded: Set<String>,
-    _ path: inout UnfoldedPath
-  ) throws -> Values {
-    func forget(_ value: UnfoldedValue, _ place: String) -> UnfoldedValue {
-      switch value {
-      case .record(let fields):
-        return .record(fields.map { ($0.name, forget($0.value, "\(place).\($0.name)")) })
-      case .tuple(let parts):
-        return .tuple(parts.enumerated().map { forget($1, "\(place).\($0)") })
-      case .missing: return .missing
-      case .bool, .truth, .atom:
-        guard changed?.contains(place) != false else { return value }
-        let name = fresh("any")
-        if case .atom(_, let isInteger) = value {
-          let isNumber = isInteger && !unbounded.contains(place)
-          path.steps.append(.any(name, set: isNumber ? "Int" : nil))
-          return .atom(name, isInteger: isNumber)
+    _ forms: [String: [UnfoldedValue]], _ path: UnfoldedPath
+  ) throws -> [(Values, UnfoldedPath)] {
+    func forgetAll(
+      _ parts: [(place: String, value: UnfoldedValue)], _ isGone: Bool, _ path: UnfoldedPath
+    ) throws -> [([UnfoldedValue], UnfoldedPath)] {
+      var known: [([UnfoldedValue], UnfoldedPath)] = [([], path)]
+      for part in parts {
+        known = try known.flatMap { items, path in
+          try forget(part.value, part.place, isGone, path).map { (items + [$0], $1) }
         }
-        path.steps.append(.any(name, set: "BOOLEAN"))
-        return .truth(name, isNegated: false)
+        guard known.count <= 4096 else {
+          throw SilError(description: "the values in a loop have too many forms for a proof")
+        }
+      }
+      return known
+    }
+    func forget(
+      _ value: UnfoldedValue, _ place: String, _ isGone: Bool, _ path: UnfoldedPath
+    ) throws -> [Outcome] {
+      let isGone = isGone || changed?.contains(place) != false
+      let others = forms[place] ?? []
+      return try ([value] + others).flatMap { value -> [Outcome] in
+        // The form stays, so its tag does too.
+        let isGone = isGone || !others.isEmpty
+        switch value {
+        case .record(let fields):
+          let parts = fields.map { ("\(place).\($0.name)", $0.value) }
+          let hasTag = Self.tag(value) != nil
+          let rest = hasTag ? Array(parts.dropFirst()) : parts
+          return try forgetAll(rest, isGone, path).map { items, path in
+            let all = hasTag ? [fields[0].value] + items : items
+            return (.record(zip(fields, all).map { ($0.name, $1) }), path)
+          }
+        case .tuple(let parts):
+          let named = parts.enumerated().map { ("\(place).\($0.offset)", $0.element) }
+          return try forgetAll(named, isGone, path).map { (.tuple($0), $1) }
+        case .missing: return [(.missing, path)]
+        case .bool, .truth, .atom:
+          guard isGone else { return [(value, path)] }
+          let name = fresh("any")
+          var path = path
+          if case .atom(_, let isInteger) = value {
+            let isNumber = isInteger && !unbounded.contains(place)
+            path.steps.append(.any(name, set: isNumber ? "Int" : nil))
+            return [(.atom(name, isInteger: isNumber), path)]
+          }
+          path.steps.append(.any(name, set: "BOOLEAN"))
+          return [(.truth(name, isNegated: false), path)]
+        }
       }
     }
-    var made = given
-    for parameter in definition.params.map(\.name)
-    where objects[definition.name]?.contains(parameter) != true {
-      made[parameter] = given[parameter].map { forget($0, parameter) }
+    let names = definition.params.map(\.name).filter {
+      given[$0] != nil && objects[definition.name]?.contains($0) != true
     }
-    return made
+    let parts = names.compactMap { name in given[name].map { (name, $0) } }
+    return try forgetAll(parts, false, path).map { items, path in
+      (given.merging(zip(names, items)) { $1 }, path)
+    }
+  }
+
+  /// The tag that an enum or optional is known to have. It is the first field.
+  private static func tag(_ value: UnfoldedValue) -> String? {
+    guard case .record(let fields) = value, let first = fields.first, first.name == "t",
+      case .atom(let text, false) = first.value, text.hasPrefix("\"")
+    else { return nil }
+    return text
+  }
+
+  private static func hasSameForm(_ left: UnfoldedValue, _ right: UnfoldedValue) -> Bool {
+    guard case .record(let fields) = left, case .record(let others) = right else { return true }
+    return tag(left) == tag(right) && fields.map(\.name) == others.map(\.name)
   }
 
   /// Notes the parts that differ at the end of a turn, and the numbers that may not be integers.
   private func compareTurn(
     _ place: String, _ before: UnfoldedValue, _ after: UnfoldedValue,
-    _ changed: inout Set<String>, _ unbounded: inout Set<String>
+    _ changed: inout Set<String>, _ unbounded: inout Set<String>,
+    _ forms: inout [String: [UnfoldedValue]]
   ) throws {
     let differs = SilError(
       description: "a loop changes the form of a value, which proofs can't follow yet")
     switch (before, after) {
+    case (.record, .record) where !Self.hasSameForm(before, after):
+      guard case .record(let fields) = before, fields.first?.name == "t" else { throw differs }
+      changed.insert(place)
+      if let known = forms[place]?.first(where: { Self.hasSameForm($0, after) }) {
+        try compareTurn(place, known, after, &changed, &unbounded, &forms)
+      } else {
+        forms[place, default: []].append(after)
+      }
     case (.record(let fields), .record(let others)):
-      guard fields.map(\.name).sorted() == others.map(\.name).sorted() else { throw differs }
       for field in fields {
         guard let other = others.first(where: { $0.name == field.name }) else { throw differs }
         try compareTurn(
-          "\(place).\(field.name)", field.value, other.value, &changed, &unbounded)
+          "\(place).\(field.name)", field.value, other.value, &changed, &unbounded, &forms)
       }
     case (.tuple(let parts), .tuple(let others)) where parts.count == others.count:
       for (index, pair) in zip(parts, others).enumerated() {
-        try compareTurn("\(place).\(index)", pair.0, pair.1, &changed, &unbounded)
+        try compareTurn("\(place).\(index)", pair.0, pair.1, &changed, &unbounded, &forms)
       }
     case (.atom(let text, let isInteger), .atom(let other, let isOtherInteger)):
       if text != other { changed.insert(place) }
@@ -591,11 +695,7 @@ final class SilProofUnfolder {
     }
     usedNames = []
     var bounds: [String] = []
-    var values: Values = [:]
-    for bound in formula.bounds {
-      guard let name = bound.pattern.name else { throw refuse(formula) }
-      values[name] = try makeValue(name, of: bound.set, &bounds)
-    }
+    let starts = try makeStart(formula, UnfoldedPath(), &bounds)
     let choices = bounds.map { bound -> (name: String, values: [UnfoldedValue]) in
       let parts = bound.components(separatedBy: " \\in ")
       if parts[1] == "BOOLEAN" { return (parts[0], [.bool(true), .bool(false)]) }
@@ -614,6 +714,7 @@ final class SilProofUnfolder {
       case .truth(let text, _): return chosen[text] ?? value
       case .record(let fields):
         return .record(fields.map { ($0.name, fill($0.value, chosen)) })
+      case .tuple(let parts): return .tuple(parts.map { fill($0, chosen) })
       default: return value
       }
     }
@@ -625,7 +726,9 @@ final class SilProofUnfolder {
         rest /= choice.values.count
       }
       if rest > 0 { return false }
-      if try isTrue(body, values.mapValues { fill($0, chosen) }) { return true }
+      for (values, _) in starts {
+        if try isTrue(body, values.mapValues { fill($0, chosen) }) { return true }
+      }
     }
     return false
   }

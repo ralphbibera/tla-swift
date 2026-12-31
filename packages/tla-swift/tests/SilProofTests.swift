@@ -305,6 +305,7 @@ final class SilProofTests: XCTestCase {
         static func bad() -> Account { Account(amount: -5) }
       }
       """ + solventAccount,
+      account("lazy var low: Int = { balance = -5; return 1 }()"),
       account("subscript(i: Int) -> Int { get { balance } set { balance = newValue } }"),
       account(
         "mutating func add(_ n: Int) throws { balance -= 1; throw Late() }",
@@ -328,7 +329,6 @@ final class SilProofTests: XCTestCase {
       (account("func leak() throws(Bad) { \(make); throw Bad(a: a) }", bad), "throws Bad"),
       (account("static func path() -> WritableKeyPath<Account, Int> { \\.balance }"), "path()"),
       (account("var low: Int { get { balance } _modify { yield &balance } }"), "low.modify"),
-      (account("lazy var low: Int = { balance = -5; return 1 }()"), "Int?"),
       (account("mutating func wipe<T>(_ value: T) { balance = -5 }"), "wipe<A>(_:)"),
       (
         account(
@@ -553,6 +553,137 @@ final class SilProofTests: XCTestCase {
       /// @always
       func same(_ a: Pair, _ b: Pair) -> Bool { a.x == b.x }
       """, "found no call")
+  }
+
+  // MARK: Optionals and payloads
+
+  func testOptionalsPayloadsAndTuples() async throws {
+    try requireSolver()
+    for source in [
+      """
+      private(set) var last: Int? = nil
+      func set(_ n: Int?) { if let n, n > 0 { last = n } else { last = nil } }
+      func bump() { if let l = last { last = l + 1 } }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      private(set) var last: Int? = nil
+      func bump() { last! += 1 }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      enum Step { case idle, pay(Int), done(id: Int, ok: Bool) }
+      private(set) var step = Step.idle
+      func pay(_ n: Int) { if case .idle = step, n > 0 { step = .pay(n) } }
+      func finish(_ ok: Bool) { if case .pay(let n) = step { step = .done(id: n, ok: ok) } }
+      /// @always
+      func right() -> Bool { switch step { case .idle: true; case .pay(let n): n > 0; case .done(let id, _): id > 0 } }
+      """,
+      """
+      struct Account { private(set) var balance: Int; private(set) var cap: Int?; private(set) var pair: (Int, Bool)
+        init(cap: Int?) { balance = 0; self.cap = cap; pair = (0, true) }
+        mutating func add(_ n: Int?) { if let n, n > 0 { if let cap, balance + n > cap { return }; balance += n } } }
+      /// @always
+      func solvent(_ a: Account) -> Bool { a.balance >= 0 }
+      """,
+      """
+      private(set) var last: Int? = nil
+      func find(_ n: Int) { var found: Int? = nil; for i in 0..<n { if i == 4 { found = i } }; last = found }
+      /// @loopInvariant find
+      func turn(i: Int, found: Int?) -> Bool { i >= 0 && (found ?? 0) >= 0 }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      enum M { case a, b, c }
+      private(set) var total = 0
+      func go(_ n: Int) { var m = M.a; var i = 0; while i < n { switch m { case .a: m = .b; case .b: m = .a; case .c: total = -1 }; i += 1 } }
+      /// @loopInvariant go
+      func turn(i: Int) -> Bool { total >= 0 }
+      /// @always
+      func r() -> Bool { total >= 0 }
+      """,
+      """
+      func f(_ a: Int?, _ b: Int?) -> Int? { a ?? b }
+      /// @always
+      func r(_ a: Int?, _ b: Int?) -> Bool { f(a, b) != nil || (a == nil && b == nil) }
+      """,
+    ] {
+      try await assertProved(source)
+    }
+  }
+
+  func testBrokenOptionalsPayloadsAndTuples() async throws {
+    try requireSolver()
+    for source in [
+      """
+      private(set) var last: Int? = nil
+      func set(_ n: Int?) { last = n }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      private(set) var last: Int? = nil
+      func bump(_ n: Int) { if n > 2 { last = 0 }; last! -= 1 }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      private(set) var last: Int? = 3
+      func clear(_ b: Bool) { if b { last = nil } }
+      /// @always
+      func has() -> Bool { last != nil }
+      """,
+      """
+      enum Step { case idle, pay(Int), done(id: Int, ok: Bool) }
+      private(set) var step = Step.idle
+      func pay(_ n: Int) { if case .idle = step, n > 0 { step = .pay(n) } }
+      func finish(_ ok: Bool) { if case .pay(let n) = step { step = .done(id: ok ? n : -n, ok: ok) } }
+      /// @always
+      func right() -> Bool { switch step { case .idle: true; case .pay(let n): n > 0; case .done(let id, _): id > 0 } }
+      """,
+      """
+      struct Account { private(set) var balance: Int; private(set) var cap: Int?
+        init(cap: Int?) { balance = 0; self.cap = cap }
+        mutating func add(_ n: Int?) { balance += n ?? 1 } }
+      /// @always
+      func solvent(_ a: Account) -> Bool { a.balance >= 0 }
+      """,
+      """
+      private(set) var last: Int? = nil
+      func find(_ n: Int) { var found: Int? = nil; for i in 0..<n { if i == 4 { found = 3 - i } }; last = found }
+      /// @loopInvariant find
+      func turn(i: Int, found: Int?) -> Bool { i >= 0 }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      private(set) var last: Int? = nil
+      func find(_ n: Int) { var found: Int? = 5; for i in 0..<n { if let f = found { found = f - 1 } else { found = -7 }; if i == 9 { found = nil } }; last = found }
+      /// @loopInvariant find
+      func turn(i: Int, found: Int?) -> Bool { i >= 0 && (found ?? 5) >= -1 }
+      /// @always
+      func ok() -> Bool { (last ?? 0) >= 0 }
+      """,
+      """
+      enum M { case a, b, c }
+      private(set) var total = 0
+      func go(_ n: Int) { var m = M.a; var i = 0; while i < n { switch m { case .a: m = .b; case .b: m = .c; case .c: total = -1 }; i += 1 } }
+      /// @loopInvariant go
+      func turn(i: Int) -> Bool { total >= 0 }
+      /// @always
+      func r() -> Bool { total >= 0 }
+      """,
+      """
+      func f(_ a: Int?, _ b: Int?) -> Int? { a ?? b }
+      /// @always
+      func r(_ a: Int?, _ b: Int?) -> Bool { f(a, b) != nil }
+      """,
+    ] {
+      try await assertNotProved(source)
+    }
   }
 
   // MARK: Loops and assumptions

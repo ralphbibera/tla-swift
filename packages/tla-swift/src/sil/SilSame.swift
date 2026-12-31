@@ -94,17 +94,37 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
   if hasFewInputs { numbers.formUnion(limits) }
   var isComplete = true
   func domain(_ type: String, depth: Int = 0) throws -> String {
+    let type = canonicalType(type)
+    func tuple(_ types: [String]) throws -> String {
+      let sets = try types.map { try domain($0, depth: depth + 1) }
+      let names = sets.indices.map { "part\(depth)_\($0)" }
+      let choices = zip(names, sets).map { "\($0) \\in \($1)" }.joined(separator: ", ")
+      return "{<<\(names.joined(separator: ", "))>> : \(choices)}"
+    }
     if type == "Bool" { return "BOOLEAN" }
     if type == "Int" {
       isComplete = false
       return "{" + numbers.sorted().map(silInteger).joined(separator: ", ") + "}"
     }
+    if depth < 64, type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
+      return "SilOptionals(\(try domain(wrapped, depth: depth + 1)))"
+    }
+    if depth < 64, type.hasPrefix("("), type != "()", !type.contains(" -> ") {
+      return try tuple(tupleTypes(String(type.dropFirst().dropLast())))
+    }
     guard depth < 64, let a = left.translator.module.nominals[type],
       let b = right.translator.module.nominals[type], a.kind == b.kind,
       a.fields.elementsEqual(b.fields, by: ==), a.cases.elementsEqual(b.cases, by: ==)
     else { throw SilError(description: "cannot compare values of type \(type)") }
-    if a.kind == .enumeration, !a.cases.isEmpty, a.cases.allSatisfy({ $0.payload == nil }) {
-      return "{" + a.cases.map { "[t |-> \"\($0.name)\"]" }.joined(separator: ", ") + "}"
+    if a.kind == .enumeration, !a.cases.isEmpty {
+      return try "("
+        + a.cases.map { item in
+          guard let payload = item.payload else { return "{[t |-> \"\(item.name)\"]}" }
+          let types = tupleTypes(payload)
+          let isTuple = types.count != 1 || labelLength(payload) != nil
+          let set = try isTuple ? tuple(types) : domain(types[0], depth: depth + 1)
+          return "{[t |-> \"\(item.name)\", v |-> value\(depth)] : value\(depth) \\in \(set)}"
+        }.joined(separator: " \\cup ") + ")"
     }
     guard a.kind == .structure else { throw SilError(description: "\(type) is not translated yet") }
     if a.fields.isEmpty { return "{0}" }
@@ -164,9 +184,11 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     return try evaluate(
       definition.body, Context(environment: env, scope: nil, state: state, next: nil))
   }
-  func distance(_ value: Value) -> UInt {
-    if case .number(let number) = value { return UInt(number.magnitude) }
-    return 0
+  func distance(_ value: Value) -> Double {
+    if case .number(let number) = value { return Double(number.magnitude) }
+    guard case .object(let object) = value, object.kind == .function else { return 0 }
+    let parts = object.asFunction.range
+    return (0..<parts.length).reduce(0) { $0 + distance(parts[$1]) }
   }
   // Small numbers first, because they make the clearest example.
   let samples = try inputs.indices.map {
@@ -192,19 +214,15 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
       equal = true
     }
     if !equal {
-      func display(_ value: Value) throws -> String {
-        if case .boolean(let flag) = value { return String(flag) }
-        return try formatValue(value)
-      }
       func outcome(_ label: String) throws -> String {
         if case .boolean(true) = try read(label + "Crash", state) { return "traps" }
         let value = try read(label + "Value", state)
         if case .boolean(true) = try read(label + "Throw", state) {
-          return "throws \(try formatError(value) ?? display(value))"
+          return "throws \(try describe(value))"
         }
-        return "returns \(try display(value))"
+        return "returns \(try describe(value))"
       }
-      let given = try values.map { try display($0) }.joined(separator: ", ")
+      let given = try values.map { try describe($0) }.joined(separator: ", ")
       return (
         12,
         """
@@ -247,7 +265,11 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
 private func isSameType(
   _ type: String, _ left: ComparedFunction, _ right: ComparedFunction, within: Set<String> = []
 ) -> Bool {
+  let type = canonicalType(type)
   if SilTranslator.isScalar(type) || type == "String" || within.contains(type) { return true }
+  if type.hasPrefix("Optional<") {
+    return silArguments(type).allSatisfy { isSameType($0, left, right, within: within) }
+  }
   guard let a = left.translator.module.nominals[type],
     let b = right.translator.module.nominals[type], a.kind == b.kind, a.kind != .object,
     a.fields.elementsEqual(b.fields, by: ==), a.cases.elementsEqual(b.cases, by: ==)
@@ -259,13 +281,44 @@ private func isSameType(
   }
 }
 
-/// An error as Swift writes it, such as `Refusal.funds`.
-private func formatError(_ value: Value) throws -> String? {
-  let text = try formatValue(value)
-  let pattern = #/^\[\s*t \|-> "([\w.]+)",\s*v \|-> \[\s*t \|-> "(\w+)"\s*\]\s*\]$/#
-  if let match = try pattern.wholeMatch(in: text) { return "\(match.1).\(match.2)" }
-  let empty = #/^\[\s*t \|-> "([\w.]+)",\s*v \|-> 0\s*\]$/#
-  return try empty.wholeMatch(in: text).map { String($0.1) }
+private func readText(_ value: Value) throws -> String {
+  String(try formatValue(value).dropFirst().dropLast())
+}
+
+/// A value about as Swift writes it, such as `nil`, `.pay(3)` or `Account(balance: 1)`.
+private func describe(_ value: Value) throws -> String {
+  if case .boolean(let flag) = value { return String(flag) }
+  guard case .object(let object) = value, object.kind == .function else {
+    return try formatValue(value)
+  }
+  let function = object.asFunction
+  if function.functionClass == .tuple {
+    let parts = try (0..<function.range.length).map { try describe(function.range[$0]) }
+    return "(\(parts.joined(separator: ", ")))"
+  }
+  var fields: [(name: String, value: Value)] = []
+  for index in 0..<function.domain.length {
+    guard case .string = function.domain[index] else { return try formatValue(value) }
+    fields.append((try readText(function.domain[index]), function.range[index]))
+  }
+  guard let tag = fields.first(where: { $0.name == "t" }), fields.count <= 2,
+    fields.count == 1 || fields.contains(where: { $0.name == "v" }),
+    case .string = tag.value
+  else {
+    let parts = try fields.map { "\($0.name): \(try describe($0.value))" }
+    return "(\(parts.joined(separator: ", ")))"
+  }
+  let name = try readText(tag.value)
+  guard let payload = fields.first(where: { $0.name == "v" })?.value else {
+    return name == "none" ? "nil" : ".\(name)"
+  }
+  let inside = try describe(payload)
+  if name == "some" { return inside }
+  // An error carries its type as its tag.
+  if name.first?.isUppercase == true {
+    return inside == "0" ? name : inside.hasPrefix(".") ? name + inside : "\(name)\(inside)"
+  }
+  return inside.hasPrefix("(") ? ".\(name)\(inside)" : ".\(name)(\(inside))"
 }
 
 /// Refuses code whose effects the comparison doesn't see, and says what it takes for granted.
