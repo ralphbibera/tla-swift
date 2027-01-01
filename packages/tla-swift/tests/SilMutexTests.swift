@@ -72,6 +72,33 @@
         .success)
     }
 
+    func testTryingTheLock() throws {
+      let source = """
+        final class Cell {
+          let value = Mutex(0)
+          private(set) var missed = 0
+          func add() { if value.withLockIfAvailable({ $0 += 1 }) == nil { missed += 1 } }
+          func look() -> Int { value.withLock { NESTED } }
+        }
+        /// @always
+        func valid(_ cell: Cell) -> Bool { cell.look() < LIMIT && cell.missed == 0 }
+        """
+      func program(_ nested: String, _ limit: String) -> String {
+        source.replacingOccurrences(of: "NESTED", with: nested)
+          .replacingOccurrences(of: "LIMIT", with: limit)
+      }
+      let good = try check(program("$0", "9"))
+      XCTAssertEqual(good.result.status, .success)
+      XCTAssertTrue(
+        good.notes.contains {
+          $0.hasSuffix("withLockIfAvailable that finds the Mutex taken by another thread")
+        }, "\(good.notes)")
+      XCTAssertEqual(try check(program("$0", "2")).result.violation?.name, "valid")
+      let nested = try check(program("$0 + (value.withLockIfAvailable { $0 } ?? 0)", "9"))
+      XCTAssertEqual(
+        nested.result.failure?.message.contains("which differs between systems"), true)
+    }
+
     func testFindsAnUpdateLostBetweenTwoLocks() throws {
       let source = """
         final class Counter: Sendable {

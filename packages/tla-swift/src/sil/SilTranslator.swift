@@ -4710,29 +4710,36 @@ final class SilTranslator {
     ) throws {
       owner.usesLocks = true
       let id = instruction.results.first ?? -1
-      symbols[id] = .constant(call == .thread ? "1" : "0")
+      symbols[id] = .constant("0")
       func stop(_ condition: String) {
         output +=
           "IF \(condition) THEN SilTrap(\"a Mutex is locked inside its own withLock\") ELSE\n  "
       }
       switch call {
-      case .thread: break
+      case .number(let number): symbols[id] = .constant("\(number)")
       case .lockTaken: stop("TRUE")
       case .unlockOther: throw fail("a Mutex that is unlocked by hand is not translated yet")
-      case .tryTaken: bind(instruction, tryTaken)
-      case .lock, .unlock, .tryLock:
-        guard let argument = arguments.first else { throw fail(instruction.text) }
-        let handle = try place(argument)
-        guard case .field("handle") = handle.steps.last else {
-          throw fail("os_unfair_lock is not translated yet")
-        }
-        if call == .lock { stop("\(read(handle)) # 0") }
-        if call == .tryLock {
-          owner.triesLocks = true
-          bind(instruction, "(IF \(read(handle)) = 0 THEN TRUE ELSE \(tryTaken))")
-        }
-        write(handle, call == .unlock ? "0" : "1")
+      case .tryTaken:
+        owner.triesLocks = true
+        bind(instruction, tryTaken)
+      case .lock:
+        let handle = try lockPlace(arguments)
+        stop("\(read(handle)) # 0")
+        write(handle, "1")
+      case .unlock: write(try lockPlace(arguments), "0")
+      case .tryLock:
+        let handle = try lockPlace(arguments)
+        owner.triesLocks = true
+        bind(instruction, "(IF \(read(handle)) = 0 THEN TRUE ELSE \(tryTaken))")
+        write(handle, "1")
       }
+    }
+
+    private func lockPlace(_ arguments: [Int]) throws -> Place {
+      guard let argument = arguments.first, case let handle = try place(argument),
+        case .field("handle") = handle.steps.last
+      else { throw fail("a lock that is not in a Mutex is not translated yet") }
+      return handle
     }
 
     /// Whether the callee changes nothing at the address. Only its type says that of a Mutex.
@@ -4746,18 +4753,42 @@ final class SilTranslator {
       return true
     }
 
+    /// Whether a function of the lock follows where it isn't free. Since Swift 6.4, none does after
+    /// `_tryLock`, which then only says so.
+    private func leadsToSlowPath(_ instruction: SilInstruction) -> Bool {
+      guard let id = instruction.results.first,
+        let block = blocks.first(where: { $0.instructions.contains { $0.results.contains(id) } })
+      else { return false }
+      return targets(block).contains { label in
+        blocks.first { $0.label == label }?.instructions.contains {
+          $0.name == "function_ref" && $0.text.hasPrefix("@$s15Synchronization12_MutexHandleV")
+            && $0.text.contains("Slow")
+        } == true
+      }
+    }
+
     private var tryTaken: String {
       "Assert(FALSE, \"tla-swift can't model withLockIfAvailable inside a withLock of the same Mutex, which differs between systems\")"
     }
 
+    /// Frees the lock of a Mutex, and gives what it was.
+    private func replaceLock(_ ids: [Int], _ instruction: SilInstruction) throws {
+      let handle = try lockPlace(ids)
+      bind(instruction, read(handle))
+      write(handle, try value(ids[1]))
+    }
+
     /// Takes or frees the lock of a Mutex if it is as expected.
-    private func exchange(_ ids: [Int], _ instruction: SilInstruction) throws {
-      let handle = try place(ids[0])
-      guard case .field("handle") = handle.steps.last else {
-        throw fail("the SIL builtin cmpxchg is not translated yet")
-      }
+    private func exchange(
+      _ name: String, _ ids: [Int], _ instruction: SilInstruction
+    ) throws {
+      let handle = try lockPlace(ids)
       let (expected, desired) = (try value(ids[1]), try value(ids[2]))
       let isSame = "\(read(handle)) = \(expected)"
+      if name.hasPrefix("cmpxchg_acquire"), !leadsToSlowPath(instruction) {
+        owner.triesLocks = true
+        output += "IF ~(\(isSame)) THEN \(tryTaken) ELSE\n  "
+      }
       bind(instruction, "<<\(read(handle)), \(isSame)>>")
       write(handle, "(IF \(isSame) THEN \(desired) ELSE \(read(handle)))")
     }
@@ -4791,8 +4822,12 @@ final class SilTranslator {
         symbols[instruction.results[0]] = .constant("0")
         return
       }
+      if name.hasPrefix("atomicrmw_xchg_"), ids.count == 2 {
+        try replaceLock(ids, instruction)
+        return
+      }
       if name.hasPrefix("cmpxchg_"), ids.count == 3 {
-        try exchange(ids, instruction)
+        try exchange(name, ids, instruction)
         return
       }
       if name == "startAsyncLetWithLocalBuffer", ids.count == 3 {
