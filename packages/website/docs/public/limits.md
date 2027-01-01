@@ -75,7 +75,7 @@ These work, and what follows says what is refused:
 - The indices of a `Substring` are refused. Make a `String` from it first.
 - `String(format:)` is the one of Foundation, for `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%f`, `%e`, `%g`, `%@` with a `String`, and `%%`, with flags, a width and a precision. Refused are `%s`, `%c`, `%p`, `%*d` and positions such as `%1$d`, an argument of another type than its format, fewer arguments than formats, a NaN, a width or precision for text outside ASCII, the character U+FEFF, and calls with a locale.
 - `capitalized` and printing an array or an enum case with values are refused.
-- `utf8.count` and the bytes in `utf8` work. An index into `utf8` and `String(decoding:as:)` work for ASCII. `unicodeScalars` and `utf16` are refused.
+- `utf8.count` and the bytes in `utf8` work. An index into `utf8` works for ASCII without CRLF pairs, and `String(decoding:as:)` for ASCII. `unicodeScalars` and `utf16` are refused.
 - `tla tlapm` and `tla same` refuse text outside ASCII.
 
 ## Numbers in text

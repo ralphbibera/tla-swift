@@ -163,7 +163,8 @@ func silUnicodeEffect(_ symbol: String, type: String, source: String) -> SilEffe
   func bytes(_ argument: Int) -> SilEffect? {
     guard var effect = silEffect(symbol, type: type, source: source) else { return nil }
     effect.refuse = "~SilCanCountString($\(argument)) \\/ (\(effect.refuse ?? "FALSE"))"
-    effect.refusal = "tla-swift can't model an index into the bytes of a String outside ASCII"
+    effect.refusal =
+      "tla-swift can't model an index into the bytes of a String outside ASCII or with a CRLF pair"
     return effect
   }
   switch symbol {
