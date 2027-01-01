@@ -382,6 +382,24 @@ final class SilTests: XCTestCase {
       try check(source.replacingOccurrences(of: "TAG", with: "@public")).status, .success)
   }
 
+  func testADefaultArgumentIsAsPublicAsItsFunction() throws {
+    let source = """
+      nonisolated(unsafe) public private(set) var balance = 0
+      /// @public
+      public func earn() { if balance < 2 { balance += 1 } }
+      public struct Order {
+        public init() {}
+        ACCESS static func pay(_ n: Int = { balance = -1; return 1 }()) {}
+      }
+      /// @always
+      func isSolvent() -> Bool { balance >= 0 }
+      """
+    for (access, status) in [("public", CheckStatus.invariantViolation), ("internal", .success)] {
+      XCTAssertEqual(
+        try check(source.replacingOccurrences(of: "ACCESS", with: access)).status, status, access)
+    }
+  }
+
   func testPrintedTextIsIgnored() throws {
     let source = """
       var n: Int = 0

@@ -626,6 +626,11 @@ final class SilCrashTests: XCTestCase {
     XCTAssertEqual(
       try findCrash(text), "\"Swift traps: Index out of range in default argument 0 of pick(_:)\"")
     XCTAssertNil(try findCrash(text.replacingOccurrences(of: "[3]", with: "[0]")))
+    // The compiler drops this one, because only code outside uses it.
+    XCTAssertEqual(
+      try findCrash("public " + text),
+      "\"Swift traps: Index out of range in default argument 0 of pick(_:)\"")
+    XCTAssertNil(try findCrash("public " + text.replacingOccurrences(of: "[3]", with: "[0]")))
   }
 
   func testAFileWhoseFunctionsAreAllLeftOutIsRefused() {

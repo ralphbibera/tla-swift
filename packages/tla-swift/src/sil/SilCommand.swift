@@ -478,6 +478,7 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
   let compiled = try compileModule(
     program, to: directory.appendingPathComponent("program.sil"), showsAccesses: true)
   var module = try parseSil(compiled.text)
+  module.addPublicDefaultArguments()
   var early = try parseSil(compiled.early)
   for dependency in build.dependencies {
     guard let cache = build.cache else { continue }
@@ -520,7 +521,15 @@ private func compileModule(
       "-suppress-warnings", "-o", output.path,
     ] + readSpecializingOptions(in: output.deletingLastPathComponent()) + build.flags
     + build.sources
-  let shown = showsAccesses ? ["-Xllvm", "-sil-print-after=\(silAccessPass)"] : []
+  let hasPublicCode =
+    try showsAccesses
+    && build.sources.contains { path in
+      let text = try String(contentsOfFile: path, encoding: .utf8)
+      return ["public", "open", "package"].contains(where: text.contains)
+    }
+  let shown =
+    (showsAccesses ? ["-Xllvm", "-sil-print-after=\(silAccessPass)"] : [])
+    + (hasPublicCode ? ["-Xllvm", "-sil-print-before=\(silRemovalPass)"] : [])
   let compiled = try runSwiftTool(arguments + shown)
   guard compiled.status == 0 else {
     // The errors come after a listing of the whole program.
@@ -531,10 +540,14 @@ private func compileModule(
   guard !showsAccesses || compiled.errors.contains(mark) else {
     throw SilError(description: "the Swift compiler doesn't show the accesses of a program")
   }
-  let text = try String(contentsOf: output, encoding: .utf8)
+  var text = try String(contentsOf: output, encoding: .utf8)
   // The listing after a pass leaves out the declarations of types.
   let declarations = text[..<(text.range(of: "\nsil")?.lowerBound ?? text.endIndex)]
-  let listing = compiled.errors.components(separatedBy: mark).last ?? ""
+  let parts = compiled.errors.components(separatedBy: "*** SIL module before ")
+  let listing = parts[0].components(separatedBy: mark).last ?? ""
+  if let whole = parts.dropFirst().last {
+    text = restoreDefaultArguments(in: text, from: whole, early: listing)
+  }
   return (text, declarations + "\n" + listing)
 }
 
