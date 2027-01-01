@@ -97,6 +97,8 @@ final class SilProofUnfolder {
   private let objects: [String: Set<String>]
   /// For each loop that the current path is in, the values that its turns end with.
   private var turns: [String: [[String: UnfoldedValue]]] = [:]
+  /// The loops of which one turn is followed to see what it adds to an array.
+  var building: Set<String> = []
   var required: [String] = []
   private var quotients: [String: (dividend: String, divisor: String)] = [:]
   /// The values that each loop on the current path started with.
@@ -855,6 +857,12 @@ final class SilProofUnfolder {
 
   func hasLoop(_ definition: Definition) -> Bool { loops[definition.name] != nil }
 
+  /// What holds at the start of each turn of a loop.
+  func evaluateTurn(_ name: String, _ start: Values, _ path: UnfoldedPath) throws -> [Outcome] {
+    guard let turn = loops[name].flatMap({ operators[$0] }) else { throw refuseArray() }
+    return try evaluate(turn.body, start, path)
+  }
+
   /// Proves what holds at the start of the first turn, and then follows one turn that starts with
   /// any values for which it holds. A path that starts the next turn ends there.
   func runLoop(
@@ -862,6 +870,11 @@ final class SilProofUnfolder {
   ) throws -> [Outcome] {
     let name = definition.name
     guard let turn = loops[name].flatMap({ operators[$0] }) else { return [] }
+    if building.contains(name) {
+      var path = path
+      path.ended = (name, given)
+      return [(.missing, path)]
+    }
     if turns[name] != nil {
       turns[name]?.append(given)
       try require(turn, given, path)
@@ -874,15 +887,18 @@ final class SilProofUnfolder {
     var changed: Set<String> = []
     var unbounded: Set<String> = []
     var forms: [String: [UnfoldedValue]] = [:]
+    var pairs: [(start: Values, end: Values)] = []
     var isStable = false
     let known = required
     while !isStable {
       let count = unbounded.count + forms.values.map(\.count).reduce(0, +)
       changed = []
+      pairs = []
       for (start, trial) in try forget(given, definition, nil, unbounded, forms, path) {
         turns[name] = []
         _ = try evaluate(definition.body, start, trial)
         for end in turns.removeValue(forKey: name) ?? [] {
+          pairs.append((start, end))
           for parameter in definition.params.map(\.name) {
             guard let before = start[parameter], let after = end[parameter] else { continue }
             try compareTurn(parameter, before, after, &changed, &unbounded, &forms)
@@ -900,7 +916,12 @@ final class SilProofUnfolder {
     turns[name] = []
     entries[name] = given
     defer { entries[name] = nil }
-    for (start, next) in try forget(given, definition, changed, unbounded, forms, path) {
+    let builders = try findBuilders(definition, given, pairs, changed, unbounded, forms)
+    let places = Dictionary(builders.map { ($0.place, UnfoldedValue.missing) }) { $1 }
+    for (start, next) in try forget(
+      given, definition, changed, unbounded, forms, path, known: places)
+    {
+      let (start, next) = try build(builders, start, next)
       for outcome in try evaluate(turn.body, start, next) {
         for (holds, path) in try split(outcome) where holds {
           found += try evaluate(definition.body, start, path)
@@ -1053,6 +1074,7 @@ final class SilProofUnfolder {
       return base
     case .empty: return array.writes.first.map { .like($0.value) } ?? .empty
     case .filtered(let source, _, _): return try forgetBase(source)
+    case .built(let builder, _): return .like(builder.sample)
     case .mapped:
       throw SilError(description: "the result of map can't be changed in a loop yet")
     case let base: return base

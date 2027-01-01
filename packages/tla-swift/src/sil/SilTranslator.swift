@@ -2969,6 +2969,14 @@ final class SilTranslator {
         try apply(effect, arguments, instruction)
         return
       }
+      if instruction.name == "apply", let made = owner.module.functions[symbol]?.returnedClosure {
+        let captured = try made.captured.map { try self.symbol(arguments[$0]) }
+        let isShared = captured.contains { if case .address = $0 { true } else { false } }
+        if !isShared {
+          symbols[instruction.results.first ?? -1] = .closure(made.target, captured)
+          return
+        }
+      }
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
         let name = owner.module.externalNames[symbol] ?? symbol
         if [
@@ -4563,6 +4571,30 @@ final class SilTranslator {
 }
 
 extension SilFunction {
+  /// The closure that a function returns when it does nothing else, and the parameters in it.
+  fileprivate var returnedClosure: (target: String, captured: [Int])? {
+    guard blocks.count == 1, let block = blocks.first,
+      type.contains(" -> @owned @callee_guaranteed "),
+      let end = block.instructions.last, end.name == "return"
+    else { return nil }
+    let others = ["function_ref", "partial_apply", "thin_to_thick_function", "return"]
+    guard
+      block.instructions.allSatisfy({
+        others.contains($0.name) || SilTranslator.ignored.contains($0.name)
+      }),
+      let made = block.instructions.first(where: { $0.results == end.operands }),
+      ["partial_apply", "thin_to_thick_function"].contains(made.name),
+      let target = block.instructions.first(where: {
+        $0.name == "function_ref" && $0.results.first == made.operands.first
+      })
+    else { return nil }
+    let captured = made.operands.dropFirst().compactMap { id in
+      block.parameters.firstIndex { $0.id == id }
+    }
+    guard captured.count == made.operands.count - 1 else { return nil }
+    return (String(target.text.prefix { $0 != " " }), captured)
+  }
+
   fileprivate func registersMemoryPressure(_ block: SilBlock) -> Bool {
     name.contains(".init(")
       && block.instructions.contains {

@@ -18,6 +18,8 @@ indirect enum UnfoldedBase {
   /// What a closure makes of each element, and the elements that it keeps.
   case mapped(UnfoldedArray, UnfoldedElementStep)
   case filtered(UnfoldedArray, UnfoldedElementStep, count: UnfoldedValue)
+  /// What each turn of a loop adds.
+  case built(UnfoldedLoopBuilder, count: UnfoldedValue)
 }
 
 /// A call of a closure for one element.
@@ -151,6 +153,10 @@ extension SilProofUnfolder {
             try split(($0.value, $0.path)).filter(\.0).map { (value, $0.1) }
           }
         }
+      }
+    case .built(let builder, let count):
+      made = try enter(count) { [(builder.sample, $0)] }.flatMap {
+        try readTurn(builder, position, $0)
       }
     case .any(let name, let set): made = try makeAny(name, of: set, path)
     case .like(let value): made = try forgetValue(value, path)

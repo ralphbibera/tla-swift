@@ -293,7 +293,7 @@ assumed: each loop in add(_:) ends
 [INFO]: All 4 obligations proved.
 ```
 
-If the proof needs to know more about a loop, say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
+It also knows what a loop appends to an array, if each turn appends one element. If the proof needs to know more about a loop, say what holds at the start of each turn in a function with `@loopInvariant` and the name of the function that has the loop. Save this as `Loop.swift`.
 
 ```swift
 private(set) var total = 0
@@ -435,7 +435,7 @@ State, parameters and stored properties can be `Int`, `Bool`, `String`, and opti
 - array functions other than reading and writing elements, adding and removing them, `==`, `count`, `isEmpty`, `first`, `last`, `map`, `filter`, `reduce`, `forEach`, `allSatisfy` and `contains(where:)`
 - what a `String` is made of, such as `count` or `hasPrefix`. A proof can compare and join strings.
 - floating-point numbers, bitwise operators and unsigned comparisons
-- `async` functions, generic functions, functions that return a closure, and closures as parameters of a function that other code can call
+- `async` functions, generic functions, functions that do more than return a closure that they make, and closures as parameters of a function that other code can call
 - unsafe pointers, classes with a superclass, and `_modify` accessors
 - `assert` and `assertionFailure`, which do nothing in a release build
 - an initial value that reads another variable, because Swift computes it when it is first used
