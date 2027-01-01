@@ -201,11 +201,11 @@ The command exits with status 15. When every call keeps to its contract, it prin
 
 A state that breaks an `@always` rule exits with 12.
 
-`--trace` takes one spec and a file about one state. It doesn't combine with `-simulate`, `-generate`, `-dfid` or `-dump`. A trace check looks at no deadlock and no rule about the future. The checker doesn't stop when a call that the trace doesn't name crashes.
+`--trace` takes one spec and a file about one state. It doesn't combine with `-simulate`, `-generate`, `-dfid` or `-dump`. A trace check looks at no deadlock. It also leaves out rules about plain values, about a step and about the future, and a `NOT COVERED` line names each of them. The checker doesn't stop when a call that the trace doesn't name crashes.
 
 ## Write the error trace
 
-`-dumpTrace json <file>` needs a file about one state. It writes the behavior that breaks a rule, with the calls, their arguments and the states as `JSONEncoder` writes them. A value that is `nil` is `null`. Other formats are for TLA+ modules.
+`-dumpTrace json <file>` needs a file about one state. It writes the behavior that breaks a rule about that state, with the calls, their arguments and the states as `JSONEncoder` writes them. A value that is `nil` is `null`. Rules about plain values are checked too, but not written. Other formats are for TLA+ modules.
 
 ```shell
 tla examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift -dumpTrace json trace.json

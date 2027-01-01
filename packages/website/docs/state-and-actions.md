@@ -79,7 +79,7 @@ Model checking completed. No error has been found.
 9 states generated, 4 distinct states found, 0 states left on queue.
 ```
 
-The command goes on after a check that fails, and exits with the status of the first one that did. The check of a type doesn't call the functions of another state, so a `NOT COVERED` line names each variable that other code can change. `-dump` and `--trace` need a file whose rules are about one state.
+The command goes on after a check that fails, and exits with the status of the first one that did. The check of a type doesn't call the functions of another state, so a `NOT COVERED` line names each variable that other code can change. `-dump` and `--trace` need a file whose rules are about one state. Rules about plain values can be next to them.
 
 ## Overlapping calls
 
