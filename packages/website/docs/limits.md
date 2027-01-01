@@ -73,6 +73,7 @@ These work, and what follows says what is refused:
 - `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
 - `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
 - The indices of a `Substring` are refused. Make a `String` from it first.
+- `prefix`, `suffix`, `dropFirst` and `dropLast` of a reversed `String`, and its indices, are refused. Make an `Array` from it first.
 - `String(format:)` is the one of Foundation, for `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%f`, `%e`, `%g`, `%@` with a `String`, and `%%`, with flags, a width and a precision. Refused are `%s`, `%c`, `%p`, `%*d` and positions such as `%1$d`, an argument of another type than its format, fewer arguments than formats, a NaN, a width or precision for text outside ASCII, the character U+FEFF, and calls with a locale.
 - `capitalized` and printing an array or an enum case with values are refused.
 - `utf8.count`, the bytes in `utf8` and indexes into it work, also on the `String` itself, where an index can be inside a Character, as between the two bytes of CRLF. An index belongs to the text that it comes from: using it on another text, or after a change, is only reliable if it starts a Character there.

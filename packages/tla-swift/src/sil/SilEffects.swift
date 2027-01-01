@@ -158,6 +158,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   if let effect = silGeometryEffect(symbol) { return effect }
   if let effect = silStringEffect(symbol, type: type, source: source) { return effect }
   if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
+  if let effect = silReversedEffect(symbol, type: type) { return effect }
   if let effect = silUnorderedEffect(symbol, type: type, source: source) { return effect }
   if let effect = silHasherEffect(symbol, type: type) { return effect }
   switch symbol {

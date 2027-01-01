@@ -105,3 +105,47 @@ func silSliceEffect(_ symbol: String, type: String, source: String) -> SilEffect
   default: return nil
   }
 }
+
+/// What the index functions of a ReversedCollection do. `type` is the type of its base. An array or
+/// text that is reversed is the sequence of its elements from the last to the first, and an index
+/// is one into the base, just after the element.
+func silReversedEffect(_ symbol: String, type: String) -> SilEffect? {
+  let prefix = "@$ss18ReversedCollectionV"
+  guard symbol.hasPrefix(prefix), isArrayType(type) || isSilText(type) else { return nil }
+  let moved = "($0.base - $1)"
+  let isTooFar =
+    "$1 = \(silInteger(Int.min)) \\/ \(moved) < \(silInteger(Int.min)) \\/ \(moved) > \(silInteger(Int.max))"
+  let effect: SilEffect
+  switch symbol.dropFirst(prefix.count) {
+  case "10startIndexAB0D0Vyx_Gvg": effect = SilEffect(result: "[base |-> Len($0)]")
+  case "8endIndexAB0D0Vyx_Gvg": effect = SilEffect(result: "[base |-> 0]")
+  case "5index5afterAB5IndexVyx_GAG_tF": effect = SilEffect(result: "[base |-> $0.base - 1]")
+  case "5index6beforeAB5IndexVyx_GAG_tF": effect = SilEffect(result: "[base |-> $0.base + 1]")
+  case "5index_8offsetByAB5IndexVyx_GAG_SitF":
+    effect = SilEffect(
+      trap: isTooFar, message: "arithmetic overflow", result: "[base |-> \(moved)]")
+  case "5index_8offsetBy07limitedE0AB5IndexVyx_GSgAH_SiAHtF":
+    let left = "($0.base - $2.base)"
+    let isPast = "(IF $1 < 0 THEN \(left) <= 0 /\\ $1 < \(left) ELSE \(left) >= 0 /\\ \(left) < $1)"
+    effect = SilEffect(
+      trap: "~\(isPast) /\\ (\(isTooFar))", message: "arithmetic overflow",
+      result:
+        "(IF \(isPast) THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> [base |-> \(moved)]])")
+  case "8distance4from2toSiAB5IndexVyx_G_AHtF":
+    effect = SilEffect(result: "($0.base - $1.base)")
+  case "5IndexV1loiySbADyx_G_AFtFZ":
+    return SilEffect(result: "($0.base > $1.base)")
+  case "5IndexV2eeoiySbADyx_G_AFtFZ":
+    return SilEffect(result: "($0.base = $1.base)")
+  case "y7ElementQzAB5IndexVyx_Gcig":
+    effect = SilEffect(
+      trap: "$0.base < 1 \\/ $0.base > Len($1)", message: "Index out of range",
+      result: "$1[Len($1) - $0.base + 1]")
+  case "8reversedxyF", "5_basexvg":
+    return SilEffect(result: isArrayType(type) ? "SilReverse($0)" : "SilJoin(SilReverse($0), \"\")")
+  default: return nil
+  }
+  return isArrayType(type)
+    ? effect
+    : SilEffect(refuse: "TRUE", refusal: "tla-swift can't model the indices of reversed text")
+}

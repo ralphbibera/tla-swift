@@ -3545,6 +3545,12 @@ final class SilTranslator {
         let order = type == "String" ? "text" : type.hasPrefix("UInt") ? "unsigned" : "signed"
         return .function("@\(order)\(operation)")
       }
+      if ["ReversedCollection<Array<", "ReversedCollection<Range<Int>"].contains(
+        where: type.hasPrefix),
+        type.hasSuffix(">.Index")
+      {
+        return .function(operation == "==" ? "@equal" : "@reversed\(operation)")
+      }
       let name = "protocol witness for static \(conformance).\(operation) "
       guard
         let witness = owner.witness(name, of: type)

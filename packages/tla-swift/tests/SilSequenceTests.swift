@@ -78,4 +78,35 @@ final class SilSequenceTests: XCTestCase {
     try assertRefused(
       "struct Items: Sequence, IteratorProtocol { func next() -> Int? { 1 } }", "StackOverflow")
   }
+
+  func testReadsPartsOfAReversedArray() throws {
+    func count(_ value: String) throws -> CheckResult {
+      try check(
+        """
+        var count = 0
+        func step() { let all = [3, 1, 2]; let back = all.reversed(); count = \(value) }
+        /// @always
+        func valid() -> Bool { count != 21 }
+        """)
+    }
+    func assertGives21(_ value: String, line: UInt = #line) throws {
+      XCTAssertEqual(try count(value).violation?.name, "valid", value, line: line)
+    }
+    try assertGives21("back.prefix(2).reduce(0) { $0 * 10 + $1 }")
+    try assertGives21("back.dropLast().reduce(0) { $0 * 10 + $1 }")
+    try assertGives21("back.dropFirst().count * 10 + back.suffix(2).first!")
+    try assertGives21("back[back.startIndex] * 10 + back[back.index(after: back.startIndex)]")
+    try assertGives21(
+      "back[back.index(back.startIndex, offsetBy: 2)] * 7 + back.distance(from: back.endIndex, to: back.startIndex) + 3"
+    )
+    try assertGives21("back.firstIndex(of: 1)!.base + 19")
+    try assertGives21(
+      "back.index(back.startIndex, offsetBy: 4, limitedBy: back.endIndex) == nil ? 21 : 0")
+    try assertGives21(
+      "back.index(back.startIndex, offsetBy: 3, limitedBy: back.endIndex) == back.endIndex ? 21 : 0"
+    )
+    try assertGives21("back.reversed().reduce(0) { $0 * 10 + $1 } - 291")
+    XCTAssertEqual(
+      try count("back[back.endIndex]").failure?.message.contains("Index out of range"), true)
+  }
 }
