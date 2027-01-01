@@ -381,6 +381,54 @@ final class SilLazyGlobalTests: XCTestCase {
       late.contains { ["gen", "ref", "box", "holder", "list", "cache"].contains($0) }, "\(late)")
   }
 
+  func testWhatRunsThroughAKeyPathOrAProtocolCounts() throws {
+    let late = try findLate(
+      """
+      import Observation
+      nonisolated(unsafe) var count = 0
+      protocol Shown { var value: Int { get } }
+      struct Live: Shown { var value: Int { count } }
+      struct Plain: Shown { var value = 1 }
+      final class Box { var n = 0; var live: Int { count } }
+      @Observable final class Feed { var n = 0; init() { n = count } }
+      final class Node { weak var next: Node?; var n = 0 }
+      let box = Box()
+      let path: KeyPath<Live, Int> = \\.value
+      let node = Node()
+      let linked: Node = { let made = Node(); made.next = node; return made }()
+      let v1: Int = Live()[keyPath: \\.value]
+      let v2: [Int] = [Live()].map(\\.value)
+      let v3: Int = box[keyPath: \\.n]
+      let v4: Int = Live()[keyPath: path]
+      let v5: Int = { let shown: any Shown = Live(); return shown.value }()
+      let v6: [any Shown] = [Live()]
+      let v7: [Int] = v6.map(\\.value)
+      let v8 = Feed()
+      let v9: Int = linked.next?.n ?? 0
+      let v10: Int = { let path: ReferenceWritableKeyPath<Box, Int> = \\.n; box[keyPath: path] = 2; return 0 }()
+      """)
+    let missing = [1, 2, 3, 4, 5, 7, 8, 9, 10].map { "v\($0)" }.filter { !late.contains($0) }
+    XCTAssertEqual(missing, [], "\(late)")
+  }
+
+  func testObjectsOfEachUsualKindAreMadeAtTheStart() throws {
+    let late = try findLate(
+      """
+      import Observation
+      protocol Shown { var value: Int { get } }
+      struct Plain: Shown { var value = 1 }
+      @Observable final class Feed { static let shared = Feed(); var posts = [1]; var n = 0 }
+      final class Checked { let n: Int; init(_ n: Int) { precondition(n >= 0); self.n = n } }
+      final class Node { weak var next: Node?; var shown: any Shown = Plain() }
+      actor Bank { var cash = 0 }
+      let checked = Checked(3)
+      let node = Node()
+      let bank = Bank()
+      let numbers = Array(0..<3)
+      """)
+    XCTAssertEqual(late, [])
+  }
+
   func testAnObjectOfAGenericClassIsReadWhenSwiftReadsIt() throws {
     let source = """
       class Base { var n = 0 }

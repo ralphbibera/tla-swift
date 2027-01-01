@@ -67,6 +67,17 @@ struct SilLazyGlobals {
         switch instruction.name {
         case "global_addr":
           if symbol != global.symbol || function !== start { code.used.insert(symbol) }
+        case "keypath":
+          // Whoever uses it runs the accessors that it names.
+          let named = instruction.text.split { " ,()".contains($0) }.filter { $0.hasPrefix("@$s") }
+          for symbol in named {
+            guard let target = module.functions[String(symbol)], accessors[String(symbol)] == nil
+            else {
+              code.isHarmless = false
+              continue
+            }
+            pending.append(target)
+          }
         case "function_ref":
           if let other = accessors[symbol] {
             code.used.insert(other)
@@ -79,7 +90,11 @@ struct SilLazyGlobals {
           }
         case "builtin":
           let name = silBetween(instruction.text, "\"", "\"") ?? ""
-          if !isHarmlessBuiltin(name) { code.isHarmless = false }
+          // The place of a text is the same in each run, and the place of an object isn't.
+          let isPlaceOfText =
+            name == "ptrtoint_Word"
+            && instruction.operands.allSatisfy { made[$0]?.name == "string_literal" }
+          if !isHarmlessBuiltin(name), !isPlaceOfText { code.isHarmless = false }
           // A Mutex keeps its value in place.
           if name.hasPrefix("addressOfRawLayout") { code.makesStorage = true }
         case "apply", "try_apply", "begin_apply":
@@ -98,7 +113,9 @@ struct SilLazyGlobals {
   /// those, or make storage.
   private func makesStorage(_ symbol: String) -> Bool? {
     let name = module.libraryName(symbol)
-    if name == silNewLock { return true }
+    // Nothing observes an object that is new.
+    if name == silNewLock || SilObservation.isDescribed(name) { return true }
+    if name.hasPrefix("@$ss17_assertionFailure") { return false }
     if silLibrary[name] != nil || silFloatLibrary[name] != nil || silFoundationLibrary[name] != nil
       || silNewArrays.contains(name) || silArrayAccessors.contains(name)
       || silDictionaryAccessors[name] != nil || silPureCalls[name] != nil
@@ -434,14 +451,15 @@ private let silHarmless: Set<String> = [
   // Values.
   "integer_literal", "float_literal", "string_literal", "struct", "tuple", "enum",
   "struct_extract", "tuple_extract", "destructure_struct", "destructure_tuple",
-  "unchecked_enum_data", "select_enum", "metatype",
+  "unchecked_enum_data", "select_enum", "metatype", "value_metatype", "value_to_bridge_object",
+  "ref_to_unmanaged",
   // Storage of this code, and the places in it.
   "alloc_ref", "alloc_box", "alloc_stack", "alloc_global", "project_box", "ref_element_addr",
   "ref_tail_addr", "struct_element_addr", "tuple_element_addr", "index_addr",
   "init_enum_data_addr", "unchecked_take_enum_data_addr", "unchecked_inplace_enum_data_addr",
   "inject_enum_addr",
   "address_to_pointer", "pointer_to_address", "load", "store", "copy_addr", "destroy_addr",
-  "begin_access", "end_access",
+  "begin_access", "end_access", "store_weak", "init_existential_addr",
   // The same value or object, as another type or with another owner.
   "upcast", "unchecked_ref_cast", "unchecked_trivial_bit_cast", "convert_function",
   "convert_escape_to_noescape", "thin_to_thick_function", "partial_apply", "mark_dependence",
@@ -472,6 +490,7 @@ private func isHarmlessBuiltin(_ name: String) -> Bool {
   let others: Set<String> = [
     "assumeTrue", "assumeNonNegative", "willThrow", "onFastPath", "sizeof", "strideof",
     "zeroInitializer", "prepareInitialization", "addressOfRawLayout",
+    "initializeDefaultActor",
   ]
   let plain = name.prefix { $0 != "<" }
   return kinds.contains(where: name.hasPrefix) || others.contains(String(plain))
