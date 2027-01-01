@@ -321,7 +321,7 @@ private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool 
   let name = function.name
   if isSilCopy(function.symbol) || function.isForeign { return true }
   if function.isGlobalAccessor { return !module.firstUses.contains(function.symbol) }
-  if function.isPrivate, !isClosure(function), !name.hasSuffix(".deinit") { return true }
+  if function.isPrivate, !isClosure(function), !isDeinit(name) { return true }
   if [
     "protocol witness ", "key path ", "@objc ", "one-time ", "initial ",
     "variable initialization expression ", "globalinit", "property wrapper backing initializer ",
@@ -414,13 +414,13 @@ func findGlobalWriters(
   for function in functions
   where !known.contains(function.symbol) && !isInnerCode(function, in: module)
     && !module.protectedSetters.contains(function.name) && !isPlainSetter(function)
-    && (isOffered(function) || isClosure(function) || function.name.hasSuffix(".deinit"))
+    && (isOffered(function) || isClosure(function) || isDeinit(function.name))
   {
     if isClosure(function) {
       if hasClosures { paths.leftOut.append((function, closureReason)) }
       continue
     }
-    if function.name.hasSuffix(".deinit") {
+    if isDeinit(function.name) {
       if isWrittenDeinit(function, in: module) { paths.deinits.append(function) }
       continue
     }
@@ -552,7 +552,7 @@ func findHiddenWriters(
     ? writers(through: hidden.filter { !isClosure($0) }).filter { isClosure($0) && !$0.isForeign }
     : []
   let deinits = found.filter { function in
-    function.name.hasSuffix(".deinit") && function.name != nominal.name + ".deinit"
+    isDeinit(function.name) && function.name != nominal.name + ".deinit"
       && isWrittenDeinit(function, in: module)
   }
   let leftOut =
@@ -580,7 +580,7 @@ func findHiddenWriters(
       {
         return nil
       }
-      guard !function.name.hasSuffix(".deinit"), isOffered(function),
+      guard !isDeinit(function.name), isOffered(function),
         !isInit(function, of: nominal.name, in: module)
       else { return nil }
       let isShown =

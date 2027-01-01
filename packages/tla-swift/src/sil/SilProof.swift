@@ -225,7 +225,7 @@ private func requireClearTypes(_ module: SilModule, _ functions: [SilFunction]) 
   }
   let known: Set<String> = ["debug_value", "unchecked_ref_cast", "return"]
   for function in functions
-  where function.name.hasSuffix(".deinit") && !function.isLibrary {
+  where isDeinit(function.name) && !function.isLibrary {
     guard function.blocks.flatMap(\.instructions).allSatisfy({ known.contains($0.name) }) else {
       throw SilError(
         description: "\(function.name) runs code, and proofs don't follow when it runs")

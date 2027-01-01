@@ -303,9 +303,13 @@ private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) ->
   }.map(\.name)
 }
 
+/// Whether it is the name of a deinit. That of a function inside one ends in the same way, such as
+/// `$defer #1 () in Guard.deinit`.
+func isDeinit(_ name: String) -> Bool { name.hasSuffix(".deinit") && !name.contains(" in ") }
+
 /// The compiler lets the deinit of a subclass call the one of its superclass.
 func isWrittenDeinit(_ function: SilFunction, in module: SilModule) -> Bool {
-  function.name.hasSuffix(".deinit")
+  isDeinit(function.name)
     && function.blocks.flatMap(\.instructions).contains { instruction in
       if ["try_apply", "begin_apply", "store", "global_addr", "cond_fail"].contains(
         instruction.name)
@@ -314,7 +318,7 @@ func isWrittenDeinit(_ function: SilFunction, in module: SilModule) -> Bool {
       }
       let symbol = String(instruction.text.prefix { $0 != " " })
       return instruction.name == "function_ref"
-        && module.functions[symbol]?.name.hasSuffix(".deinit") != true
+        && module.functions[symbol].map { isDeinit($0.name) } != true
     }
 }
 

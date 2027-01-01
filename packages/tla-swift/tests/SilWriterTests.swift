@@ -527,16 +527,24 @@ final class SilWriterTests: XCTestCase {
         fileprivate func lose() { cash = -1 }
       }
       private func drain(_ till: Till) { till.lose() }
-      final class Guard { let till: Till; init(_ t: Till) { till = t }; deinit { \(code) } }
+      final class Guard { let till: Till; init(_ t: Till) { till = t }; deinit { \(code) }
+        private func end() { till.lose() }
+        private func inner() { func undo() { till.lose() }; defer { undo() } }
+      }
       /// @always
       func isSolvent(_ till: Till) -> Bool { till.cash >= 0 }
       """
     }
-    for code in ["till.cash = -1", "till.lose()", "drain(till)"] {
+    for code in [
+      "till.cash = -1", "till.lose()", "drain(till)", "defer { till.lose() }",
+      "func undo() { till.lose() }; undo()", "defer { end() }", "inner()",
+      "func outer() { func undo() { till.cash = -1 }; undo() }; outer()",
+      "defer { till.cash = -1 }",
+    ] {
       XCTAssertEqual(try check(program(code), for: "Guard.deinit").rawValue, "named", code)
     }
     // The check calls this method itself, and reading changes nothing.
-    for code in ["till.add()", "print(till.cash)"] {
+    for code in ["till.add()", "print(till.cash)", "defer { till.add() }"] {
       XCTAssertFalse(try silNotes(program(code)).contains { $0.contains("Guard.deinit") }, code)
     }
   }

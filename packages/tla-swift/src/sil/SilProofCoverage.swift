@@ -65,7 +65,8 @@ struct SilProofCoverage {
   func isCallable(_ function: SilFunction) -> Bool {
     let isMade = ["protocol witness ", "key path ", "@objc ", "one-time ", "initial "]
       .contains(where: function.name.hasPrefix)
-    return isMade || function.name.hasSuffix("deinit") || detached.contains(function.symbol)
+    let isEnding = function.name.hasSuffix("deinit") && !function.name.contains(" in ")
+    return isMade || isEnding || detached.contains(function.symbol)
       || !(function.isPrivate || function.isLibrary)
   }
 
