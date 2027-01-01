@@ -255,7 +255,7 @@ private func makeSilGroups(
     let models = try checkGroups()
     try checkWatched(models)
     return countGiven(
-      nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly)))
+      nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly), in: program))
   }
   for name in tags.bounds.keys.sorted() {
     let tagged = callableFunctions(program).filter {
@@ -402,13 +402,24 @@ private func nameUntestedLoops(_ models: [SilModel]) -> [SilModel] {
 }
 
 /// Says which functions no rule is about, because the checks of the rules don't call them.
-private func nameUncalled(_ models: [SilModel], _ subjects: SilSubjects) -> [SilModel] {
+private func nameUncalled(
+  _ models: [SilModel], _ subjects: SilSubjects, in module: SilModule
+) -> [SilModel] {
   var models = nameUntestedLoops(models)
   let considered = models.reduce(into: Set<String>()) { $0.formUnion($1.considered) }
   let states = Set(models.compactMap(\.state).map(silWithoutArguments))
-  var names = (subjects.globals + subjects.plain).map(\.name)
-    .filter { !considered.contains(silPlainName($0)) }
-    .map { $0.replacingOccurrences(of: ".getter", with: "") }
+  let others = (subjects.globals + subjects.plain).filter {
+    !considered.contains(silPlainName($0.name))
+  }
+  // A check can call the function with other values, and says nothing about this code then.
+  let crashing = others.filter {
+    $0.name.hasPrefix("default argument ") && mayCrash($0, in: module, isExact: true)
+  }
+  for function in crashing {
+    models[0].fileNotes.append("NOT COVERED by this result: a crash in \(function.name)")
+  }
+  var names = others.filter { one in !crashing.contains { $0.symbol == one.symbol } }
+    .map { $0.name.replacingOccurrences(of: ".getter", with: "") }
   for type in subjects.types.map(silWithoutArguments) where !states.contains(type) {
     let checked = (subjects.subclasses[type] ?? []).filter(states.contains)
     names.append(

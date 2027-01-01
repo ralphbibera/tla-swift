@@ -323,7 +323,7 @@ private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool 
   if function.isGlobalAccessor { return !module.firstUses.contains(function.symbol) }
   if function.isPrivate, !isClosure(function), !name.hasSuffix(".deinit") { return true }
   if [
-    "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
+    "protocol witness ", "key path ", "@objc ", "one-time ", "initial ",
     "variable initialization expression ", "globalinit", "property wrapper backing initializer ",
     "vtable thunk for ", "thunk for ", "reabstraction thunk ",
   ].contains(where: name.hasPrefix) {

@@ -266,15 +266,12 @@ struct SilUncalledCode {
 
 private func findUncalled(_ module: SilModule, _ offered: [SilFunction]) -> [SilUncalledCode] {
   let functions = module.order.compactMap { module.functions[$0] }
-  func mayCrash(_ function: SilFunction) -> Bool {
-    do { return try canCrash(function, in: module) } catch { return true }
-  }
   var found: [SilUncalledCode] = []
   for function in functions where !function.isPrivate && !function.isLibrary && !function.isForeign
   {
     if function.name.hasSuffix(".setter"), !function.name.contains(".$"),
       !module.protectedSetters.contains(function.name), isGiven(function, in: module),
-      mayCrash(function)
+      mayCrash(function, in: module)
     {
       found.append(
         SilUncalledCode(
@@ -297,7 +294,9 @@ private func findUncalled(_ module: SilModule, _ offered: [SilFunction]) -> [Sil
     if global.type.contains(" -> ") {
       found.append(SilUncalledCode("a crash in the closure that \(global.name) holds"))
     }
-    if let once = starts[global.symbol[...]], !used.contains(global.symbol), mayCrash(once) {
+    if let once = starts[global.symbol[...]], !used.contains(global.symbol),
+      mayCrash(once, in: module)
+    {
       found.append(
         SilUncalledCode("a crash in the first value of \(global.name)", name: once.symbol))
     }
@@ -368,15 +367,31 @@ func makeReaders(
 /// Whether a call can end in a trap, or in code that the checker can't follow.
 let silUnexpectedCase = "SilTrap(\"an enum case that was not expected\")"
 
-func canCrash(_ function: SilFunction, in module: SilModule) throws -> Bool {
+/// The same, where code that can't be translated can crash too.
+func mayCrash(_ function: SilFunction, in module: SilModule, isExact: Bool = false) -> Bool {
+  do { return try canCrash(function, in: module, isExact: isExact) } catch { return true }
+}
+
+/// With `isExact`, a call in it that can't end in an error counts for nothing.
+func canCrash(
+  _ function: SilFunction, in module: SilModule, isExact: Bool = false
+) throws -> Bool {
   let probe = SilTranslator(module, isDeferring: true, probed: function.symbol)
   _ = probe.operatorName(function.symbol)
   try probe.translateReachable()
+  let isWithoutErrors =
+    isExact
+    && probe.definitions.allSatisfy {
+      $0.replacingOccurrences(of: "k |-> \"ret\"", with: "").contains("k |-> ") == false
+    }
   // A loop or a recursion can go on for ever.
   return hasCycle(probe.definitions)
     || probe.definitions.contains { definition in
       // A switch over an enum names each case, so what follows the last one never runs.
-      let text = definition.replacingOccurrences(of: silUnexpectedCase, with: "")
+      var text = definition.replacingOccurrences(of: silUnexpectedCase, with: "")
+      if isWithoutErrors {
+        text = text.replacing(#/(\w+)\.k # "ret" THEN SilTrap\(\1\.r\)/#, with: "")
+      }
       return text.contains("SilTrap(") || text.contains("Assert(")
     }
 }

@@ -433,6 +433,44 @@ final class SilWriterTests: XCTestCase {
     XCTAssertEqual(try check(source, for: "the first value of bad"), .named)
   }
 
+  func testDefaultArguments() throws {
+    try check(
+      [
+        Writer(
+          "writes", .found, "pay", "func pay(_ n: Int = { balance = -1; return 1 }()) {}"),
+        Writer(
+          "writes in a method", .found, "pay",
+          "struct Clerk { func pay(_ n: Int = { balance = -1; return 1 }()) {} }"),
+        Writer(
+          "traps", .named, "default argument 0 of pay(_:)",
+          "private func far() -> Int { [1, 2, 3].count }\nfunc pay(_ n: Int = [1, 2, 3][far()]) {}"),
+      ], in: global)
+    let state = """
+      struct Shelf { private(set) var n = 0; mutating func add() { if n < 2 { n += 1 } } }
+      private func far() -> Int { [1, 2, 3].count }
+      func pay(_ n: Int = VALUE) {}
+      /// @always
+      func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
+      """
+    let trap = state.replacingOccurrences(of: "VALUE", with: "[1, 2, 3][far()]")
+    XCTAssertEqual(try check(trap, for: "default argument 0 of pay(_:)"), .named)
+    let failing = """
+      struct Wrong: Error {}
+      struct Shelf { private(set) var n = 0; mutating func add() { if n < 2 { n += 1 } } }
+      private func pick() throws -> Int { throw Wrong() }
+      func pay(_ n: Int = try! pick()) {}
+      /// @always
+      func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
+      """
+    XCTAssertEqual(try check(failing, for: "default argument 0 of pay(_:)"), .named)
+    for value in ["2", "Box().n", "Pair().x"] {
+      let source = state.replacingOccurrences(of: "VALUE", with: value).appending(
+        "\nfinal class Box { var n = 0 }\nstruct Pair { var x = 1; init() {} }")
+      let notes = try fileNotes(source)
+      XCTAssertFalse(notes.contains { $0.hasPrefix("NOT COVERED") }, "\(notes)")
+    }
+  }
+
   func testTheDeinitOfAValueThatCanNotBeCopiedIsNamed() throws {
     for declared in [
       "struct Token: ~Copyable { let n: Int; deinit { CODE } }"
