@@ -317,6 +317,26 @@ final class SilWriterTests: XCTestCase {
     }
   }
 
+  func testAWriterOfAGenericClassWithOtherTypesDoesNotStopTheCheck() throws {
+    let notes = try silNotes(
+      """
+      final class Till<T> {
+        private(set) var cash = 0
+        init() {}
+        func add() { if cash < 3 { cash += 1 } }
+        fileprivate func lose() { cash = -1 }
+      }
+      final class Queue: @unchecked Sendable {
+        private let till = Till<String>()
+        func stop() { Task { till.lose() } }
+      }
+      /// @always
+      func isSolvent(_ till: Till<Int>) -> Bool { till.cash >= 0 }
+      """)
+    XCTAssertTrue(
+      notes.contains { $0.contains("Queue.stop() changes or makes a Till") }, "\(notes)")
+  }
+
   func testADeinitOfTheLibraryIsNotNamed() throws {
     let notes = try silNotes(
       """

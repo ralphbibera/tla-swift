@@ -2011,7 +2011,8 @@ func makeSilModel(
     for nominal in family.compactMap({ module.nominals[$0] }) {
       let hidden = findHiddenWriters(
         of: nominal, in: module, excluding: covered, isOffered: isOffered)
-      if nominal.kind == .object {
+      // A writer of a generic class can be one of the same class with other types, so it's only named.
+      if nominal.kind == .object, driver == nil {
         other.leftOut += hidden.leftOut
       } else {
         // What a call does to a value of its own can't overlap a call on another one.
