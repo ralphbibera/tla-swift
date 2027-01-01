@@ -492,7 +492,7 @@ private func nameMismatch(in result: CheckResult) throws -> CheckResult {
   let refusal = try createRefusal("\(silReachedMessage)\(reason) (\(shown))").message
   failure.message = refusal
   failure.toolMessage = refusal
-  failure.exitCode = ExitStatus.assertViolation
+  failure.exitCode = ExitStatus.error
   var result = result
   result.failure = failure
   return result

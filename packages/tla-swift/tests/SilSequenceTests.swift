@@ -184,6 +184,6 @@ final class SilSequenceTests: XCTestCase {
       message.contains(
         "tla-swift can't model what a call reached: code of the library uses _base, a stored field that the model leaves out"
       ), message)
-    XCTAssertEqual(result.failure?.exitCode, 14)
+    XCTAssertEqual(result.failure?.exitCode, 255)
   }
 }
