@@ -52,6 +52,8 @@ struct SilModel {
   var unusedTags: Set<String> = []
   /// The calls that the search makes, to say which one crashed.
   var calls: [SilSearchedCall] = []
+  /// The rules that take values besides the state, to say which one breaks a rule.
+  var valueRules: [String: SilSearchedCall] = [:]
   /// The functions that fail the check when they throw, by the names of their tags.
   var watched: Set<String> = []
   /// What the model is about when there is no rule.
@@ -3440,6 +3442,7 @@ func makeSilModel(
     return
       "(LET said == \(answer) IN IF \(changes.joined(separator: " \\/ ")) THEN Assert(FALSE, \"\(message)\") ELSE said.r)"
   }
+  var valueRules: [String: SilSearchedCall] = [:]
   for rule in rules {
     let name = shortName(rule)
     let property = tags.properties[name] ?? .always
@@ -3540,7 +3543,14 @@ func makeSilModel(
       continue
     }
     let predicate = try ask(rule, arguments)
-    let prefix = names.isEmpty ? "" : choose(rule.name, sets).quantify("\\A", names)
+    let choice = names.isEmpty ? nil : choose(rule.name, sets)
+    let prefix = choice?.quantify("\\A", names) ?? ""
+    if let choice, property == .always {
+      valueRules[name] = SilSearchedCall(
+        shown: describeCall(
+          SilAction(function: rule, arguments: silParameters(rule).map { .sampled($0.type) })),
+        lead: "", choice: choice.quantify("\\E", names), call: predicate, names: names)
+    }
     let expression: String
     switch property {
     case .refines(let path):
@@ -4074,7 +4084,7 @@ func makeSilModel(
     module: text, config: config, notes: notes.map(silWritten), view: view, frame: frame,
     modules: modules,
     canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer,
-    unusedTags: unusedTags, calls: searched,
+    unusedTags: unusedTags, calls: searched, valueRules: valueRules,
     watched: Set(
       (actions.map(\.function) + readers.map(\.action.function) + targeted + usedStarts)
         .filter(throwRules.forbids).map(SilThrowRules.key)),

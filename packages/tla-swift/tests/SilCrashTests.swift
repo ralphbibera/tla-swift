@@ -211,6 +211,38 @@ final class SilCrashTests: XCTestCase {
       "\"Swift traps: Fatal error in P.hash(into: Hasher()) on [x |-> 1]\"")
   }
 
+  /// A rule that makes an object of its own reads no state.
+  func testRuleWithItsOwnObject() throws {
+    let text = """
+      final class Cell { var n = 0; func set(_ k: Int) { n = k } }
+      /// @always
+      func keeps(_ k: Int) -> Bool { let c = Cell(); c.set(k); return c.n == k }
+      """
+    let right = try check(compile(text))
+    XCTAssertEqual(right.result.status, .success)
+    XCTAssertTrue(right.notes.contains("state: none"), right.notes)
+    let wrong = try check(compile(text.replacingOccurrences(of: "n = k", with: "n = min(k, 2)")))
+    XCTAssertEqual(wrong.result.violation?.trace.last?.label, "keeps(3)")
+    let shared = text.replacingOccurrences(of: "let c = Cell();", with: "let c = shared;")
+    XCTAssertThrowsError(try compile("let shared = Cell()\n" + shared)) { error in
+      XCTAssertTrue("\(error)".contains("changes Cell.n"), "\(error)")
+    }
+  }
+
+  func testViolationNamesTheValueOfARule() throws {
+    let text = """
+      enum Size { case small, large }
+      private(set) var n = 0
+      func add() { if n < 3 { n += 1 } }
+      /// @always
+      func fits(_ k: Int, in size: Size) -> Bool { k + n < (size == .small ? 5 : 9) }
+      """
+    let result = try check(compile(text)).result
+    XCTAssertEqual(result.status, .invariantViolation)
+    XCTAssertEqual(result.violation?.trace.count, 3)
+    XCTAssertEqual(result.violation?.message, "fits(3, in: \"small\") is false")
+  }
+
   func testGlobalStateIsReadInEveryState() throws {
     let text = """
       var items = [1, 2]

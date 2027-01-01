@@ -432,6 +432,7 @@ func checkSilSearch(
   }
   if let overflow { throw overflow }
   result.separateRefusal()
+  if let model = current { try result.nameBrokenValue(options, in: model) }
   if reported == nil, result.status == .success, let deep {
     reported = deep
   }

@@ -125,8 +125,11 @@ private func isGiven(_ function: SilFunction, in module: SilModule) -> Bool {
 
 /// Whether calls can change what the function reads. The objects of a global constant can change.
 func usesState(_ symbols: [String], in module: SilModule, _ memory: SilTranslator) -> Bool {
-  usesVariables(findReachable(symbols, in: module))
-    || symbols.contains { memory.usesGlobals($0) && memory.usesHeap($0) }
+  // What doesn't come from a global variable or a parameter is the function's own.
+  symbols.contains { symbol in
+    guard memory.usesGlobals(symbol) else { return false }
+    return memory.usesHeap(symbol) || usesVariables(findReachable([symbol], in: module))
+  }
 }
 
 /// The functions that a run without a rule calls, by what they belong to.
@@ -535,6 +538,23 @@ struct SilReaderModel {
   }
 }
 
+/// The module and the configuration for a search that starts in a state of another one.
+private func startAgain(
+  _ source: String, _ config: String, from state: StateRecord, _ definition: String,
+  _ lines: [String]
+) throws -> (source: String, config: String) {
+  let values = try zip(state.names, state.values).map { "\($0.text) = \(try formatValue($1))" }
+  let end = "\n\n====\n"
+  let constants = config.split(separator: "\n").filter { $0.hasPrefix("CONSTANT") }
+    .map(String.init)
+  let start = "SilFailed == \(values.joined(separator: " /\\ "))"
+  return (
+    "\(source.dropLast(end.count))\n\n\(start)\n\n\(definition)\(end)",
+    (constants + ["INIT SilFailed", "NEXT Next", "CHECK_DEADLOCK FALSE"] + lines)
+      .joined(separator: "\n") + "\n"
+  )
+}
+
 /// Finds the call that a search failed in, by making the calls of its last state again.
 func findFailedCall(
   _ options: CheckOptions, _ result: CheckResult, in model: SilModel
@@ -545,15 +565,8 @@ func findFailedCall(
   let calls = model.calls
   for (index, call) in calls.enumerated() { source = call.mark(source, as: index) }
   if let state = result.failure?.trace.last?.state {
-    let values = try zip(state.names, state.values).map { "\($0.text) = \(try formatValue($1))" }
-    let end = "\n\n====\n"
-    source =
-      source.dropLast(end.count) + "\n\nSilFailed == \(values.joined(separator: " /\\ "))"
-      + "\n\nSilOnce == TLCGet(\"level\") < 2" + end
-    let constants = config.split(separator: "\n").filter { $0.hasPrefix("CONSTANT") }
-    config =
-      (constants + ["INIT SilFailed", "NEXT Next", "CONSTRAINT SilOnce", "CHECK_DEADLOCK FALSE"])
-      .joined(separator: "\n") + "\n"
+    (source, config) = try startAgain(
+      source, config, from: state, "SilOnce == TLCGet(\"level\") < 2", ["CONSTRAINT SilOnce"])
   }
   var again = CheckOptions(source: .text(source), config: .text(config))
   again.allowsWideIntegers = true
@@ -564,15 +577,20 @@ func findFailedCall(
     guard try parallelCheck(again).crashMessage != nil else { return nil }
   } catch  where isStackOverflow(error) || error is TlaStackOverflowError {}
   guard let last else { return nil }
-  let line = last.split(whereSeparator: \.isNewline)
-    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-  let parts = silSplit(
-    String(line.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces))
-  guard line.hasPrefix("<<"), let index = parts.first.flatMap({ Int($0) }),
+  let parts = readPrinted(last)
+  guard let index = parts.first.flatMap({ Int($0) }),
     calls.indices.contains(index)
   else { return nil }
   let values = try showArguments(Array(parts.dropFirst()), of: calls[index], model.view, options)
   return (calls[index], calls[index].fill(values))
+}
+
+/// The values of a list that the search printed, which can take several lines.
+private func readPrinted(_ text: String) -> [String] {
+  let line = text.split(whereSeparator: \.isNewline)
+    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+  guard line.hasPrefix("<<") else { return [] }
+  return silSplit(String(line.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces))
 }
 
 /// The arguments of a call as a trace shows them. The search prints them in TLA+.
@@ -614,6 +632,26 @@ extension CheckResult {
   }
 
   /// Says in the message which call crashed.
+  /// Says for which value a rule is false, by asking it again for each one in the last state.
+  mutating func nameBrokenValue(_ options: CheckOptions, in model: SilModel) throws {
+    guard status == .invariantViolation, let name = violation?.name,
+      let rule = model.valueRules[name], let state = violation?.trace.last?.state,
+      case .text(let source) = options.source, case .text(let config) = options.config
+    else { return }
+    let values = rule.names.joined(separator: ", ")
+    let broken = "SilBroken == ~(\(rule.choice)PrintT(<<\(values)>>) /\\ ~\(rule.call))"
+    let (module, settings) = try startAgain(
+      source, config, from: state, broken, ["INVARIANT SilBroken"])
+    var again = CheckOptions(source: .text(module), config: .text(settings))
+    again.allowsWideIntegers = true
+    again.loadModule = options.loadModule
+    var last: String?
+    again.onPrint = { last = $0 }
+    guard try parallelCheck(again).status == .invariantViolation, let last else { return }
+    let shown = try showArguments(readPrinted(last), of: rule, model.view, options)
+    violation?.message = "\(rule.fill(shown)) is false"
+  }
+
   /// A call in an assumption that can't be followed breaks no assumption.
   mutating func separateRefusal() {
     guard status == .assumptionViolation, let violation, let reason = violation.message,

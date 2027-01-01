@@ -280,6 +280,10 @@ func printViolation(
       violation.traceFailure != nil
     )
   }
+  // Deviation from TLC: a rule of Swift code can take values, which no state holds.
+  if status == .invariantViolation, let broken = violation.message {
+    try printer.print(MessageCode.general, .none, "\(broken)\n")
+  }
   try printTraceFailure(printer, violation.traceFailure)
   try printTraceOutput(printer, violation.traceOutput)
   if isLasso, let loopStart {
