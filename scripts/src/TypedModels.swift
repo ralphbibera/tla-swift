@@ -17,6 +17,7 @@ private func condition(_ random: inout SeededRandom, _ quantifier: Bool) -> Stri
     "n < 3", "n = 0", "b", "~b", #"w = "a""#, #"w /= "b""#, "r.a <= 1",
     "r.a = 0", "f[0] = 0", "f[1] = 1", #"0 \in s"#, #"1 \in s"#,
     "s /= {}", #"\A x \in s: x \in 0..1"#,
+    "Use(LAMBDA z : z < 2, n)", "Mix(=>, b, n < 2)", #"Mix(\in, n, s)"#,
   ]
   if quantifier {
     options.append("k = 0")
@@ -31,9 +32,15 @@ private func intExpression(_ random: inout SeededRandom, _ quantifier: Bool) -> 
     "IF b THEN (n + 1) % 3 ELSE n",
     #"CHOOSE z \in 0..2 : z = (n + 1) % 3"#,
     "n",
+    "Use(Up, n)",
+    "Use(Shift, r.a)",
+    "Deep(LAMBDA z : (z + n) % 3, r.a)",
+    "Mix(+, n, 1) % 3",
+    "Best(<<n, r.a, 1>>, LAMBDA z, y : z < y)",
+    "Best(<<n, r.a, 1>>, >)",
   ]
   if quantifier {
-    choices.append("(n + k) % 3")
+    choices += ["(n + k) % 3", "Use(LAMBDA z : (z + k) % 3, n)"]
   }
   return random.choice(choices)
 }
@@ -78,6 +85,8 @@ private func setAssignment(_ random: inout SeededRandom) -> String {
     #"IF 0 \in s THEN s \ {0} ELSE s \cup {0}"#,
     #"IF 1 \in s THEN s \ {1} ELSE s \cup {1}"#,
     #"IF b THEN s \cup {0} ELSE s \ {0}"#,
+    #"Mix(\cup, s, {0})"#,
+    #"Use(LAMBDA z : z \ {n}, s)"#,
     "s",
   ])
 }
@@ -130,6 +139,18 @@ private func generateChecks(_ random: inout SeededRandom, _ branchCount: Int) ->
   return checks
 }
 
+/// Operators that take an operator, with two to give them.
+private let operators = #"""
+  Use(op(_), a) == op(a)
+  Mix(op(_, _), a, c) == op(a, c)
+  Deep(op(_), a) == Use(op, Use(LAMBDA m : op(m), a))
+  Best(t, less(_, _)) == t[CHOOSE i \in 1..Len(t) : \A j \in 1..Len(t) : ~less(t[i], t[j])]
+  Up(z) == (z + 1) % 3
+  Shift(z) == (z + n) % 3
+  Drop(z) == \E p \in z : q' = q \ {p} /\ o' = p
+
+  """#
+
 func generateModel(_ random: inout SeededRandom) -> TypedModel {
   let isDeadlocked = random.fraction() < 0.05
   let hasFalseInvariant = random.fraction() < 0.12
@@ -176,7 +197,7 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
         #"q' = q /\ o' = o"#, #"\E p \in P: q' = q \cup {p} /\ o' = p"#,
         #"\E p \in q: q' = q \ {p} /\ UNCHANGED o"#, #"q' = {o} /\ o' = o"#,
         #"q' = (IF Cardinality(q) = 0 THEN {o} ELSE q) /\ o' = o"#,
-        #"q' = P \ q /\ o' \in P"#,
+        #"q' = P \ q /\ o' \in P"#, "Use(Drop, P)",
       ]),
     ]
     for item in body {
@@ -217,11 +238,12 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
   let checks = generateChecks(&random, branchCount)
   let source =
     "---- MODULE M ----\n"
-    + "EXTENDS Integers, FiniteSets, TLC\n"
+    + "EXTENDS Integers, Sequences, FiniteSets, TLC\n"
     + "CONSTANT P\n"
     + "VARIABLES n, b, w, r, f, s, q, o\n"
     + "vars == <<n, b, w, r, f, s, q, o>>\n"
     + "Symmetry == Permutations(P)\n"
+    + operators
     + initText + "\n\n"
     + branches.joined(separator: "\n\n") + "\n\n"
     + nextExpr + "\n\n"
