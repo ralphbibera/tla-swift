@@ -25,6 +25,14 @@ A state can be a class that inherits from other classes, or that has subclasses.
 - `+=` and other changes in place of a property that a subclass overrides, when the compiler doesn't know the class
 - a function that can replace the object through `inout`, and a convenience init that a subclass inherits
 
+## Crashes
+
+- The checker calls functions that only read a state with up to about 100 combinations of values, and a `NOT COVERED` line says when it left some out. A function without state gets up to 2,500.
+- With a rule about a type, the check calls the functions that take this type. It doesn't look at other functions in the file. Run `tla` on the file without the rules to check those.
+- A function that recurses without an end is named in a `NOT COVERED` line, although Swift would run out of stack.
+- One slow function can slow the whole search. A function that calls `max()` or `min()` on an array makes the search use a slower engine.
+- A run stops at the first crash. A crash that you accept hides the next one until you state it as a `precondition`.
+
 ## Async code
 
 The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, checked and unsafe continuations, and `AsyncStream` and `AsyncThrowingStream`. Each of these can let other calls run, also when nothing has to wait. [Overlapping calls](/state-and-actions#overlapping-calls) has the rule. These cases are not covered or are refused:

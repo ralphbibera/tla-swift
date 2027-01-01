@@ -11,14 +11,112 @@ Put `/// @always` above a top-level function that returns `Bool`. A rule may onl
 
 To say what one call may change and return, write a [contract](#contracts).
 
-A false invariant produces a [trace](/reading-a-failure) and exit status 12. A Boolean return type alone does not declare a rule. A rule tag in a plain `//` comment above a function that returns `Bool` stops the check.
+A false invariant produces a [trace](/reading-a-failure) and exit status 12. A rule tag in a plain `//` comment above a function that returns `Bool` stops the check.
+
+## A crash fails the check
+
+You don't need a rule to find a crash. Besides the functions that change the state, the checker calls the functions, methods, computed properties and subscripts that only read it. It calls them in every state it reaches, with every combination of [sample values](/types-and-bounds). The check fails when a call reads an index out of range, unwraps `nil`, overflows, divides by zero or reaches `fatalError`.
+
+Save this as `Newest.swift`.
+
+```swift
+var items = [1, 2]
+func drop() { if !items.isEmpty { items.removeLast() } }
+func newest() -> Int { items[items.count - 1] }
+```
+
+```shell
+tla Newest.swift
+```
+
+```text
+state: items
+actions: drop()
+rules: none, so only a crash fails this check. To add one, put /// @always above a function that returns Bool
+called in every state to find a crash: newest()
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Error: The first argument of Assert evaluated to FALSE; the second argument was:
+"Swift traps: Index out of range in newest()"
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+items = <<1, 2>>
+
+State 2: <drop>
+items = <<1>>
+
+State 3: <drop>
+items = <<>>
+```
+
+The second line of the error names the call and its arguments, and the trace says how to get there. Two calls of `drop` empty the list, and `newest` then reads index −1. The command exits with status 14. Return 0 for an empty list and the check passes.
+
+A function that uses no state is called once with each combination of values, and there is no trace.
+
+Save this as `FirstTwo.swift`.
+
+```swift
+func firstTwo(_ xs: [Int]) -> Int { xs[0] + xs[1] }
+```
+
+```shell
+tla FirstTwo.swift
+```
+
+```text
+state: none
+actions: none
+rules: none, so only a crash fails this check. To add one, put /// @always above a function that returns Bool
+called with each value tried to find a crash: firstTwo(_:)
+search: only the values tried
+Error: Evaluating assumption line 46, col 8 to line 46, col 16 of module Program failed.
+The first argument of Assert evaluated to FALSE; the second argument was:
+"Swift traps: Index out of range in firstTwo(<<>>)"
+```
+
+`<<>>` is the empty array. The command exits with status 10. The check stops at the first crash, so run it again after a fix.
+
+### What is called
+
+Without a rule, the checker looks at each of these on its own, and prints `Checking` with the name when there are several:
+
+- the global variables that nonprivate functions use
+- each nonprivate class and actor, and each struct or enum that a function changes, from its inits. A generic one is checked with `Int`, and a class together with its subclasses
+- all other functions, methods, computed properties and inits, with sample values for everything they take, and the values of default arguments
+
+The exit status is the first one that isn't 0. In a package, only code in the files you name is called.
+
+With a rule, the checker looks at the state of the rule only. It also calls the functions that read this state, so a crash in one of them fails the check even if every rule holds. With rules about plain values, it calls the functions that no rule uses. The others run only with the values of the rules, and the output names them.
+
+In a file with rules about several states, each function without state belongs to one check: that of the global variables calls every top-level function, and that of the plain values calls the rest. A line that starts with `not called, because no rule is about what they use` names what no check calls. Run `tla` on the file without the rules to look for crashes there.
+
+Private functions are not called on their own. The output lists what was called and what can't crash. A `NOT COVERED` line names each other part:
+
+- setters and property observers of values that code outside can set
+- closures that a variable or property holds, and first values that no function reads
+- `hash(into:)` and `hashValue` that you wrote
+- functions that are async without state, or that take an `inout` parameter, a generic type with other arguments than `Int`, or a value that the checker can't make
+- types that can't be a state, such as a subclass of a generic class
+
+If no function can be called at all, the command exits with status 255. If a call reaches code that the checker can't follow, the search starts again without that function and names it.
+
+### Say what a function needs
+
+An index that is out of range counts as a crash even if no caller passes it. If the caller must take care of that, say so with a `precondition` at the start of the function. The checker then leaves out the calls that it forbids, and names the function in a line that starts with `not called when a precondition forbids it`. A function of yours that breaks the precondition of another one still crashes. You can also choose the values with `@range`, `@values` or `@maxLength`, or make the function private.
+
+### Errors that a function throws
+
+An error that a function throws is not a crash. The output names the functions that can throw, in a line that starts with `an error that these throw`.
+
+### Add a rule
+
+A Boolean return type alone doesn't make a function a rule. This check passes, but only because nothing crashes.
 
 Save this as `NoTag.swift`.
 
 ```swift
 var n = 0
-func step() { n += 1 }
-func ok() -> Bool { n >= 0 }
+func step() { if n < 5 { n += 1 } }
+func ok() -> Bool { n < 3 }
 ```
 
 ```shell
@@ -26,7 +124,12 @@ tla NoTag.swift
 ```
 
 ```text
-TlaError: tla-swift can't check this: no rule to check: put /// @always above a function that returns Bool
+state: n
+actions: step()
+rules: none, so only a crash fails this check. To add one, put /// @always above a function that returns Bool
+not called because nothing in them can crash: ok()
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Model checking completed. No error has been found.
 ```
 
 ## Rules about plain values

@@ -2,6 +2,7 @@
 
 Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and check the tagged rules. See the [quickstart](/quickstart) for the source files and output.
 
+- Without a rule, `tla Checkout.swift` [looks for crashes](/invariants#a-crash-fails-the-check). `-dump` and `--trace` then need a file with one state to check.
 - `-calls N` sets the call bound, normally six. For a program with async calls it sets how many calls of each async function run at once, normally two, and the checker starts up to `3 * N` calls. [Limits](/limits) explains when the checker uses it.
 - `tla sil -out generated Checkout.swift CheckoutRules.swift` also saves the generated files. See [How it works](/how-it-works).
 - `-github` adds a GitHub Actions error annotation on failure.

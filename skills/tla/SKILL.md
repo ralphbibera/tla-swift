@@ -17,6 +17,14 @@ curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh
 
 Or run `swift build -c release` in a clone of [the repository](https://github.com/ralphbibera/tla-swift) and use `.build/release/tla`.
 
+## Look for crashes first
+
+`tla Checkout.swift` needs no rule. It calls every nonprivate function, method, computed property and subscript in every state it reaches, and fails if one reads an index out of range, unwraps `nil`, overflows, divides by zero or reaches `fatalError`. The message names the call, such as `Swift traps: Index out of range in Stack.item(3)`.
+
+- A crash counts even if no caller passes that value today. If callers must not pass it, put a `precondition` at the start of the function, or `/// @range` above it. Don't do this only to make a run pass.
+- `rules: none` in the output means that a pass says only that nothing crashed. Write a rule next.
+- A file with rules also reports crashes in functions that only read the state.
+
 ## Write the rule
 
 Leave the code under test unchanged and put the rules in a separate file. A rule is a top-level function that returns `Bool`, with a tag in a `///` comment above it. A tag in a `//` comment above such a function is refused.
@@ -72,6 +80,7 @@ Read every line above `Starting...` before you trust a pass:
 - `NOT COVERED by this result:` names a function that was not called, or values that were not tried. Report each one.
 - `tla-swift calls 2 of the 3 functions` counts what was skipped.
 - `not called when a precondition forbids it:` names actions whose `precondition` was taken as a promise of the caller.
+- `called in every state to find a crash:` lists the functions that only read, and `not called because nothing in them can crash:` lists the others.
 - `tried:` lists the values that a plain rule or a contract was tried with.
 - `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`. With async calls, `-calls 3` runs 3 calls of each async function at once and up to 9 in all.
 - `code between awaits is treated as one step` names async functions outside an actor, and functions on different actors that use the same object or global variable. Two threads can run them at once, and the check doesn't find such races.
@@ -96,6 +105,7 @@ A function whose argument can't be made is named in a `NOT COVERED` line, such a
 | 11 | With `-checkDeadlock`: no call can change some state |
 | 12 | A rule is false. The trace lists the calls in order |
 | 13 | A rule about the future, or about two states, is false |
+| 10 | A function without state crashes. The message names the arguments |
 | 14 | A call crashes: an index out of range, a division by zero, an overflow |
 | 75 | The check stopped before the first call, for example because a first value crashes. `tla same` also uses it when it can't tell. This is not a pass |
 | 76 | A rule itself crashed, for example on an index out of range. This is not a pass |

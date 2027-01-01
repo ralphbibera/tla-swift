@@ -2,6 +2,8 @@
 
 Run `tla Checkout.swift CheckoutRules.swift` to check the original Swift code against a rule in a separate file. You need a Swift 6 toolchain with `swiftc` on your PATH.
 
+You don't need a rule to look for crashes: `tla Checkout.swift` on its own calls every nonprivate function and reports an index out of range, a `nil` that is unwrapped or an overflow. [A crash fails the check](/invariants#a-crash-fails-the-check) shows an example. The rule below finds a bug that doesn't crash.
+
 Save the app code as `Checkout.swift`.
 
 ```swift
