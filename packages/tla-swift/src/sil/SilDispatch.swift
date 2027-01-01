@@ -107,7 +107,9 @@ extension SilModule {
     var found: [String] = []
     for instruction in function.blocks.flatMap(\.instructions) {
       if instruction.name == "function_ref" {
-        found.append(String(instruction.text.prefix { $0 != " " }))
+        let symbol = String(instruction.text.prefix { $0 != " " })
+        found.append(symbol)
+        if !objectKeys.isEmpty, comparesKeys(libraryName(symbol)) { found += objectKeys }
       } else if let method = silLookedUpMethod(instruction) {
         found += possibleImplementations(method)
       } else {

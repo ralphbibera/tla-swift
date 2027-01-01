@@ -117,6 +117,14 @@ Error: The first argument of Assert evaluated to FALSE; the second argument was:
 
 This command exits with status 14.
 
+### Keys with an == of their own
+
+Elements and keys can be structs, enums and classes that write `==` and `hash(into:)` themselves. As in Swift, a collection keeps the first of two equal keys. These are refused:
+
+- an `==` or a hash that reads a `var` of an object or a global variable, because a collection loses a key that changes
+- equal keys that hash different values, and an `==` that isn't symmetric or holds for two different keys at once
+- `merge`, `Dictionary(grouping:by:)`, `symmetricDifference`, `==` of arrays and dictionaries, and `update(with:)` when it replaces an equal element
+
 ## Closures
 
 A closure that sorts, compares, merges or groups elements, or that runs over a set or dictionary, can't throw or change anything outside it. The check stops if it does. `sort(by:)` also stops when the closure is not a strict order, such as `$0 >= $1` with equal elements.

@@ -433,7 +433,7 @@ final class SilTranslator {
         guard seen.insert(name).inserted, !Self.isScalar(name),
           !["String", "UUID", "Date"].contains(name)
         else { continue }
-        if ownEquality.contains(name) { return name }
+        if module.superclasses(name).contains(where: ownEquality.contains) { return name }
         guard let nominal = module.nominals[name] else { continue }
         pending += nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload)
       }
@@ -1918,12 +1918,16 @@ final class SilTranslator {
     func lendEntry(_ instruction: SilInstruction, isOptional: Bool) throws {
       let ids = instruction.operands
       let keys = Array(typeArguments(instruction.text).prefix(1))
-      try requireLibraryEquality(keys)
       try requirePlainNumbers(keys, Array(ids.dropFirst()))
       guard let last = ids.last else { throw fail(instruction.text) }
       let dictionary = try place(last)
       let key = "v\(instruction.results[1])"
-      output += "LET \(key) == \(try value(ids[1])) IN\n  "
+      var wanted = try value(ids[1])
+      if owner.typeWithOwnEquality(in: keys) != nil, let type = keys.first {
+        wanted =
+          "SilKeyIn(DOMAIN \(read(dictionary)), \(wanted), \(try keyFunctions(type).list))"
+      }
+      output += "LET \(key) == \(wanted) IN\n  "
       let known = "\(read(dictionary))[\(key)]"
       let slot = Place(root: "c\(instruction.results[0])")
       let missing: String
@@ -1961,6 +1965,110 @@ final class SilTranslator {
       }
       output +=
         "IF SilFloatIsOdd(<<\(values.joined(separator: ", "))>>) THEN Assert(FALSE, \"tla-swift can't model a collection that compares a NaN or a negative zero\") ELSE\n  "
+    }
+
+    /// The == and the hash of a type that wrote one of them itself, or holds a type that did.
+    private func keyFunctions(
+      _ type: String
+    ) throws -> (same: String, hash: (String, String) -> String, list: String) {
+      let refusal = "\(type) defines its own ==, and collections that compare it"
+      func find(_ requirement: String) throws -> SilFunction {
+        let found = owner.module.superclasses(type).lazy.compactMap {
+          self.owner.witness(requirement, of: $0)
+        }.first
+        guard owner.module.nominals[type]?.isForeign == false, let found else {
+          throw fail("\(refusal) are not translated yet")
+        }
+        return found
+      }
+      let (equality, hashing) = (try find("static Equatable.=="), try find("Hashable.hash(into:)"))
+      if let reason = owner.module.keyRefusal([equality.symbol, hashing.symbol]) {
+        throw fail("\(refusal) are not translated yet, because it \(reason)")
+      }
+      func call(
+        _ function: SilFunction, _ captured: [Symbol], _ types: [String], changesFirst: Bool
+      ) throws -> ([String]) -> String {
+        made += 1
+        symbols[made] = .closure(function.symbol, captured)
+        return try pureCall(made, taking: types, changesFirst: changesFirst)
+      }
+      let same = try call(equality, [.constant("\"\(type)\"")], [type, type], changesFirst: false)
+      let hash = try call(hashing, [], ["Hasher", type], changesFirst: true)
+      let sameText = "LAMBDA silA, silB : \(same(["silA", "silB"]))"
+      return (
+        sameText, { hash([$0, $1]) },
+        "\(sameText), LAMBDA silA, silB : \(hash(["silA", "silB"]))"
+      )
+    }
+
+    /// Puts the elements that a collection has in the place of arguments that are equal to them.
+    private func replaceEqualKeys(
+      _ base: String, _ types: [String], _ arguments: [Int]
+    ) throws -> [Int] {
+      if silKeyFreeCalls.contains(base) || base.contains("8IteratorV") { return arguments }
+      let first = types.first ?? ""
+      let isPart = isArrayType(first) || first.hasPrefix("Dictionary<") && first.hasSuffix(">.Keys")
+      let key = isPart ? silArguments(first).first ?? "" : first
+      guard let use = silKeyUse(base, type: first) else {
+        throw fail(
+          "\(key) defines its own ==, and \(owner.module.functions[base]?.name ?? owner.module.externalNames[base] ?? "the library function \(base.dropFirst())") is not translated for it yet"
+        )
+      }
+      let functions = try keyFunctions(key)
+      let isDictionary = base.hasPrefix("@$sSD")
+      func container(_ index: Int) throws -> String {
+        (isDictionary ? "DOMAIN " : "") + (try value(arguments[index]))
+      }
+      func replaced(_ index: Int, _ text: String) -> [Int] {
+        versions += 1
+        let name = "key\(versions)"
+        output += "LET \(name) == \(text) IN\n  "
+        made += 1
+        symbols[made] = .value(name)
+        var all = arguments
+        all[index] = made
+        return all
+      }
+      switch use {
+      case .element(let index, let place):
+        return replaced(
+          index,
+          "SilKeyIn(\(try container(place)), \(try value(arguments[index])), \(functions.list))")
+      case .replacement(let index, let place):
+        let given = try value(arguments[index])
+        let known = "SilKeyIn(\(try container(place)), \(given), \(functions.list))"
+        return replaced(
+          index,
+          "IF \(known) = \(given) THEN \(given) ELSE Assert(FALSE, \"tla-swift can't model a key that replaces an equal one\")"
+        )
+      case .item(let index, let place):
+        return replaced(
+          index,
+          "SilItemIn(\(try container(place)), \(try value(arguments[index])), \(functions.same))")
+      case .new(let index), .elements(let index, _):
+        var known = "{}"
+        if case .elements(_, let place) = use { known = try container(place) }
+        let given = try value(arguments[index])
+        let source = types.dropFirst().first ?? ""
+        if base == "@$sSh12arrayLiteralShyxGxd_tcfC" || isArrayType(source) {
+          return replaced(index, "SilKeysFrom(\(known), \(given), \(functions.list))")
+        }
+        guard source.isEmpty || source == "Set<\(key)>" else {
+          throw fail(
+            "\(key) defines its own ==, and a set with the elements of \(source) is not translated for it yet"
+          )
+        }
+        return replaced(
+          index, "{SilKeyIn(\(known), silOne, \(functions.list)) : silOne \\in \(given)}")
+      case .newPairs(let index):
+        versions += 1
+        let (pairs, keys) = ("pairs\(versions)", "keys\(versions)")
+        output += "LET \(pairs) == \(try value(arguments[index])) IN\n  "
+        let firsts = "[silPlace \\in DOMAIN \(pairs) |-> \(pairs)[silPlace][1]]"
+        output += "LET \(keys) == SilKeysFrom({}, \(firsts), \(functions.list)) IN\n  "
+        return replaced(
+          index, "[silPlace \\in DOMAIN \(pairs) |-> <<\(keys)[silPlace], \(pairs)[silPlace][2]>>]")
+      }
     }
 
     func requireLibraryEquality(_ types: [String]) throws {
@@ -2007,6 +2115,9 @@ final class SilTranslator {
         text.contains("#Substring.") || text.hasPrefix("$Substring ")
       {
         throw fail("the indices of a Substring are not translated yet")
+      }
+      if instruction.name.hasPrefix("struct"), text.contains("#ObjectIdentifier._value") {
+        throw fail("the address of an object is not translated yet")
       }
       if instruction.name.hasPrefix("struct"),
         text.contains("#_StringGuts.") || text.contains("#_StringObject.")
@@ -2928,7 +3039,6 @@ final class SilTranslator {
       }
       if let kind = silOrderedIterators[base], let last = arguments.last {
         let generics = typeArguments(text)
-        try requireLibraryEquality(Array(generics.prefix(1)))
         let type = kind.replacingOccurrences(of: "$", with: generics.joined(separator: ", "))
         try finish(instruction, arguments, try ordered(type, try value(last)))
         return
@@ -2994,8 +3104,19 @@ final class SilTranslator {
       if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ") {
         let compared =
           base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types
-        try requireLibraryEquality(compared)
         try requirePlainNumbers(compared, arguments)
+        if owner.typeWithOwnEquality(in: compared) != nil {
+          arguments = try replaceEqualKeys(base, compared, arguments)
+        }
+      }
+      if base == "@$ss6HasherV7combineyyxSHRzlF", let type = types.first,
+        owner.typeWithOwnEquality(in: [type]) != nil
+      {
+        let hasher = try place(arguments[1])
+        let parts = try keyFunctions(type)
+        write(hasher, parts.hash(read(hasher), try value(arguments[0])))
+        symbols[instruction.results.first ?? -1] = .constant("0")
+        return
       }
       if base == "@$sSS10describingSSx_tclufC" {
         try finish(

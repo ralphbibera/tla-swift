@@ -17,7 +17,7 @@ struct SilEffect {
 /// Stands for the value of a default argument that no model reads.
 let silDefaultArgument = "SilDefault"
 
-private func isArrayType(_ type: String) -> Bool {
+func isArrayType(_ type: String) -> Bool {
   type.hasPrefix("Array<") || type.hasPrefix("ContiguousArray<")
     || (type.hasPrefix("[") && !type.contains(":"))
 }
@@ -156,13 +156,13 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   if let effect = silStringEffect(symbol, type: type, source: source) { return effect }
   if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
   if let effect = silUnorderedEffect(symbol, type: type, source: source) { return effect }
+  if let effect = silHasherEffect(symbol, type: type) { return effect }
   switch symbol {
   case "@$s28InternalCollectionsUtilities12_immortalizeyxxnRlzClF":
     return SilEffect(result: "$0")
   case "@$sSa21_makeMutableAndUniqueyyF", "@$ss22_ContiguousArrayBufferV14endCOWMutationyyF",
     "@$ss12_ArrayBufferV14endCOWMutationyyF", "@$sSa12_endMutationyyF":
     return SilEffect()
-  case "@$sSS4hash4intoys6HasherVz_tF": return SilEffect()
   case _ where symbol.hasPrefix("@$ss6HasherV8_combine"): return SilEffect()
   case "@$ss6HasherV9_finalizeSiyF", "@$ss6HasherV8finalizeSiyF":
     return SilEffect(
