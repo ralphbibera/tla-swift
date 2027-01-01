@@ -11,8 +11,10 @@ private struct ComparedFunction {
   let parameters: [String]
   let prefix: String
   let maker: SilProofMaker
+  private let path: String
 
-  init(_ reference: String, prefix: String) throws {
+  /// Both functions can be in one file, which then is compiled once.
+  init(_ reference: String, prefix: String, beside other: ComparedFunction? = nil) throws {
     guard let split = reference.lastIndex(of: ":"), split != reference.startIndex,
       reference.index(after: split) != reference.endIndex
     else { throw BadReference(message: "\(reference) isn't a <file>:<function>") }
@@ -21,7 +23,9 @@ private struct ComparedFunction {
     guard FileManager.default.fileExists(atPath: path) else {
       throw BadReference(message: "no such file: \(path)")
     }
-    let module = try readSilProgram([path])
+    self.path = path
+    let shared = other.flatMap { $0.path == path ? $0.translator.module : nil }
+    let module = try shared ?? readSilProgram([path])
     let matches = callableFunctions(module).filter { $0.name.hasPrefix(target + "(") }
     guard let match = matches.first else {
       throw BadReference(message: "no top-level function \(target) in \(path)")
@@ -116,7 +120,7 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     throw BadReference(message: "Usage: tla same <file>:<function> <file>:<function>")
   }
   let left = try ComparedFunction(references[0], prefix: "Left")
-  let right = try ComparedFunction(references[1], prefix: "Right")
+  let right = try ComparedFunction(references[1], prefix: "Right", beside: left)
   let labels = left.name == right.name ? references : [left.name, right.name]
   let pair = labels.joined(separator: " and ")
   guard left.parameters == right.parameters,
