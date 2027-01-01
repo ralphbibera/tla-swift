@@ -429,6 +429,48 @@ final class SilTests: XCTestCase {
       """, ", maxSplits: 1", "")
   }
 
+  /// Swift passes these by changing the type alone, where an object and an optional one look alike.
+  func testFunctionsWhoseTypeDiffersByAnOptional() throws {
+    let start = """
+      final class Item { let id: Int; init(_ id: Int) { self.id = id } }
+      private func drop(_ i: Item?) -> Int { i?.id ?? -1 }
+      private func keep(_ i: Item?) -> Bool { (i?.id ?? 0) > 1 }
+      private func make(_ n: Int) -> Item { Item(n) }
+      private func less(_ a: Item?, _ b: Item?) -> Bool { (a?.id ?? 0) < (b?.id ?? 0) }
+      private func same(_ i: Item) -> Item { i }
+      private func check(_ i: Item?) throws -> Int { if i?.id == 9 { throw Odd() }; return i?.id ?? 0 }
+      private struct Odd: Error {}
+      private func run(_ f: (Item) -> Int) -> Int { f(Item(4)) }
+      private func runs(_ f: (Item) throws -> Item?) rethrows -> Int { try f(Item(4))?.id ?? 0 }
+      private func items() -> [Item] { [Item(3), Item(1), Item(2)] }
+
+      """
+    for (setup, rule) in [
+      ("", "items().map(drop) == [3, 1, 2]"),
+      ("", "items().filter(keep).map { $0.id } == [3, 2]"),
+      ("", "items().compactMap(same).count == 3"),
+      ("", "[1, 2].compactMap(make).map { $0.id } == [1, 2]"),
+      ("let a: [Item?] = [1, 2].map(make)", "a.count == 2 && a[0]?.id == 1"),
+      ("", "items().sorted(by: less).map { $0.id } == [1, 2, 3]"),
+      ("var a = items(); a.sort(by: less)", "a[0].id == 1"),
+      ("var t = 0; func add(_ i: Item?) { t += i?.id ?? 9 }; items().forEach(add)", "t == 6"),
+      ("", "run(drop) == 4 && runs(same) == 4"),
+      ("", "items().first(where: keep)?.id == 3"),
+      ("let f: (Item) -> Int = drop", "f(Item(2)) == 2"),
+      ("", "items().max(by: less)?.id == 3 && items().contains(where: keep)"),
+      ("var a = items(); a.removeAll(where: keep)", "a.count == 1"),
+      ("", "(try? items().map(check)) == [3, 1, 2] && (try? [Item(9)].map(check)) == nil"),
+    ] {
+      func result(_ answer: String) throws -> CheckResult {
+        let body = "\(setup)\n  return \(answer)"
+        return try self.check(start + "/// @always\nfunc ok(_ n: Bool) -> Bool {\n  \(body)\n}")
+      }
+      let right = try result(rule)
+      XCTAssertEqual(right.status, .success, "\(rule) \(right.failure?.message ?? "")")
+      XCTAssertEqual(try result("!(\(rule))").status, .invariantViolation, rule)
+    }
+  }
+
   func testIndexesText() throws {
     let source = """
       struct Reader {

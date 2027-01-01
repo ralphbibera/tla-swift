@@ -367,7 +367,7 @@ func silBetween(_ text: String, _ start: String, _ end: String) -> String? {
   return String(text[from.upperBound..<to.lowerBound])
 }
 
-private func withoutComment(_ line: String) -> String {
+func withoutComment(_ line: String) -> String {
   var isQuoted = false
   var isEscaped = false
   for index in line.indices {
@@ -764,6 +764,7 @@ func parseSil(_ compiled: String) throws -> SilModule {
   module.observationFunctions.subtract(ownObservation)
   module.nameObservedStorage(accessedProperties, storage: observedStorage)
   module.inheritFields()
+  module.adaptConvertedFunctions()
   module.findObjectKeys()
   module.findSequenceFunctions()
   if text.contains("= keypath $") { module.listKeyPathFields() }

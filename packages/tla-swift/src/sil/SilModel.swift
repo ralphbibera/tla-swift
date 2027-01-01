@@ -103,7 +103,7 @@ func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {
 }
 
 /// The first place outside brackets where the text continues with `mark`.
-private func findOutsideBrackets(_ mark: String, in text: String) -> Range<String.Index>? {
+func findOutsideBrackets(_ mark: String, in text: String) -> Range<String.Index>? {
   var depth = 0
   var previous: Character = " "
   for index in text.indices {

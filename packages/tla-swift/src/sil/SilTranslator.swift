@@ -2352,6 +2352,8 @@ final class SilTranslator {
         "convert_escape_to_noescape":
         symbols[id] = try symbol(ids[0])
       case "ref_element_addr" where instruction.results.isEmpty: return
+      case "convert_optional_function":
+        throw fail("a closure whose type differs by an optional is not translated yet")
       case "struct_element_addr", "ref_element_addr":
         var field = lastField(text)
         if text.contains("#_MutexHandle.") {
