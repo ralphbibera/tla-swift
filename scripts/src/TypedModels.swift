@@ -45,6 +45,19 @@ private func intExpression(_ random: inout SeededRandom, _ quantifier: Bool) -> 
   return random.choice(choices)
 }
 
+/// A part of the next-state relation that assigns nothing. Most have no typed form, and some fail in a later state.
+private func readerExpression(_ random: inout SeededRandom) -> String {
+  random.choice([
+    #"[i \in 1..n |-> i] = <<1, 3>>"#,
+    #"\E z \in s : [i \in 1..n |-> i] = <<z, z, z>>"#,
+    #"LET t == [i \in 1..n |-> i + r.a] IN \E i \in 1..n : t[i] = 9"#,
+    #"Assert([i \in 1..n |-> i] # <<1, 2>> \/ r.a # 2, "two") /\ FALSE"#,
+    #"r.a = 2 /\ [i \in 1..n |-> i] = <<1>>"#,
+    #"b /\ [i \in 1..n |-> i] = <<1, 2>> /\ f[n] = 0"#,
+    "n > 9",
+  ])
+}
+
 private func boolExpression(_ random: inout SeededRandom) -> String {
   random.choice([
     "~b", "IF n = 0 THEN ~b ELSE b", "n < 2", "n = 0", "b",
@@ -233,8 +246,12 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
       #"Inv == /\ (\A x \in s: x \in 0..1) /\ ((n <= 2) \/ b)"#,
     ])
   }
-  let nextExpr =
-    #"Next == \/ "# + (0..<branchCount).map { "A" + String($0 + 1) }.joined(separator: #" \/ "#)
+  var parts = (0..<branchCount).map { "A" + String($0 + 1) }
+  let reader = readerExpression(&random)
+  for _ in 0..<random.integer(in: 0...2) {
+    parts.insert("Read", at: random.integer(in: 0...parts.count))
+  }
+  let nextExpr = #"Next == \/ "# + parts.joined(separator: #" \/ "#)
   let checks = generateChecks(&random, branchCount)
   let source =
     "---- MODULE M ----\n"
@@ -246,6 +263,7 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
     + operators
     + initText + "\n\n"
     + branches.joined(separator: "\n\n") + "\n\n"
+    + "Read == \(reader)\n"
     + nextExpr + "\n\n"
     + invariant + "\n"
     + checks.definitions.joined(separator: "\n") + "\n"
