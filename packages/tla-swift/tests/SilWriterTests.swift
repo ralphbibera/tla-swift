@@ -28,6 +28,13 @@ final class SilWriterTests: XCTestCase {
     }
   }
 
+  private func fileNotes(_ source: String) throws -> [String] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    return try compileSil([file.path], calls: 2).fileNotes
+  }
+
   private func silNotes(_ source: String) throws -> [String] {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
@@ -51,7 +58,9 @@ final class SilWriterTests: XCTestCase {
       options, model: model, check: parallelCheck, bounded: { _ in })
     if result.violation != nil { return .found }
     XCTAssertEqual(result.status, .success, "\(name): \(result.failure?.message ?? "")")
-    let isNamed = model.notes.contains { $0.hasPrefix("NOT COVERED") && $0.contains(name) }
+    let isNamed = (model.fileNotes + model.notes).contains {
+      $0.hasPrefix("NOT COVERED") && $0.contains(name)
+    }
     guard isNamed else { return .silent }
     let isCounted = model.notes.contains { $0.hasPrefix("tla-swift calls ") }
     XCTAssertTrue(isCounted || name.hasPrefix("code outside"), "\(name) is not counted")
@@ -335,6 +344,92 @@ final class SilWriterTests: XCTestCase {
       """)
     XCTAssertTrue(
       notes.contains { $0.contains("Queue.stop() changes or makes a Till") }, "\(notes)")
+  }
+
+  func testAGlobalWhoseFirstValueIsAStateIsNamed() throws {
+    func program(_ writer: String) -> String {
+      """
+      struct Account {
+        fileprivate(set) var n = 0
+        init() {}
+        fileprivate init(raw: Int) { n = raw }
+        mutating func add() { if n < 2 { n += 1 } }
+      }
+      final class Till {
+        fileprivate(set) var cash = 0
+        init() {}
+        func add() { if cash < 3 { cash += 1 } }
+        fileprivate func lose() { cash = -1 }
+      }
+      struct Holder { let inner: [Account] }
+      nonisolated(unsafe) private var level = 0
+      func raise() { level = 1 }
+      private func broken() -> Account { Account(raw: -1) }
+      \(writer)
+      RULE
+      """
+    }
+    let name = "the first value of bad"
+    try check(
+      [
+        Writer("init", .named, name, "let bad = Account(raw: -1)"),
+        Writer("function", .named, name, "let bad: Account = broken()"),
+        Writer("variable", .named, name, "nonisolated(unsafe) var bad = broken()"),
+        Writer("list", .named, name, "let bad = [broken()]"),
+        Writer("property", .named, name, "let bad = Holder(inner: [broken()])"),
+        Writer(
+          "closure", .named, name, "let bad: Account = { var a = Account(); a.n = -1; return a }()"),
+        Writer(
+          "late", .named, name, "let bad: Account = { level == 1 ? broken() : Account() }()"),
+        Writer("static", .found, "Bank.bad", "struct Bank { static let bad = broken() }"),
+        Writer(
+          "static list", .named, "static Bank.bad.getter",
+          "struct Bank { static let bad = [broken()] }"),
+      ]
+    ) {
+      program($0).replacingOccurrences(
+        of: "RULE", with: "/// @always\nfunc ok(_ a: Account) -> Bool { a.n >= 0 }")
+    }
+    try check(
+      [
+        Writer(
+          "object", .named, name, "let bad: Till = { let t = Till(); t.lose(); return t }()"),
+        Writer(
+          "late object", .named, name,
+          "let bad: Till = { let t = Till(); if level == 1 { t.lose() }; return t }()"),
+        Writer(
+          "another object", .named, name,
+          "let till = Till()\nlet bad: Int = { till.lose(); return 1 }()"),
+      ]
+    ) {
+      program($0).replacingOccurrences(
+        of: "RULE", with: "/// @always\nfunc ok(_ till: Till) -> Bool { till.cash >= 0 }")
+    }
+    let harmless = program(
+      """
+      let good = Account()
+      private let kept = broken()
+      let size: Int = broken().n
+      """
+    ).replacingOccurrences(
+      of: "RULE", with: "/// @always\nfunc ok(_ a: Account) -> Bool { a.n >= 0 }")
+    let notes = try silNotes(harmless)
+    XCTAssertFalse(notes.contains { $0.contains("the first value of") }, "\(notes)")
+  }
+
+  func testAGenericGlobalWhoseFirstValueIsAStateIsNamed() throws {
+    let source = """
+      struct Account<T> {
+        fileprivate(set) var n = 0
+        init() {}
+        fileprivate init(raw: Int) { n = raw }
+        mutating func add() { if n < 2 { n += 1 } }
+      }
+      let bad: Account<Int> = Account(raw: -1)
+      /// @always
+      func ok(_ a: Account<Int>) -> Bool { a.n >= 0 }
+      """
+    XCTAssertEqual(try check(source, for: "the first value of bad"), .named)
   }
 
   func testADeinitOfTheLibraryIsNotNamed() throws {

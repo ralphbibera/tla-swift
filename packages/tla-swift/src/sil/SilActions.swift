@@ -489,6 +489,42 @@ func findGlobalWriters(
   return paths
 }
 
+/// Whether a value of the type can be or hold one of the type `name`. What isn't known can.
+private func canHold(_ type: String, _ name: String, in module: SilModule) -> Bool {
+  let containers: Set<String> = [
+    "Array", "ArraySlice", "Bool", "Character", "ContiguousArray", "Dictionary", "Optional", "Set",
+    "String",
+  ]
+  var seen: Set<String> = []
+  var pending = [type]
+  while let type = pending.popLast() {
+    for word in silNames(in: type) where seen.insert(word).inserted {
+      if word == name { return true }
+      if let nominal = module.nominals[word] {
+        pending += nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload)
+        if nominal.kind == .object { pending += module.subclasses(word) }
+      } else if !containers.contains(word), !SilTranslator.isScalar(word) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/// Whether the code for the first value of a global can give code outside a state, or change one
+/// that another global holds.
+private func isHiddenStart(
+  _ global: SilGlobal, _ accessor: SilFunction, of nominal: SilNominal, in module: SilModule
+) -> Bool {
+  if canHold(global.type, nominal.name, in: module) { return true }
+  let used = globalSymbols(findReachable([accessor.symbol], in: module))
+  return nominal.kind == .object
+    && module.globals.contains {
+      $0.symbol != global.symbol && used.contains($0.symbol) && isSilVariable($0) && !$0.isMark
+        && !$0.type.hasPrefix("Builtin.") && canHold($0.type, nominal.name, in: module)
+    }
+}
+
 /// Functions that change or make a state in a way that `known` doesn't show.
 func findHiddenWriters(
   of nominal: SilNominal, in module: SilModule, excluding known: Set<String>,
@@ -516,6 +552,19 @@ func findHiddenWriters(
   let leftOut =
     found
     .compactMap { function -> (function: SilFunction, reason: String)? in
+      if function.isGlobalAccessor {
+        let address = function.blocks.flatMap(\.instructions).last { $0.name == "global_addr" }
+        let symbol = address.map { String($0.text.prefix { $0 != " " }) }
+        guard let global = module.globals.first(where: { $0.symbol == symbol }), !global.isPrivate,
+          !known.contains(where: { module.functions[$0]?.name == global.name + ".getter" }),
+          isOffered(function.renamed(global.name + ".getter")),
+          isHiddenStart(global, function, of: nominal, in: module)
+        else { return nil }
+        return (
+          function.renamed("the first value of \(global.name)"),
+          "changes or makes a \(nominal.name) that the checker doesn't follow"
+        )
+      }
       guard !known.contains(function.symbol), !isClosure(function),
         !isInnerCode(function, in: module),
         !module.protectedSetters.contains(function.name)
