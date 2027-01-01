@@ -154,6 +154,7 @@ jobs:
       - run: .build/debug/scripts compare-swift
       - run: .build/debug/scripts compare-async --count 50
       - run: .build/debug/scripts compare-typed --count 300
+      - run: .build/debug/scripts compare-text --count 60
 
   swift-audit:
     name: Swift audit (Swift ${{ matrix.swift }})
