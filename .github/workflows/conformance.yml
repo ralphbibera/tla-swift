@@ -95,7 +95,7 @@ jobs:
       - name: Install runtime tools
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git z3
       - name: Download release binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: conformance-bin
           path: ${{ runner.temp }}
@@ -154,7 +154,7 @@ jobs:
           fetch-depth: 0
       - name: Download shard results
         if: needs.build.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: conformance-result-*
           path: ${{ runner.temp }}/results
