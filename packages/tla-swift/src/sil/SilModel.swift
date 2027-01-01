@@ -1998,7 +1998,10 @@ func makeSilModel(
     if let driver {
       let called = Set(driver.calls.map(\.target))
       for function in module.functions.values {
-        let name = silPlainName(function.name)
+        let copied = "specialized "
+        let isCopy = function.name.hasPrefix(copied)
+        let name = silPlainName(
+          isCopy ? String(function.name.dropFirst(copied.count)) : function.name)
         if called.contains(name) || driver.leftOut.contains(where: { $0.hasPrefix(name + " ") }) {
           covered.insert(function.symbol)
         }

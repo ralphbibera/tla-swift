@@ -325,7 +325,7 @@ private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool 
   if [
     "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
     "variable initialization expression ", "globalinit", "property wrapper backing initializer ",
-    "vtable thunk for ",
+    "vtable thunk for ", "thunk for ", "reabstraction thunk ",
   ].contains(where: name.hasPrefix) {
     return true
   }
@@ -497,9 +497,10 @@ func findHiddenWriters(
   let coverage = SilProofCoverage(module)
   let symbols = Set(module.globals.map(\.symbol).filter { $0.hasPrefix("@$s") })
   let hidden = module.functions.values.filter(\.isPrivate)
+  let copies = known.filter { module.functions[$0]?.isLibrary == true }
   /// The functions that code outside can run, and that write themselves or through `inner` code.
   func writers(through inner: [SilFunction]) -> [SilFunction] {
-    coverage.functionsToCover(uncovered: Set(inner.map(\.name)), assuming: []) {
+    coverage.functionsToCover(uncovered: Set(inner.map(\.name)), covered: copies, assuming: []) {
       coverage.writesType(nominal, except: [], $0)
     }
   }

@@ -280,6 +280,16 @@ final class SilWriterTests: XCTestCase {
           "fileprivate func lose() { cash = -1 }\n}\nlet till = Till<Int>()\nfunc take() { till.lose() }\nenum Rest {"
         ),
       ], in: program)
+    // Calling a method that the check calls too is nothing new, as for a class that isn't generic.
+    let caller = """
+      }
+      final class Keeper { let till = Till<Int>(); func go() { till.add() } }
+      func run(_ work: @escaping () -> Void) -> () -> Void { work }
+      func pass(_ till: Till<Int>) { run { till.add() }() }
+      enum Rest {
+      """
+    let passed = try silNotes(program(caller))
+    XCTAssertFalse(passed.contains { $0.contains("doesn't follow") }, "\(passed)")
     let notes = try silNotes(program(""))
     XCTAssertFalse(
       notes.contains { $0.contains("add()") && $0.contains("NOT COVERED") }, "\(notes)")

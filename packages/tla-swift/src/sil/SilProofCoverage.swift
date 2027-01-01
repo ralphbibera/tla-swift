@@ -72,11 +72,14 @@ struct SilProofCoverage {
   /// The functions that can be called and that write, themselves or through functions that can't.
   /// Calls of the `uncovered` functions count as writes of their callers, and so do calls of those
   /// whose theorems assume something that the caller may not keep.
+  /// The `covered` functions are checked, also when they are copies that only the compiler calls.
   func functionsToCover(
-    uncovered: Set<String> = [], assuming: Set<String>, _ isWriter: (SilFunction) -> Bool
+    uncovered: Set<String> = [], covered: Set<String> = [], assuming: Set<String>,
+    _ isWriter: (SilFunction) -> Bool
   ) -> [SilFunction] {
     let inner = Set(
-      functions.filter { !isCallable($0) || uncovered.contains($0.name) }.map(\.symbol))
+      functions.filter { !isCallable($0) || uncovered.contains($0.name) }.map(\.symbol)
+    ).subtracting(covered)
     let writers = spread(isWriter) { inner.contains($0) || assuming.contains($0) }
     return functions.filter { writers.contains($0.symbol) && !inner.contains($0.symbol) }
   }
