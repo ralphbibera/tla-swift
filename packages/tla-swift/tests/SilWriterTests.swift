@@ -285,6 +285,28 @@ final class SilWriterTests: XCTestCase {
       notes.contains { $0.contains("add()") && $0.contains("NOT COVERED") }, "\(notes)")
   }
 
+  func testADeinitThatCanStopTheProgramIsNamed() throws {
+    for (declared, made, name) in [
+      ("final class Bag { CODE }", "Bag()", "Bag.deinit"),
+      ("final class Bag<T> { CODE }", "Bag<Int>()", "Bag.deinit"),
+      ("struct Shop<T> { final class Bag { CODE } }", "Shop<Int>.Bag()", "Shop.Bag.deinit"),
+      ("class Base { CODE }\nfinal class Bag<T>: Base {}", "Bag<Int>()", "Base.deinit"),
+    ] {
+      let source = """
+        private func zero() -> Int { [Int]().count }
+        \(declared.replacingOccurrences(of: "CODE", with: "deinit { print(1 / zero()) }"))
+        struct Shelf {
+          private(set) var n = 0
+          mutating func add() { let bag = \(made); n = withExtendedLifetime(bag) { 2 } }
+        }
+        /// @always
+        func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
+        """
+      XCTAssertTrue(
+        try silNotes(source).contains { $0.hasPrefix("NOT COVERED") && $0.contains(name) }, source)
+    }
+  }
+
   func testCodeThatOutsideCanNotRunIsNotCalled() throws {
     for writer in [
       "struct Clerk { private func take() { balance = -1 } }",

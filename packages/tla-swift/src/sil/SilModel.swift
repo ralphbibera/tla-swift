@@ -278,7 +278,8 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
 private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) -> [String] {
   let made = Set(
     functions.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "alloc_ref" }.compactMap
-    { $0.text.split(separator: "$").last.map(String.init) }.flatMap(module.superclasses))
+    { $0.text.split(separator: "$").last.map { silWithoutArguments(String($0)) } }
+    .flatMap(module.superclasses))
   return module.order.compactMap { module.functions[$0] }.filter { function in
     made.contains(String(function.name.dropLast(7))) && isWrittenDeinit(function, in: module)
   }.map(\.name)

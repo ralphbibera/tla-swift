@@ -318,7 +318,7 @@ extension SilModule {
   }
 
   private func classNamed(_ type: String) -> String {
-    String(type.drop { $0 == "$" }.prefix { $0 != "<" })
+    silWithoutArguments(String(type.drop { $0 == "$" }))
   }
 
   private func madeClass(_ instruction: SilInstruction) -> String? {
