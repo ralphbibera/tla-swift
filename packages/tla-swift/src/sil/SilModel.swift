@@ -3992,7 +3992,7 @@ func makeSilModel(
       "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly"
     )
   }
-  let usedLate = module.globals.filter { $0.mark != nil && used($0) }
+  let usedLate = module.globals.filter { $0.mark != nil && $0.isReached && used($0) }
   if !usedLate.isEmpty {
     notes.append(
       "computed when a call first uses it: \(usedLate.map(\.name).joined(separator: ", ")). An optimized build is allowed to do this earlier"

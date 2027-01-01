@@ -151,8 +151,12 @@ struct SilLazyGlobals {
 
   /// The variables whose first value depends on when it is computed, changes something or can trap.
   /// What can't be decided is one of them.
-  func find(_ answers: Answers) throws -> Set<String> {
-    var lazy: Set<String> = []
+  ///
+  /// With `isLimited`, a variable that the given files don't reach is one too, without a look at it.
+  func find(_ answers: Answers, isLimited: Bool = false) throws -> Set<String> {
+    let reached = isLimited ? findUsed() : Set(globals.map(\.symbol))
+    var lazy = Set(globals.map(\.symbol)).subtracting(reached)
+    let globals = globals.filter { reached.contains($0.symbol) }
     var order: [(global: SilGlobal, code: Code)] = []
     var done: Set<String> = []
     var open: Set<String> = []
@@ -191,6 +195,27 @@ struct SilLazyGlobals {
       if isLazy { lazy.insert(global.symbol) }
     }
     return lazy
+  }
+
+  /// The variables that the functions of the given files use, themselves or through others.
+  private func findUsed() -> Set<String> {
+    var used: Set<String> = []
+    var seen: Set<String> = []
+    var pending = module.order.filter { symbol in
+      module.functions[symbol].map { $0.isForwarding || isGiven($0, in: module) } == true
+    }
+    let words = module.givenWords ?? []
+    let declared = globals.filter { words.contains(SilTranslator.identifier($0.name)[...]) }
+    let given = Set(declared.map(\.symbol))
+    pending += accessors.filter { given.contains($0.value) }.map(\.key)
+    while let symbol = pending.popLast() {
+      guard seen.insert(symbol).inserted, let function = module.functions[symbol] else { continue }
+      if let global = accessors[symbol], used.insert(global).inserted, let start = starts[global] {
+        pending.append(start.symbol)
+      }
+      pending += module.references(function)
+    }
+    return used
   }
 
   /// Whether the code only does what is known to be harmless, with constants that can't lead to an
@@ -294,13 +319,19 @@ struct SilLazyGlobals {
   }
 
   /// The module in which every use of these variables first computes their value, if nothing has yet.
-  func mark(_ lazy: Set<String>, in parsed: SilModule) -> SilModule {
+  func mark(_ lazy: Set<String>, in parsed: SilModule, isLimited: Bool = false) -> SilModule {
     var marked = parsed
+    let reached = isLimited ? findUsed() : Set(globals.map(\.symbol))
+    var readers: [String: [String]] = [:]
+    for (accessor, global) in accessors { readers[global, default: []].append(accessor) }
+    // What asks for the value of the variable that each accessor returns.
+    var asked: [Substring: String] = [:]
     for (index, global) in parsed.globals.enumerated() where lazy.contains(global.symbol) {
       guard let start = starts[global.symbol] else { continue }
       let asks = "@tlaSwiftFirst\(index)"
       let mark = "@tlaSwiftMark\(index)"
       marked.globals[index].mark = mark
+      marked.globals[index].isReached = reached.contains(global.symbol)
       // What a state holds until the value is computed. No code can read it.
       marked.globals[index].initializer = [makeLiteral("$Builtin.Int64, 0", 999_999)]
       var flag = SilGlobal(
@@ -323,7 +354,8 @@ struct SilLazyGlobals {
       if let refusal { ask.lines.insert("  %16 = builtin \"\(refusal)\"() : $()", at: 1) }
       marked.functions[asks] = ask
       marked.order.append(asks)
-      let readers = accessors.filter { $0.value == global.symbol }.map(\.key)
+      let readers = readers[global.symbol] ?? []
+      for accessor in readers { asked[accessor[...]] = asks }
       if !global.isPrivate, changesOthers(global.symbol, start) {
         for symbol in readers {
           guard let accessor = marked.functions[symbol] else { continue }
@@ -336,12 +368,13 @@ struct SilLazyGlobals {
           marked.firstUses.insert(symbol)
         }
       }
-      for symbol in parsed.order {
-        guard let function = marked.functions[symbol], !function.isGlobalAccessor else { continue }
-        let lines = insert(asks, before: readers, in: function.lines)
-        if lines.count != function.lines.count {
-          marked.functions[symbol] = function.replacing(lines)
-        }
+    }
+    guard !asked.isEmpty else { return marked }
+    for symbol in parsed.order {
+      guard let function = marked.functions[symbol], !function.isGlobalAccessor else { continue }
+      let lines = insert(asked, in: function.lines)
+      if lines.count != function.lines.count {
+        marked.functions[symbol] = function.replacing(lines)
       }
     }
     return marked
@@ -417,21 +450,21 @@ struct SilLazyGlobals {
     """.split(separator: "\n", omittingEmptySubsequences: false)
   }
 
-  /// Puts a call of `asks` in front of each call of the accessors.
-  private func insert(_ asks: String, before accessors: [String], in lines: [Substring])
-    -> [Substring]
-  {
-    var references: [Substring] = []
+  /// Puts a call of what asks for the value in front of each call of an accessor.
+  private func insert(_ asked: [Substring: String], in lines: [Substring]) -> [Substring] {
+    var references: [Substring: String] = [:]
     for line in lines {
-      guard let end = line.range(of: " = function_ref ") else { continue }
-      if accessors.contains(String(line[end.upperBound...].prefix { $0 != " " })) {
-        references.append(line[..<end.lowerBound].drop { $0 == " " })
-      }
+      guard let end = line.range(of: " = function_ref "),
+        let asks = asked[line[end.upperBound...].prefix { $0 != " " }]
+      else { continue }
+      references[line[..<end.lowerBound].drop { $0 == " " }] = asks
     }
     guard !references.isEmpty else { return lines }
     var made: [Substring] = []
     for line in lines {
-      if references.contains(where: { line.contains(" = apply \($0)(") }) {
+      if let call = line.range(of: " = apply "),
+        let asks = references[line[call.upperBound...].prefix { $0 != "(" }]
+      {
         let id = 800_000 + made.count * 2
         made.append("  %\(id) = function_ref \(asks) : $@convention(thin) () -> ()")
         made.append("  %\(id + 1) = apply %\(id)() : $@convention(thin) () -> ()")

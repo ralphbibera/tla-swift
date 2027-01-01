@@ -100,27 +100,27 @@ private func offered(_ module: SilModule, isPublicOnly: Bool) -> [SilFunction] {
     }
     // `@Observable` gives each property such an init, for the inits of the class.
     if function.name.hasSuffix(".init") { return false }
-    if module.isMadeForHashing(function) { return false }
+    guard isGiven(function, in: module), !module.isMadeForHashing(function) else { return false }
     let name = function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
     let plain = name.hasPrefix("static ") ? String(name.dropFirst(7)) : name
     let isListed = [plain, "." + plain].contains {
       module.publicNames.contains(silWithoutArguments($0))
     }
-    if isPublicOnly, !isListed { return false }
-    return isGiven(function, in: module)
+    return !isPublicOnly || isListed
   }
 }
 
 /// Whether the function is in a file that the user gave, when a package has more of them.
-private func isGiven(_ function: SilFunction, in module: SilModule) -> Bool {
-  guard let text = module.givenText else { return true }
-  func mentions(_ word: some StringProtocol) -> Bool {
-    text.range(of: "\\b\(word)\\b", options: .regularExpression) != nil
-  }
-  if let type = owner(function)?.split(separator: ".").last, !mentions(type) { return false }
-  let name = SilTranslator.identifier(
-    function.name.hasSuffix(".getter") ? String(function.name.dropLast(7)) : function.name)
-  return name == "f" || name.hasPrefix("__") || mentions(name)
+func isGiven(_ function: SilFunction, in module: SilModule) -> Bool {
+  let name = function.name.hasSuffix(".getter") ? String(function.name.dropLast(7)) : function.name
+  return isGiven(name, owner: owner(function), in: module)
+}
+
+private func isGiven(_ name: String, owner: String?, in module: SilModule) -> Bool {
+  guard let words = module.givenWords else { return true }
+  if let type = owner?.split(separator: ".").last, !words.contains(type) { return false }
+  let name = SilTranslator.identifier(name)
+  return name == "f" || name.hasPrefix("__") || words.contains(name[...])
 }
 
 /// Whether calls can change what the function reads. The objects of a global constant can change.
@@ -239,14 +239,21 @@ private func findUncalled(_ module: SilModule, _ offered: [SilFunction]) -> [Sil
     }
   }
   let used = globalSymbols(findReachable(offered.map(\.symbol), in: module))
+  var starts: [Substring: SilFunction] = [:]
+  for function in functions {
+    for line in function.lines where line.hasPrefix("  alloc_global ") {
+      let symbol = line.dropFirst(15).prefix { $0 != " " }
+      starts[symbol] = starts[symbol] ?? function
+    }
+  }
   for global in module.globals where !global.isPrivate && !global.name.isEmpty {
+    let path = global.name.hasPrefix("static ") ? global.name.dropFirst(7) : global.name[...]
+    let owner = path.lastIndex(of: ".").map { String(path[..<$0]) }
+    guard isGiven(String(path), owner: owner, in: module) else { continue }
     if global.type.contains(" -> ") {
       found.append(SilUncalledCode("a crash in the closure that \(global.name) holds"))
     }
-    let once = functions.first { function in
-      function.lines.contains { $0.hasPrefix("  alloc_global \(global.symbol) ") }
-    }
-    if let once, !used.contains(global.symbol), mayCrash(once) {
+    if let once = starts[global.symbol[...]], !used.contains(global.symbol), mayCrash(once) {
       found.append(
         SilUncalledCode("a crash in the first value of \(global.name)", name: once.symbol))
     }
@@ -280,11 +287,12 @@ extension SilModule {
         line.contains("_hashValue3for") || line.contains("_rawHashValue4seed")
       }
     }
+    guard function.name.hasSuffix(".hash(into:)") else { return false }
     // The hasher itself is no object of the program.
     let changes = findReachable([function.symbol], in: self).flatMap(\.lines).contains { line in
       line.contains("begin_access [modify] [dynamic]") || line.contains("UnsafeMutablePointer")
     }
-    guard function.name.hasSuffix(".hash(into:)"), !changes else { return false }
+    guard !changes else { return false }
     do { return try !canCrash(function, in: self) } catch { return false }
   }
 }

@@ -38,6 +38,7 @@ final class SilFunction {
   var isThunk = false
   var lines: [Substring] = []
   lazy var blocks: [SilBlock] = parseBlocks(lines)
+  lazy var usesUnsafeCode = lines.contains { $0.contains("Unsafe") }
   lazy var startsChildren = blocks.contains { block in
     block.instructions.contains {
       ($0.name == "builtin" && $0.text.hasPrefix("\"startAsyncLet"))
@@ -182,6 +183,8 @@ struct SilGlobal {
   var isPrivate = false
   /// The variable that says whether the first value is computed, if the model has to know.
   var mark: String?
+  /// Whether the files that the user gave use it.
+  var isReached = true
   var isMark = false
 }
 
@@ -228,8 +231,8 @@ struct SilModule {
   var protectedGlobals: Set<String> = []
   /// Types that more than one declaration has the name of.
   var repeatedTypes: Set<String> = []
-  /// The code that the user gave, when it is only a part of the module.
-  var givenText: String?
+  /// The words in the code that the user gave, when it is only a part of the module.
+  var givenWords: Set<Substring>?
   /// The code of the files that the user gave.
   var sourceText = ""
 }

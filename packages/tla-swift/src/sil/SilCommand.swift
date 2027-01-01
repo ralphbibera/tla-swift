@@ -128,16 +128,26 @@ private func makeSilGroups(
   }
   var program: SilModule
   let firstValues = SilLazyGlobals.Answers()
-  let givenText = Set(build.sources) == Set(paths) ? nil : texts.joined(separator: "\n")
+  let isPart = Set(build.sources) != Set(paths)
+  let givenWords =
+    isPart
+    ? Set(
+      texts.joined(separator: "\n")
+        .split { !($0.isLetter || $0.isNumber || $0 == "_") }) : nil
+  // The order of main.swift and the code of an abstract program decide more than the words say.
+  let isLimited =
+    isPart && abstractFiles.isEmpty
+    && !build.sources.contains { URL(fileURLWithPath: $0).lastPathComponent == "main.swift" }
   func emitGiven(_ build: SilBuild) throws -> SilModule {
     var module = try emitSil(build, in: directory)
-    module.givenText = givenText
+    module.givenWords = givenWords
     module.sourceText = texts.joined(separator: "\n")
     // A variable without a value isn't Swift yet. The model gives these files their first values at
     // the start, in order.
     if !tags.initial.isEmpty { return module }
     let globals = SilLazyGlobals(module)
-    let marked = globals.mark(try globals.find(firstValues), in: module)
+    let marked = globals.mark(
+      try globals.find(firstValues, isLimited: isLimited), in: module, isLimited: isLimited)
     try checkMainFile(build.sources, marked)
     return marked
   }

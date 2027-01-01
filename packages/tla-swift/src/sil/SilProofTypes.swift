@@ -382,8 +382,9 @@ extension SilProofCoverage {
     let type = nominal.name
     let instructions = function.blocks.flatMap(\.instructions)
     let uses = findUses(instructions)
-    let mentions = function.lines.contains { mentionsType(type, $0) }
-    if mentions, function.lines.contains(where: { $0.contains("Unsafe") }) { return true }
+    if function.usesUnsafeCode, function.lines.contains(where: { mentionsType(type, $0) }) {
+      return true
+    }
     func isClosed(_ path: Substring) -> Bool {
       guard let dot = path.lastIndex(of: "."), path[..<dot] == type else { return false }
       return !open.contains(String(path[path.index(after: dot)...]))
