@@ -281,7 +281,8 @@ private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) ->
     { $0.text.split(separator: "$").last.map { silWithoutArguments(String($0)) } }
     .flatMap(module.superclasses))
   return module.order.compactMap { module.functions[$0] }.filter { function in
-    made.contains(String(function.name.dropLast(7))) && isWrittenDeinit(function, in: module)
+    !function.isLibrary && made.contains(String(function.name.dropLast(7)))
+      && isWrittenDeinit(function, in: module)
   }.map(\.name)
 }
 

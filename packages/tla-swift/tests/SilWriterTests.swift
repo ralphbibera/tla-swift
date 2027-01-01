@@ -317,6 +317,19 @@ final class SilWriterTests: XCTestCase {
     }
   }
 
+  func testADeinitOfTheLibraryIsNotNamed() throws {
+    let notes = try silNotes(
+      """
+      struct Shelf {
+        private(set) var items: [Int] = []
+        mutating func fill() { items = Array(sequence(first: 1) { $0 < 3 ? $0 + 1 : nil }) }
+      }
+      /// @always
+      func ok(_ shelf: Shelf) -> Bool { shelf.items.count < 4 }
+      """)
+    XCTAssertFalse(notes.contains { $0.contains(".deinit") }, "\(notes)")
+  }
+
   func testCodeThatOutsideCanNotRunIsNotCalled() throws {
     for writer in [
       "struct Clerk { private func take() { balance = -1 } }",
