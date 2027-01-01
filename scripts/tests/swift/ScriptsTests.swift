@@ -149,6 +149,28 @@ final class ScriptsTests: XCTestCase {
       .uncalled("run(_:)"), "the check started again without it")
   }
 
+  func testAuditSeesWhatAPassNamesAsNotCovered() {
+    let functions = [
+      ("bad.unsafeMutableAddressor", "$s5Audit3bad", [String]()),
+      ("default argument 0 of pay(_:)", "$s5Audit3payA", []),
+      ("use()", "$s5Audit3use", ["$s5Audit5Token"]), ("Token.init(n:)", "$s5Audit5Token", []),
+    ]
+    func name(_ call: String, _ limit: String) -> String? {
+      findNamedLimit(
+        calls: makeSil(main: [call], functions), output: ["NOT COVERED by this result: \(limit)"])
+    }
+    let value = "the first value of bad changes or makes a Till"
+    XCTAssertEqual(name("$s5Audit3bad", value), "the first value of bad ")
+    XCTAssertNil(name("$s5Audit3use", value))
+    XCTAssertNil(name("$s5Audit3bad", "the first value of badge changes or makes a Till"))
+    XCTAssertEqual(
+      name("$s5Audit3payA", "a crash in default argument 0 of pay(_:)"),
+      "default argument 0 of pay(_:)")
+    let ending = "what Token.deinit does, because the checker never runs a deinit"
+    XCTAssertEqual(name("$s5Audit3use", ending), "what Token.deinit does")
+    XCTAssertNil(name("$s5Audit3bad", ending))
+  }
+
   func testAuditCountsInitsAndSubscripts() {
     let functions = [
       ("Box.init()", "$s5Audit3BoxA", [String]()), ("Box.init(steps:)", "$s5Audit3BoxB", []),

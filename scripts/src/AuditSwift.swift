@@ -290,7 +290,8 @@ private func runSingleAuditCase(
     command: checkerCommand, caseFileName: "\(name).swift", in: scratch, timeout: timeout)
   if case .exited(0, _) = checker {
     checker = try confirmPass(
-      checker, output: output, caseFile: caseCopy, sources: sources, in: scratch)
+      checker, output: output, isPassRight: native == .passed, caseFile: caseCopy,
+      sources: sources, in: scratch)
   }
   return AuditCaseResult(
     name: name, native: native, checker: checker,
@@ -310,12 +311,17 @@ func findRefusalMark(_ swiftText: String) throws -> Bool {
 
 /// Checks a pass against the functions that the case calls.
 private func confirmPass(
-  _ checker: AuditCheckerOutcome, output: [String], caseFile: URL, sources: [URL], in scratch: URL
+  _ checker: AuditCheckerOutcome, output: [String], isPassRight: Bool, caseFile: URL,
+  sources: [URL], in scratch: URL
 ) throws -> AuditCheckerOutcome {
   let program = try readSil([caseFile], ["-parse-as-library"], in: scratch)
   let calls = try readSil(sources, [], in: scratch)
   switch findCoverage(program: program, calls: calls, output: output) {
-  case .complete: return checker
+  case .complete:
+    guard !isPassRight, let name = findNamedLimit(calls: calls, output: output) else {
+      return checker
+    }
+    return .refused("the check passes and names \(name)")
   case .uncalled(let name): return .refused("the check passes without a call of \(name)")
   case .undecided(let reason): return .undecided(reason)
   }

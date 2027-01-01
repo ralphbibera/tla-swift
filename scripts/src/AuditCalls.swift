@@ -159,6 +159,30 @@ func findCoverage(program: AuditSil, calls: AuditSil, output: [String]) -> Audit
   return undecided.map(AuditCoverage.undecided) ?? .complete
 }
 
+/// What the `.call` file runs without a call of its own and the output names as not covered: a first
+/// value, a default argument or a deinit.
+func findNamedLimit(calls: AuditSil, output: [String]) -> String? {
+  var seen: Set = ["main", "async_Main"]
+  var pending = Array(seen)
+  var names: [String] = []
+  while let symbol = pending.popLast() {
+    guard let function = calls.functions[symbol] else { continue }
+    let name = plainFunctionName(function.name)
+    if name.hasSuffix(".unsafeMutableAddressor") {
+      names.append("the first value of \(name.dropLast(".unsafeMutableAddressor".count)) ")
+    } else if name.hasPrefix("default argument ") {
+      names.append(name)
+    } else if let start = name.firstRange(of: ".init(") {
+      names.append("what \(name[..<start.lowerBound]).deinit does")
+    }
+    for target in function.references.flatMap(calls.resolve) where seen.insert(target).inserted {
+      pending.append(target)
+    }
+  }
+  let limits = output.filter { $0.hasPrefix("NOT COVERED by this result: ") }
+  return names.sorted().first { name in limits.contains { $0.contains(name) } }
+}
+
 /// What the code of a `.call` file refers to in the program, also in its own functions and in the
 /// default arguments that it leaves out.
 private func findProgramReferences(program: AuditSil, calls: AuditSil) -> [String] {
