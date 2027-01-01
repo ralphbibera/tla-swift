@@ -461,7 +461,8 @@ private let silHarmless: Set<String> = [
   "address_to_pointer", "pointer_to_address", "load", "store", "copy_addr", "destroy_addr",
   "begin_access", "end_access", "store_weak", "init_existential_addr",
   // The same value or object, as another type or with another owner.
-  "upcast", "unchecked_ref_cast", "unchecked_trivial_bit_cast", "convert_function",
+  "upcast", "unchecked_ref_cast", "unchecked_addr_cast", "unchecked_trivial_bit_cast",
+  "convert_function",
   "convert_escape_to_noescape", "thin_to_thick_function", "partial_apply", "mark_dependence",
   "begin_borrow", "end_borrow", "copy_value", "destroy_value", "move_value", "end_init_let_ref",
   "strong_retain", "strong_release", "retain_value", "release_value", "fix_lifetime",
