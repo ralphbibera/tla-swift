@@ -406,6 +406,30 @@ final class APIErrorTests: XCTestCase {
     }
   }
 
+  func testCompileReadsSwiftOnAThreadWithASmallStack() throws {
+    let source = """
+      var n = 0
+      func up() { if n < 3 { n += 1 } }
+      /// @always
+      func isPositive() -> Bool { n >= 0 }
+      """
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let done = expectation(description: "both compiled")
+    let thread = Thread {
+      do {
+        _ = try TLA.compile(source: source, fileName: "Counter.swift")
+        _ = try TLA.compile(files: [file.path])
+      } catch { XCTFail("\(error)") }
+      done.fulfill()
+    }
+    // Less than the 512 KB of a thread that runs async code on macOS.
+    thread.stackSize = 160 * 1024
+    thread.start()
+    wait(for: [done])
+  }
+
   func testCompileReadsSwiftFilesTogether() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

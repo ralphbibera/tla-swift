@@ -266,8 +266,10 @@ public enum TLA {
       }
       do {
         let models = try withSwiftFile(source, url) { file in
-          try compileSilGroups(
-            [file.path], calls: silDefaultCalls, sourceDirectory: url.deletingLastPathComponent())
+          try withLargeStack {
+            try compileSilGroups(
+              [file.path], calls: silDefaultCalls, sourceDirectory: url.deletingLastPathComponent())
+          }
         }
         guard let config else { return makeSpec(models, fileName: fileName, swift: .text(source)) }
         _ = try parseConfig(config)
@@ -320,7 +322,7 @@ public enum TLA {
       throw ApiError.unsupported("compile(files:) takes one or more Swift files")
     }
     do {
-      let models = try compileSilGroups(files, calls: silDefaultCalls)
+      let models = try withLargeStack { try compileSilGroups(files, calls: silDefaultCalls) }
       return makeSpec(models, fileName: first, swift: .files(files))
     } catch let error as SilError {
       throw ApiError.general(error.description)
@@ -471,10 +473,10 @@ public enum TLA {
         let proof =
           switch swift {
           case .text(let source):
-            try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
-              try makeSilProof([$0.path], name: spec.name)
+            try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) { file in
+              try withLargeStack { try makeSilProof([file.path], name: spec.name) }
             }
-          case .files(let files): try makeSilProof(files, name: spec.name)
+          case .files(let files): try withLargeStack { try makeSilProof(files, name: spec.name) }
           }
         notes = proof.notes
         engineOptions.source = proof.source
