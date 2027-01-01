@@ -592,20 +592,9 @@ private func checkSwift(
     writeStderr("TlaTraceError: \(error.message)\n")
     return ExitStatus.error
   }
-  let isDumped = dump != nil || !args.moduleOperators.isEmpty
-  let followed = models.filter { !$0.isStateless }
-  if args.observedTracePath != nil || isDumped, followed.count > 1 {
-    let titles = followed.compactMap(\.title).joined(separator: " and ")
-    throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
-  }
-  if args.observedTracePath != nil {
-    models = [try selectTraced(models)]
-  } else if isDumped, let title = followed.first?.title {
-    for index in models.indices where models[index].isStateless {
-      models[index].fileNotes.append(
-        "-dump and -dumpTrace write nothing about this check: they follow \(title)")
-    }
-  }
+  models = try selectChecks(
+    models, isTraced: args.observedTracePath != nil,
+    isDumped: dump != nil || !args.moduleOperators.isEmpty)
   var statuses: [Int] = []
   for (index, model) in models.enumerated() {
     var folder = directory
@@ -627,28 +616,6 @@ private func checkSwift(
   return statuses.first { $0 != ExitStatus.success } ?? ExitStatus.success
 }
 
-/// The check that a trace can follow, which names the rules of the others.
-private func selectTraced(_ models: [SilModel]) throws -> SilModel {
-  guard var traced = models.first(where: { !$0.isStateless }) else {
-    throw TlaError("--trace follows a state, but the file has no state to check")
-  }
-  traced.fileNotes = models.flatMap(\.fileNotes)
-  for model in models where model.isStateless {
-    let title = model.title ?? ""
-    let rules = model.group.map { ": \($0.names)" } ?? ""
-    traced.fileNotes.append(
-      "NOT COVERED by this result: \(title)\(rules). They have no state to follow, so check them without --trace"
-    )
-    let unwatched = model.watched.subtracting(traced.watched).sorted()
-    if !unwatched.isEmpty {
-      traced.fileNotes.append(
-        "NOT COVERED by this result: an error that these throw: \(unwatched.joined(separator: ", "))"
-      )
-    }
-  }
-  return traced
-}
-
 private func checkModel(
   _ model: SilModel, _ sourceDirectory: String, directory: String?, _ args: SeededArguments,
   _ dump: StateDump?, _ printer: MessagePrinter
@@ -666,35 +633,16 @@ private func checkModel(
   try printStartupBanner(printer, args)
   return try runSwiftModule(
     "Program", (model.module, config),
-    notes: model.fileNotes
-      + (args.mode == .modelCheck
-        ? model.notes
-        : model.notes.map {
-          $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
-        }),
+    notes: model.getShownNotes(
+      isTraced: args.observedTracePath != nil, isRandom: args.mode != .modelCheck),
     modules: model.modules, view: model.view, frame: model.frame,
     sourceDirectory, args, dump, printer
   ) { options, clock in
-    var current = model
-    return try checkSilSearch(
-      options, model: model,
+    try checkSilSearch(
+      options, model: model, calls: args.calls,
       check: { try parallelCheckWithClock($0, clock) },
-      isRestarting: { next, reason in
-        writeStdout("tla-swift starts again \(reason)\n")
-        for note in next.notes where !current.notes.contains(note) { writeStdout("\(note)\n") }
-        current = next
-        if let directory { try write(next, to: directory) }
-      }
-    ) { config in
-      writeStdout(
-        "search: \(silSearchLimit), checking up to \(args.calls ?? silDefaultCalls) calls\n")
-      if let directory {
-        try write(
-          SilModel(
-            module: current.module, config: config, notes: current.notes, modules: current.modules),
-          to: directory)
-      }
-    }
+      onNote: { writeStdout("\($0)\n") },
+      onChange: { if let directory { try write($0, to: directory) } })
   }
 }
 
@@ -722,13 +670,7 @@ private func runSwiftModule(
   if args.isFramePrinted {
     writeStdout(try frame.map { try $0.text(view) } ?? "")
   }
-  for note in notes {
-    // A trace holds its own values, whatever a search would try.
-    let isAboutSearch = ["search:", "tried:", "NOT COVERED by this result: other values of"]
-      .contains(where: note.hasPrefix)
-    if args.observedTracePath != nil && isAboutSearch { continue }
-    writeStdout("\(note)\n")
-  }
+  for note in notes { writeStdout("\(note)\n") }
   let timing = Timing(startTime: tlcOutputNowMs())
   let version = printer.version
   let liveness =

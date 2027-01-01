@@ -514,11 +514,12 @@ struct SilReaderModel {
 
 /// Finds the call that a search failed in, by making the calls of its last state again.
 func findFailedCall(
-  _ options: CheckOptions, _ result: CheckResult, among calls: [SilSearchedCall]
+  _ options: CheckOptions, _ result: CheckResult, in model: SilModel
 ) throws -> (call: SilSearchedCall, text: String)? {
   guard case .text(var source) = options.source, case .text(var config) = options.config,
     result.crashMessage?.contains("Evaluating invariant ") == false
   else { return nil }
+  let calls = model.calls
   for (index, call) in calls.enumerated() { source = call.mark(source, as: index) }
   if let state = result.failure?.trace.last?.state {
     let values = try zip(state.names, state.values).map { "\($0.text) = \(try formatValue($1))" }
@@ -547,15 +548,15 @@ func findFailedCall(
   guard line.hasPrefix("<<"), let index = parts.first.flatMap({ Int($0) }),
     calls.indices.contains(index)
   else { return nil }
-  let values = try showArguments(Array(parts.dropFirst()), of: calls[index], options)
+  let values = try showArguments(Array(parts.dropFirst()), of: calls[index], model.view, options)
   return (calls[index], calls[index].fill(values))
 }
 
 /// The arguments of a call as a trace shows them. The search prints them in TLA+.
 private func showArguments(
-  _ values: [String], of call: SilSearchedCall, _ options: CheckOptions
+  _ values: [String], of call: SilSearchedCall, _ view: SilView?, _ options: CheckOptions
 ) throws -> [String] {
-  guard let view = options.programView, case .text(let config) = options.config, !values.isEmpty
+  guard let view, case .text(let config) = options.config, !values.isEmpty
   else { return values }
   // The program stays out of it, because preparing it would run the code that failed.
   let assigned = config.split(separator: "\n").filter { $0.hasPrefix("CONSTANT") }

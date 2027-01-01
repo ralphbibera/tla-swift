@@ -387,7 +387,7 @@ func checkSilSearch(
     } else if message.contains(silSampleMessage) || message.contains(silSearchLimit) {
       break
     } else if let model = current,
-      let found = try findFailedCall(options, result, among: model.calls),
+      let found = try findFailedCall(options, result, in: model),
       isFinding(message) || found.call.reader != nil
     {
       guard !isFinding(message), !found.call.isRequired, let reader = found.call.reader else {
@@ -410,7 +410,7 @@ func checkSilSearch(
     let loadModule = options.loadModule
     options.source = .text(next.module)
     options.config = .text(limitCalls(next.config))
-    options.programView = next.view
+    if options.programView != nil { options.programView = next.view }
     options.loadModule = { $0 == "Program" ? next.module : try loadModule?($0) }
     current = next
     result = try search()
@@ -425,6 +425,30 @@ func checkSilSearch(
     result.violation = reported.violation
   }
   return result
+}
+
+/// Checks a program and passes on what it says after the start: that it starts again, with which
+/// limits. A configuration that the caller wrote can't be replaced, so that search doesn't restart.
+func checkSilSearch(
+  _ options: CheckOptions, model: SilModel, calls: Int?, hasOwnConfig: Bool = false,
+  check: (CheckOptions) throws -> CheckResult, onNote: (String) -> Void,
+  onChange: (SilModel) throws -> Void = { _ in }
+) throws -> CheckResult {
+  var current = model
+  return try checkSilSearch(
+    options, model: hasOwnConfig ? nil : model, check: check,
+    isRestarting: { next, reason in
+      onNote("tla-swift starts again \(reason)")
+      for note in next.notes where !current.notes.contains(note) { onNote(note) }
+      current = next
+      try onChange(next)
+    }
+  ) { config in
+    onNote("search: \(silSearchLimit), checking up to \(calls ?? silDefaultCalls) calls")
+    try onChange(
+      SilModel(
+        module: current.module, config: config, notes: current.notes, modules: current.modules))
+  }
 }
 
 private let silEndlessMessage = "its calls nest too deeply, as in a recursion without an end"

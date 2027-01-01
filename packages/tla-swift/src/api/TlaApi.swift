@@ -48,6 +48,8 @@ public enum TLA {
     var isSwift: Bool { swift != nil }
     let externalModules: [String: String]
     let model: SilModel?
+    /// Whether the caller wrote the configuration, which the search then keeps.
+    let hasOwnConfig: Bool
     /// The same program for the rules about each other state.
     var others: [CompiledSpec] = []
 
@@ -58,7 +60,8 @@ public enum TLA {
       fileName: String,
       swift: Swift?,
       externalModules: [String: String] = [:],
-      model: SilModel? = nil
+      model: SilModel? = nil,
+      hasOwnConfig: Bool = false
     ) {
       self.name = name
       self.source = source
@@ -67,6 +70,7 @@ public enum TLA {
       self.swift = swift
       self.externalModules = externalModules
       self.model = model
+      self.hasOwnConfig = hasOwnConfig
     }
   }
 
@@ -191,6 +195,9 @@ public enum TLA {
     public let queuedStates: Int
     public let depth: Int
     public let initialStates: InitialStates?
+    /// What a check of Swift code leaves out and takes for granted. Empty for a TLA+ module.
+    // Deviation from tla-ts: compile() computes these lines, and its API drops them.
+    public internal(set) var notes: [String] = []
   }
 
   public enum ProofStatus: String, Sendable, Equatable {
@@ -265,7 +272,7 @@ public enum TLA {
         let models = try withSwiftFile(source, url) { file in
           try withLargeStack {
             try compileSilGroups(
-              [file.path], calls: silDefaultCalls, sourceDirectory: url.deletingLastPathComponent())
+              [file.path], calls: nil, sourceDirectory: url.deletingLastPathComponent())
           }
         }
         guard let config else { return makeSpec(models, fileName: fileName, swift: .text(source)) }
@@ -275,7 +282,7 @@ public enum TLA {
         }
         return CompiledSpec(
           name: "Program", source: model.module, config: config, fileName: fileName,
-          swift: .text(source), externalModules: model.modules)
+          swift: .text(source), externalModules: model.modules, model: model, hasOwnConfig: true)
       } catch let error as SilError {
         throw ApiError.general(error.description)
       } catch let error as ApiError {
@@ -318,7 +325,7 @@ public enum TLA {
       throw ApiError.unsupported("compile(files:) takes one or more Swift files")
     }
     do {
-      let models = try withLargeStack { try compileSilGroups(files, calls: silDefaultCalls) }
+      let models = try withLargeStack { try compileSilGroups(files, calls: nil) }
       return makeSpec(models, fileName: first, swift: .files(files))
     } catch let error as SilError {
       throw ApiError.general(error.description)
@@ -379,25 +386,59 @@ public enum TLA {
   // Single-threaded engine checks share process-global registries when isEngineMultiThreaded() is false.
   private static let apiCheckLock = NSLock()
 
-  /// Checks each state of a Swift file in turn, and stops at the first failure.
+  /// Checks each state of a Swift file in turn, and returns the first failure.
   public static func check(
     _ spec: CompiledSpec, options: CheckOptions = CheckOptions()
   ) -> CheckResult {
-    guard !spec.others.isEmpty else { return checkOne(spec, options) }
-    guard options.trace == nil else {
-      return makeFailure("a trace follows one state, but the rules are about several")
+    let specs: [CompiledSpec]
+    do { specs = try selectSpecs(spec, trace: options.trace) } catch {
+      return makeFailure(describeCheckError(error))
     }
-    var results: [CheckResult] = []
-    for one in [spec] + spec.others {
-      let result = checkOne(one, options)
-      if result.status != .success { return result }
-      results.append(result)
+    let results = specs.map { checkOne($0, options) }
+    let notes = results.flatMap(\.notes)
+    if var first = results.first(where: { $0.status != .success }) ?? results.first,
+      results.count == 1 || first.status != .success
+    {
+      first.notes = notes
+      return first
     }
     return CheckResult(
       mismatch: nil, status: .success, violation: nil, failure: nil,
       generatedStates: results.reduce(0) { $0 + $1.generatedStates },
       distinctStates: results.reduce(0) { $0 + $1.distinctStates }, queuedStates: 0,
-      depth: results.map(\.depth).max() ?? 0, initialStates: nil)
+      depth: results.map(\.depth).max() ?? 0, initialStates: nil, notes: notes)
+  }
+
+  /// The checks of a program. A trace needs the program compiled for its values, and has one check.
+  private static func selectSpecs(_ spec: CompiledSpec, trace: String?) throws -> [CompiledSpec] {
+    guard let trace, let swift = spec.swift else { return [spec] + spec.others }
+    let steps = try parseObservedTrace(trace, "trace")
+    let models =
+      switch swift {
+      case .text(let source):
+        try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) { file in
+          try withLargeStack {
+            try compileSilGroups(
+              [file.path], calls: nil,
+              sourceDirectory: URL(fileURLWithPath: spec.fileName).deletingLastPathComponent(),
+              trace: steps)
+          }
+        }
+      case .files(let files):
+        try withLargeStack { try compileSilGroups(files, calls: nil, trace: steps) }
+      }
+    return try selectChecks(models, isTraced: true, isDumped: false).map { model in
+      CompiledSpec(
+        name: spec.name, source: model.module,
+        config: spec.hasOwnConfig ? spec.config : model.config,
+        fileName: spec.fileName, swift: swift, externalModules: model.modules, model: model,
+        hasOwnConfig: spec.hasOwnConfig)
+    }
+  }
+
+  private static func describeCheckError(_ error: any Error) -> String {
+    (error as? TlaTraceError)?.message ?? (error as? SilError)?.description
+      ?? describeEngineError(error)
   }
 
   private static func makeFailure(
@@ -412,6 +453,12 @@ public enum TLA {
 
   private static func checkOne(_ spec: CompiledSpec, _ options: CheckOptions) -> CheckResult {
     var engineOptions = engineMakeCheckOptions(spec, options)
+    var notes =
+      spec.model?.getShownNotes(isTraced: options.trace != nil).filter(isLimitNote) ?? []
+    engineOptions.onPrint = { text in
+      if let note = getPrintedNote(text), spec.isSwift { notes.append(note) }
+      (options.onPrint ?? logStdout)(text)
+    }
     let onProgress = options.onProgress
     if let onProgress {
       engineOptions.onProgress = { progress in
@@ -422,7 +469,7 @@ public enum TLA {
     }
     let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
     do {
-      let converted = try withLargeStack {
+      var converted = try withLargeStack {
         apiCheckLock.lock()
         defer {
           _ = resetStringOrder()
@@ -430,10 +477,14 @@ public enum TLA {
         }
         if let trace = options.trace {
           engineOptions.allowsWideIntegers = spec.isSwift
+          engineOptions.programView = spec.model?.view
           return try convertTraceResult(
             validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
         }
-        return convertResult(try engineCheck(engineOptions, clock: clock, spec: spec))
+        return convertResult(
+          try engineCheck(engineOptions, clock: clock, spec: spec) {
+            if isLimitNote($0) { notes.append($0) }
+          })
       }
       if let onProgress, options.isContinued != true, let violation = converted.violation {
         onProgress(
@@ -447,11 +498,14 @@ public enum TLA {
           )
         )
       }
+      converted.notes = notes
       return converted
-    } catch let error as TlaError {
-      return makeFailure(describeEngineError(error), exitCode: getErrorExitCode(error))
     } catch {
-      return makeFailure((error as? TlaTraceError)?.message ?? String(describing: error))
+      var failure = makeFailure(
+        describeCheckError(error),
+        exitCode: (error as? TlaError).map(getErrorExitCode) ?? ExitStatus.error)
+      failure.notes = notes
+      return failure
     }
   }
 
@@ -520,15 +574,17 @@ private func engineFormatValue(_ value: Value) -> String {
 }
 
 private func engineCheck(
-  _ options: CheckOptions, clock: Clock, spec: TLA.CompiledSpec
+  _ options: CheckOptions, clock: Clock, spec: TLA.CompiledSpec, onNote: (String) -> Void
 ) throws -> CheckResult {
   var checkOptions = options
   checkOptions.allowsWideIntegers = spec.isSwift
-  if spec.isSwift {
+  func check(_ options: CheckOptions) throws -> CheckResult {
+    try checkSequentially(options, clock.now(), clock)
+  }
+  if let model = spec.model {
     return try checkSilSearch(
-      checkOptions, model: spec.model,
-      check: { try checkSequentially($0, clock.now(), clock) },
-      bounded: { _ in })
+      checkOptions, model: model, calls: nil, hasOwnConfig: spec.hasOwnConfig, check: check,
+      onNote: onNote)
   }
   return try checkSequentially(checkOptions, clock.now(), clock)
 }

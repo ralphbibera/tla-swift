@@ -3435,7 +3435,7 @@ func makeSilModel(
       body.append("\(name) == [][\(instance)!Next]_\(map)")
       config += "INVARIANT \(name)_init\nPROPERTY \(name)\n"
       refinementNotes.append(
-        "\(name): each step must be a step of \(program.file) or change nothing there")
+        "\(name): each step must be a step of \(program.file)\(silStepNoteEnd)")
       refinementNotes += target.notes
       if !program.tags.rules.isEmpty || !program.tags.neverThrowing.isEmpty {
         // Deviation from tla-ts: an abstract program isn't searched, so it can have endless states.

@@ -1,6 +1,7 @@
 import Foundation
 
 let silCommandName = "sil"
+let silStepNoteEnd = " or change nothing there"
 let silDefaultCalls = 6
 /// The most calls of each async function at once, as in tla-ts.
 let silDefaultSlots = 2
@@ -245,6 +246,80 @@ func compileSilGroups(
     }
     return models
   }
+}
+
+/// The checks that a trace or a dump can follow, or all of them. A trace leaves out the ones without state.
+func selectChecks(_ models: [SilModel], isTraced: Bool, isDumped: Bool) throws -> [SilModel] {
+  let followed = models.filter { !$0.isStateless }
+  if isTraced || isDumped, followed.count > 1 {
+    let titles = followed.compactMap(\.title).joined(separator: " and ")
+    throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
+  }
+  if isTraced { return [try selectTraced(models)] }
+  guard isDumped, let title = followed.first?.title else { return models }
+  var models = models
+  for index in models.indices where models[index].isStateless {
+    models[index].fileNotes.append(
+      "-dump and -dumpTrace write nothing about this check: they follow \(title)")
+  }
+  return models
+}
+
+/// The check that a trace can follow, which names the rules of the others.
+private func selectTraced(_ models: [SilModel]) throws -> SilModel {
+  guard var traced = models.first(where: { !$0.isStateless }) else {
+    throw TlaError("--trace follows a state, but the file has no state to check")
+  }
+  traced.fileNotes = models.flatMap(\.fileNotes)
+  for model in models where model.isStateless {
+    let title = model.title ?? ""
+    let rules = model.group.map { ": \($0.names)" } ?? ""
+    traced.fileNotes.append(
+      "NOT COVERED by this result: \(title)\(rules). They have no state to follow, so check them without --trace"
+    )
+    let unwatched = model.watched.subtracting(traced.watched).sorted()
+    if !unwatched.isEmpty {
+      traced.fileNotes.append(
+        "NOT COVERED by this result: an error that these throw: \(unwatched.joined(separator: ", "))"
+      )
+    }
+  }
+  return traced
+}
+
+extension SilModel {
+  /// The lines that a check prints before it starts.
+  func getShownNotes(isTraced: Bool, isRandom: Bool = false) -> [String] {
+    fileNotes
+      + notes.compactMap { note in
+        // A trace holds its own values, whatever a search would try.
+        let isAboutSearch = ["search:", "tried:", "NOT COVERED by this result: other values of"]
+          .contains(where: note.hasPrefix)
+        if isTraced && isAboutSearch { return nil }
+        return isRandom && note.hasPrefix("search:")
+          ? "search: random runs, which can miss reachable states" : note
+      }
+  }
+}
+
+/// Whether a line of a check says what the result leaves out or takes for granted. This lists the
+/// lines that only describe the program, so a new line counts until it is added here.
+func isLimitNote(_ note: String) -> Bool {
+  let descriptions = [
+    "state: ", "actions: ", "actions of ", "starts: ", "rules: ", "search: all reachable states",
+    "starts from a value of every case", "called in every state to find a crash: ",
+    "called with each value tried to find a crash: ",
+    "not called because nothing in them can crash: ",
+    "an error that these throw fails the check: ", "\(silLeakRule): ", "\(silOrderRule): ",
+  ]
+  if note.hasPrefix("rules: none") { return true }
+  return !descriptions.contains(where: note.hasPrefix) && !note.hasSuffix(silStepNoteEnd)
+}
+
+/// The note in a line that the search itself prints, when the values of a check turn out to say nothing.
+func getPrintedNote(_ text: String) -> String? {
+  guard text.hasPrefix("\"NOT COVERED by this result: "), text.hasSuffix("\"") else { return nil }
+  return String(text.dropFirst().dropLast())
 }
 
 /// Says which loop invariants none of the checks of a file tests.
