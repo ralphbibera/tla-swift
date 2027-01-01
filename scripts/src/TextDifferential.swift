@@ -67,11 +67,25 @@ private let indexOperations = [
   "inserting(a, c, I)", "inserting(a, b, I)", "removing(a, I)", "cutting(a, I, J)",
   "replacing(a, I, J, b)", "linesOf(a)", "byte(a, a.utf8.index(before: at(a, J)))",
   "String(a.utf8[at(a, S)..<at(a, T)]) ?? \"none\"",
+  "a.firstIndex(where: { $0 == c }).map { byte(a, $0) } ?? -1",
+  "a.lastIndex(where: { $0 == c }).map { String(a[$0...]) } ?? \"none\"",
+]
+
+/// X is a number of Characters of b, and its index goes to the start of a scalar of a.
+private let strangeOperations = [
+  "String(a[step(b, X)])", "String(a[step(b, X)...])", "String(a[..<step(b, X)])",
+  "byte(a, a.index(after: step(b, X)))", "byte(a, a.index(step(b, X), offsetBy: 0))",
+  "a.distance(from: step(b, X), to: a.endIndex)", "Int(a.utf8[step(b, X)])",
+  "a.index(a.startIndex, offsetBy: 1, limitedBy: step(b, X)).map { byte(a, $0) } ?? -1",
+  "inserting(a, c, step(b, X))", "step(b, X) == at(a, 1)", "step(b, X) < a.endIndex",
 ]
 
 private let indexHelpers = """
   func at(_ text: String, _ byte: Int) -> String.Index {
     text.utf8.index(text.utf8.startIndex, offsetBy: byte)
+  }
+  func step(_ text: String, _ count: Int) -> String.Index {
+    text.index(text.startIndex, offsetBy: count)
   }
   func byte(_ text: String, _ index: String.Index) -> Int {
     var place = text.utf8.startIndex
@@ -83,8 +97,11 @@ private let indexHelpers = """
     return count
   }
   func inserting(_ text: String, _ one: Character, _ byte: Int) -> String {
+    inserting(text, one, at(text, byte))
+  }
+  func inserting(_ text: String, _ one: Character, _ place: String.Index) -> String {
     var made = text
-    made.insert(one, at: at(made, byte))
+    made.insert(one, at: place)
     return made
   }
   func inserting(_ text: String, _ other: String, _ byte: Int) -> String {
@@ -237,10 +254,25 @@ private func placeBytes(
   let index = left.utf8.index(left.startIndex, offsetBy: first)
   let before = left.distance(from: left.startIndex, to: index)
   let move = random.integer(in: -before...(left.count - before))
+  // Swift makes text that isn't valid from any other place.
+  var place = right.startIndex
+  var strange: [Int] = []
+  for (count, character) in right.enumerated() {
+    let start = right.utf8.distance(from: right.startIndex, to: place)
+    let end = start + character.utf8.count
+    if end <= size, findScalar(start) == start, end == size || findScalar(end) == end {
+      strange.append(count)
+    }
+    place = right.index(after: place)
+  }
   let places = [
     "I": first, "J": max(last, 1), "K": random.integer(in: 0...most), "D": move,
     "S": findScalar(first), "T": findScalar(last),
   ]
+  if !strange.isEmpty, random.fraction() < 0.4 {
+    let count = random.choice(strange)
+    return random.choice(strangeOperations).replacing("X", with: String(count))
+  }
   return operation.replacing(#/\b[IJKDST]\b/#) { places[String($0.output)].map(String.init) ?? "" }
 }
 
@@ -254,7 +286,7 @@ extension String {
 private func makeStart(_ cases: [TextCase]) -> String {
   let used = cases.flatMap(\.operations).joined()
   let start = used.contains("format:") ? "import Foundation\n" : ""
-  let usesIndexes = ["at(a,", "ndex", "linesOf("].contains { used.contains($0) }
+  let usesIndexes = ["at(a,", "ndex", "linesOf(", "step("].contains { used.contains($0) }
   return start + helpers + (usesIndexes ? indexHelpers : "")
 }
 
@@ -308,6 +340,7 @@ private func emptyType(_ operation: String) -> String {
 private let refusals = [
   "tla-swift can't count the Characters", "tla-swift can't model the String",
   "String(format:) with U+FEFF", "tla-swift can't model the bytes of a String that isn't",
+  "tla-swift can't model an index that comes from other text",
 ]
 
 /// Compares `count` cases of random text with Swift that is compiled for this machine.
