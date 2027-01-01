@@ -6,7 +6,7 @@ import Foundation
 let silEmptyArray = "@_swiftEmptyArrayStorage"
 /// How the names of the storage of empty arrays, sets and dictionaries start.
 let silEmptyStorage = "@_swiftEmpty"
-private let silNewLock = "@$sSo6NSLockCABycfC"
+let silNewLock = "@$sSo6NSLockCABycfC"
 private let silLockTake = "@NSLock.lock"
 private let silLockLeave = "@NSLock.unlock"
 
@@ -236,6 +236,8 @@ final class SilTranslator {
   let module: SilModule
   private(set) var usesLocks = false
   private(set) var triesLocks = false
+  /// The fields of the global variables that the translated code reads or writes.
+  fileprivate(set) var addressedGlobals: Set<String> = []
   private(set) var usesWeak = false
   private(set) var sleeps = false
   private(set) var readsCancellation = false
@@ -2257,6 +2259,7 @@ final class SilTranslator {
         guard !symbol.hasPrefix(silEmptyStorage) else {
           throw fail("the storage of a set or dictionary is not translated yet")
         }
+        owner.addressedGlobals.insert(owner.globalField(symbol))
         symbols[id] = .address(Place(root: "g", steps: [.field(owner.globalField(symbol))]))
       case "pointer_to_address":
         guard case .value(let pointer) = try symbol(ids[0]) else {
@@ -3266,6 +3269,7 @@ final class SilTranslator {
           })
         else { throw fail("global \(target.name)") }
         let field = owner.globalField(String(global.text.prefix { $0 != " " }))
+        owner.addressedGlobals.insert(field)
         symbols[instruction.results.first ?? -1] = .address(
           Place(root: "g", steps: [.field(field)]))
         return

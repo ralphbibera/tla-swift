@@ -35,33 +35,53 @@ struct SilLazyGlobals {
     globals = module.globals.filter { found[$0.symbol] != nil && $0.initializer.isEmpty }
   }
 
-  /// The other variables that the first value of a global reaches.
-  private func needs(_ global: SilGlobal) -> [SilGlobal] {
-    guard let start = starts[global.symbol] else { return [] }
-    let used = globalSymbols(findReachable([start.symbol], in: module))
-    return module.globals.filter {
-      used.contains($0.symbol) && $0.symbol != global.symbol && isSilVariable($0)
+  /// What the code for a first value reaches, up to the other variables that it uses.
+  private struct Code {
+    var functions: [SilFunction] = []
+    /// The variables that it uses. Its own is one of them only if code asks for that value.
+    var used: Set<String> = []
+  }
+
+  private func read(_ global: SilGlobal) -> Code {
+    var code = Code()
+    guard let start = starts[global.symbol] else { return code }
+    var seen: Set<String> = []
+    var pending = [start.symbol]
+    while let symbol = pending.popLast() {
+      guard seen.insert(symbol).inserted else { continue }
+      if let other = accessors[symbol] {
+        code.used.insert(other)
+        continue
+      }
+      guard !module.isDescribed(symbol), let function = module.functions[symbol] else { continue }
+      code.functions.append(function)
+      let own = function.symbol == start.symbol ? [global.symbol] : []
+      code.used.formUnion(globalSymbols([function]).subtracting(own))
+      pending += module.references(function)
     }
+    return code
   }
 
   /// The variables whose first value depends on when it is computed, changes something or can trap.
   /// What can't be decided is one of them.
   func find(_ answers: Answers) throws -> Set<String> {
     var lazy: Set<String> = []
-    var order: [SilGlobal] = []
+    var order: [(global: SilGlobal, code: Code)] = []
+    var done: Set<String> = []
     var open: Set<String> = []
+    let bySymbol = Dictionary(globals.map { ($0.symbol, $0) }) { first, _ in first }
     func visit(_ global: SilGlobal) {
-      guard !order.contains(where: { $0.symbol == global.symbol }) else { return }
+      guard !done.contains(global.symbol) else { return }
       guard open.insert(global.symbol).inserted else {
         lazy.insert(global.symbol)
         return
       }
-      let needed = needs(global)
-      for other in needed where starts[other.symbol] != nil && other.initializer.isEmpty {
-        visit(other)
+      let code = read(global)
+      for symbol in code.used.sorted() {
+        if let other = bySymbol[symbol] { visit(other) }
       }
-      if needed.contains(where: { lazy.contains($0.symbol) }) { lazy.insert(global.symbol) }
-      order.append(global)
+      done.insert(global.symbol)
+      order.append((global, code))
     }
     for global in globals { visit(global) }
     for global in globals {
@@ -69,115 +89,141 @@ struct SilLazyGlobals {
         lazy.insert(global.symbol)
       }
     }
-    var unknown: [(global: SilGlobal, key: String)] = []
-    for global in order where !lazy.contains(global.symbol) {
+    // A variable comes after those that its value uses.
+    for (global, code) in order where !lazy.contains(global.symbol) {
       let reached = findReachable([starts[global.symbol]?.symbol ?? ""], in: module)
       let key = global.symbol + reached.flatMap(\.lines).joined(separator: "\n")
-      if let isLazy = answers.known[key] {
-        if isLazy { lazy.insert(global.symbol) }
+      let isLazy: Bool
+      if let known = answers.known[key] {
+        isLazy = known
       } else {
-        unknown.append((global, key))
+        let hasFixedInputs = code.used.isDisjoint(with: lazy) && self.hasFixedInputs(code)
+        isLazy = try !hasFixedInputs || !ends(global, code)
       }
-    }
-    for (global, key) in unknown {
-      // A variable that needs one with a mark has to ask for it, which changes the state.
-      let isLazy =
-        try needs(global).contains { lazy.contains($0.symbol) } || !isIndependent(global)
       answers.known[key] = isLazy
       if isLazy { lazy.insert(global.symbol) }
     }
     return lazy
   }
 
-  /// Runs the code for the first value with an unusable value in each variable and object that it can
-  /// reach: two texts and two numbers in turn. Nothing that it reads can change if it finishes with
-  /// the same value each time, and it leaves everything else as it was.
-  private func isIndependent(_ global: SilGlobal) throws -> Bool {
+  /// Whether the code reads and writes nothing that can change: no variable, and no object that is
+  /// there before. It then does the same whenever it runs.
+  private func hasFixedInputs(_ code: Code) -> Bool {
+    let known = Set(module.globals.map(\.symbol))
+    guard
+      code.used.allSatisfy({
+        known.contains($0) || $0.hasPrefix(silEmptyStorage) || $0 == silEmptyArray
+      })
+    else { return false }
+    var held: Set<String> = []
+    for global in module.globals where code.used.contains(global.symbol) && isSilVariable(global) {
+      guard global.isConstant, let classes = findClasses(in: global.type) else { return false }
+      held.formUnion(classes)
+    }
+    if held.isEmpty { return true }
+    // It can keep an object of a constant, and not look into one.
+    return code.functions.flatMap(\.blocks).flatMap(\.instructions).allSatisfy { instruction in
+      switch instruction.name {
+      case "ref_element_addr":
+        guard let mark = instruction.text.range(of: "#"),
+          let dot = instruction.text.range(of: ".", options: .backwards),
+          mark.upperBound < dot.lowerBound
+        else { return false }
+        return !held.contains(String(instruction.text[mark.upperBound..<dot.lowerBound]))
+      case "function_ref":
+        let name = module.libraryName(String(instruction.text.prefix { $0 != " " }))
+        return !silUsesPointers(name) && name != silNewLock && SilObservation.access(name) == nil
+      case "ref_tail_addr", "load_weak", "load_unowned", "objc_method", "open_existential_ref",
+        "unmanaged_to_ref", "raw_pointer_to_ref":
+        return false
+      default: return true
+      }
+    }
+  }
+
+  /// The classes whose objects a value can hold. Nil if it can hold something else that changes, or
+  /// something that this can't see.
+  private func findClasses(in text: String, within: Set<String> = []) -> Set<String>? {
+    let type = canonicalType(String(text.drop { $0 == "$" }))
+    if !module.nominals.canHoldObjects(type) || within.contains(type) { return [] }
+    func find(_ types: [String]) -> Set<String>? {
+      var found: Set<String> = []
+      for inside in types {
+        guard let classes = findClasses(in: inside, within: within.union([type])) else {
+          return nil
+        }
+        found.formUnion(classes)
+      }
+      return found
+    }
+    let wrappers = ["Array<", "Set<", "Dictionary<", "Optional<"]
+    if wrappers.contains(where: type.hasPrefix), type.hasSuffix(">") {
+      return find(silArguments(type))
+    }
+    guard let nominal = module.nominals[type], !nominal.isForeign else { return nil }
+    if nominal.kind == .object {
+      return Set(module.subclasses(type)).union(module.superclasses(type)).union([type])
+    }
+    return find(nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload))
+  }
+
+  /// Runs the code once, if its translation agrees. Its inputs are fixed, so it traps or ends each time as it does here.
+  private func ends(_ global: SilGlobal, _ code: Code) throws -> Bool {
     let translator = SilTranslator(module)
-    guard let start = starts[global.symbol] else { return true }
-    let needed = needs(global)
-    // What a Mutex holds can change, also in a constant.
-    if needed.contains(where: { holdsMutex($0.type) }) { return false }
-    let constants: [SilStart]
+    guard let start = starts[global.symbol] else { return false }
+    let needed: [SilStart]
     do {
-      constants = try findGlobalStarts(
-        Set(needed.filter(\.isConstant).map(\.symbol)), in: module, translator)
-      for function in constants.map(\.function) + [start] {
+      let used = module.globals.filter { code.used.contains($0.symbol) && isSilVariable($0) }
+      needed = try findGlobalStarts(Set(used.map(\.symbol)), in: module, translator)
+      for function in needed.map(\.function) + [start] {
         _ = translator.operatorName(function.symbol)
       }
       try translator.translateReachable()
     } catch is SilError { return false }
-    guard !translator.usesOrder, translator.unmodeled.isEmpty else { return false }
-    func check(_ unusable: String) -> String {
-      func empty(_ type: String) -> String {
-        isSilMutex(type) ? translator.initialValue(type) : "0"
-      }
-      func call(_ function: SilFunction, _ memory: String, _ heap: String) -> String {
-        var values = function.symbol.hasPrefix("@init ") ? [] : ["0"]
-        if translator.usesGlobals(function.symbol) { values.append(memory) }
-        if translator.usesHeap(function.symbol) { values.append(heap) }
-        let name = translator.operatorName(function.symbol)
-        return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
-      }
-      let fields = ([global] + needed).map { one in
-        // Its own place is empty before, as it is for the constants.
-        let isEmpty = one.isConstant || one.symbol == global.symbol
-        return
-          "\(translator.globalField(one.symbol)) |-> \(isEmpty ? empty(one.type) : unusable)"
-      }
-      var text = "LET g0 == [\(fields.joined(separator: ", "))]\n  h0 == <<>>\n"
-      for (index, one) in constants.enumerated() {
-        let (memory, heap) = ("g\(index)", "h\(index)")
-        text += "  s\(index) == \(call(one.function, memory, heap))\n"
-        let isStatic = one.function.symbol.hasPrefix("@init ")
-        text +=
-          "  g\(index + 1) == "
-          + (isStatic ? "[\(memory) EXCEPT !.\(one.field) = s\(index).r]" : "s\(index).g") + "\n"
-        text +=
-          "  h\(index + 1) == "
-          + (!isStatic && translator.usesHeap(one.function.symbol) ? "s\(index).h" : heap) + "\n"
-      }
-      let heap = "h\(constants.count)"
-      // A constant can reach a variable without reading it, and then that has a value here.
-      let hidden = needed.filter { !$0.isConstant }.map {
-        ", !.\(translator.globalField($0.symbol)) = \(unusable)"
-      }
-      let memory = "before"
-      text +=
-        "  before == [g\(constants.count) EXCEPT !.\(translator.globalField(global.symbol)) = "
-      text += "\(empty(global.type))\(hidden.joined())]\n"
-      let field = translator.globalField(global.symbol)
-      text += "  objects == [silId \\in DOMAIN \(heap) |-> \(unusable)]\n"
-      text += "  done == \(call(start, memory, "objects"))\n"
-      let usesHeap = translator.usesHeap(start.symbol)
-      text += "  made == \(usesHeap ? "done.h" : "objects")\n"
-      text +=
-        "IN IF done.k = \"ret\" /\\ [done.g EXCEPT !.\(field) = \(memory).\(field)] = \(memory)"
-      text += " /\\ Len(made) >= Len(objects) /\\ SubSeq(made, 1, Len(objects)) = objects\n"
-      text += "  THEN <<done.g.\(field), SubSeq(made, Len(objects) + 1, Len(made))>>"
-      text += " ELSE Assert(FALSE, \"changes the state\")"
-      return text
+    guard !translator.usesOrder, translator.unmodeled.isEmpty, !translator.readsCancellation,
+      !translator.choosesSystem, !translator.usesWeak, !translator.usesTasks(start.symbol)
+    else { return false }
+    // The library can call code that the instructions don't show, such as an == of the program. The
+    // translation has all of it, and says which variables it addresses.
+    let others = module.globals.filter {
+      !$0.isConstant && $0.symbol != global.symbol && isSilVariable($0)
     }
+    if others.contains(where: {
+      translator.addressedGlobals.contains(translator.globalField($0.symbol))
+    }) {
+      return false
+    }
+    func call(_ function: SilFunction, _ memory: String, _ heap: String) -> String {
+      var values = function.symbol.hasPrefix("@init ") ? [] : ["0"]
+      if translator.usesGlobals(function.symbol) { values.append(memory) }
+      if translator.usesHeap(function.symbol) { values.append(heap) }
+      let name = translator.operatorName(function.symbol)
+      return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
+    }
+    let places = Set([translator.globalField(global.symbol)] + needed.map(\.field))
+    let fields = module.globals.compactMap { one -> String? in
+      let field = translator.globalField(one.symbol)
+      guard places.contains(field) else { return nil }
+      return "\(field) |-> \(isSilMutex(one.type) ? translator.initialValue(one.type) : "0")"
+    }
+    var text = "LET g0 == [\(fields.joined(separator: ", "))]\n  h0 == <<>>\n"
+    for (index, one) in needed.enumerated() {
+      let (memory, heap) = ("g\(index)", "h\(index)")
+      text += "  s\(index) == \(call(one.function, memory, heap))\n"
+      let isStatic = one.function.symbol.hasPrefix("@init ")
+      let changed =
+        isStatic ? "[\(memory) EXCEPT !.\(one.field) = s\(index).r]" : "s\(index).g"
+      let usesHeap = !isStatic && translator.usesHeap(one.function.symbol)
+      text += "  g\(index + 1) == \(changed)\n"
+      text += "  h\(index + 1) == \(usesHeap ? "s\(index).h" : heap)\n"
+    }
+    let done = call(start, "g\(needed.count)", "h\(needed.count)")
     var source = "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n"
     source += "VARIABLE silNothing\nInit == silNothing = 0\nNext == UNCHANGED silNothing\n"
     source += "SilTrap(message) == Assert(FALSE, message)\nSilStrings == {\"\"}\n"
     source += (translator.declarations + translator.definitions).joined(separator: "\n\n")
-    // A kind of value that one of them could pass for, such as the length of a text, is no number.
-    let unusable = ["\"silUnusable\"", "\"silUseless\"", "-7001", "-7002"]
-    for (index, value) in unusable.enumerated() {
-      source += "\n\nSilFirst\(index)(silChoice) ==\n  \(check(value))"
-    }
-    source += "\n\nSilIsSame(silChoice) ==\n  /\\ "
-    source += (1..<unusable.count).map { "SilFirst0(silChoice) = SilFirst\($0)(silChoice)" }
-      .joined(separator: "\n  /\\ ")
-    source += "\n====\n"
+    source += "\n\nSilEnds(silChoice) ==\n  \(text)IN \(done).k = \"ret\"\n====\n"
     return holds(source)
-  }
-
-  private func holdsMutex(_ type: String, _ depth: Int = 0) -> Bool {
-    let name = String(type.drop { $0 == "$" })
-    if isSilMutex(name) || depth > 8 { return true }
-    return (module.nominals[name]?.fields ?? []).contains { holdsMutex($0.type, depth + 1) }
   }
 
   /// Whether an operator of the module is true. False also when it fails.
@@ -195,7 +241,7 @@ struct SilLazyGlobals {
     do {
       let prepared = try prepareSearch(options, getCheckerConfigStrings(0))
       let call = Expression(kind: .apply, location: searchStart)
-      call.operatorName = getRootKey("SilIsSame", prepared.environment)
+      call.operatorName = getRootKey("SilEnds", prepared.environment)
       let one = Expression(kind: .number, location: searchStart)
       one.value = 1
       call.args = [one]
