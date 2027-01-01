@@ -277,13 +277,20 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
   return found
 }
 
-/// The deinits with code of their own, for the classes that these functions make. Those of
-/// subclasses call the one of the superclass.
+/// The deinits with code of their own, for the classes and the structs that can't be copied that
+/// these functions make. Those of subclasses call the one of the superclass.
 private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) -> [String] {
   let made = Set(
-    functions.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "alloc_ref" }.compactMap
-    { $0.text.split(separator: "$").last.map { silWithoutArguments(String($0)) } }
-    .flatMap(module.superclasses))
+    functions.flatMap(\.blocks).flatMap(\.instructions).compactMap { instruction -> String? in
+      switch instruction.name {
+      case "alloc_ref":
+        return instruction.text.split(separator: "$").last.map { silWithoutArguments(String($0)) }
+      case "struct":
+        let type = silWithoutArguments(String(instruction.text.dropFirst()))
+        return String(type.prefix { $0 != " " })
+      default: return nil
+      }
+    }.flatMap(module.superclasses))
   return module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isLibrary && made.contains(String(function.name.dropLast(7)))
       && isWrittenDeinit(function, in: module)

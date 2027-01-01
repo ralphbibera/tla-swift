@@ -433,6 +433,34 @@ final class SilWriterTests: XCTestCase {
     XCTAssertEqual(try check(source, for: "the first value of bad"), .named)
   }
 
+  func testTheDeinitOfAValueThatCanNotBeCopiedIsNamed() throws {
+    for declared in [
+      "struct Token: ~Copyable { let n: Int; deinit { CODE } }"
+    ] {
+      for code in ["precondition(zero() == 1)", "print(1 / zero())", "count = 5"] {
+        let source = """
+          nonisolated(unsafe) var count = 0
+          private func zero() -> Int { [Int]().count }
+          \(declared.replacingOccurrences(of: "CODE", with: code))
+          struct Shelf {
+            private(set) var n = 0
+            mutating func add() { _ = Token(n: 1); n = 1 }
+          }
+          /// @always
+          func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
+          """
+        XCTAssertEqual(try check(source, for: "Token.deinit").rawValue, "named", source)
+      }
+    }
+    let quiet = """
+      struct Token: ~Copyable { let n: Int }
+      struct Shelf { private(set) var n = 0; mutating func add() { let t = Token(n: 1); n = t.n } }
+      /// @always
+      func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
+      """
+    XCTAssertFalse(try silNotes(quiet).contains { $0.contains(".deinit") })
+  }
+
   func testADeinitThatWritesThroughAMethodIsNamed() throws {
     func program(_ code: String) -> String {
       """
