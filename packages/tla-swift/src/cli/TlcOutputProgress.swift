@@ -2,7 +2,7 @@
 import Foundation
 
 // support/Version.swift currently holds only enum TlcVersion; this mirrors packages/tla-ts/package.json.
-let tlcPackageVersion = "0.0.28"
+let tlcPackageVersion = "0.1.0"
 
 final class Timing {
   var startTime: Int

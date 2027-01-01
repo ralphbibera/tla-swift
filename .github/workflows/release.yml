@@ -21,6 +21,10 @@ jobs:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.profile) }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version that tla prints
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -F "let tlcPackageVersion = \"${GITHUB_REF_NAME#v}\"" packages/tla-swift/src/cli/TlcOutputProgress.swift
       - name: Check CI and Conformance for the tagged commit
         if: startsWith(github.ref, 'refs/tags/v')
         env:
