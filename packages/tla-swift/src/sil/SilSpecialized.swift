@@ -15,8 +15,14 @@ func isSilCopy(_ symbol: String) -> Bool {
 }
 
 private func demangle(_ symbols: [String], _ options: [String] = []) throws -> [Substring] {
+  // `swift demangle` first looks for this tool, which takes much longer than to run it.
+  let tool = silCompiler?.deletingLastPathComponent().appendingPathComponent("swift-demangle")
+  let command = tool.flatMap {
+    FileManager.default.isExecutableFile(atPath: $0.path) ? [$0.path] : nil
+  }
   let result = try runSwiftTool(
-    ["swift", "demangle", "--compact"] + options + symbols.map { String($0.dropFirst()) })
+    (command ?? ["swift", "demangle"]) + ["--compact"] + options
+      + symbols.map { String($0.dropFirst()) })
   let lines = String(decoding: result.output, as: UTF8.self).split(separator: "\n")
   guard result.status == 0, lines.count == symbols.count else {
     throw SilError(description: "Swift can't read the names of its functions:\n\(result.errors)")

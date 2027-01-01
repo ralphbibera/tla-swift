@@ -6,6 +6,8 @@ struct SmtEncoding {
   var rewriteLevel: Int = 2
   var isSetExtensional: Bool = true
   var isTyped: Bool = true
+  /// Whether to look first for values that make a theorem false.
+  var isRefuted: Bool = false
 }
 
 final class EncodingSession {

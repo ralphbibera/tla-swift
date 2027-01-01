@@ -172,6 +172,9 @@ private func runOnProverStack<Result>(
   }
 }
 
+/// A theorem that Z3 can refute, it refutes at once.
+private let refutationLimitMs = 1000
+
 private func attemptMethod(
   _ input: BackendInput, _ solving: SolvingSession, _ signal: CascadeSignal,
   _ run: ProofRun
@@ -258,6 +261,22 @@ private func attemptMethod(
       enforcedLimit.isFinite
       ? Int(min(max(0, enforcedLimit.rounded()), Double(Int32.max)))
       : Int(Int32.max) + 1
+    if input.settings.smtEncoding.isRefuted, method.prover == "z3",
+      let question = try await runOnProverStack({ encodeRefutation(try input.getShipped()) })
+    {
+      let refuted = try await solving.solve(
+        SolveRequest(
+          backend: backend, launch: launch, file: file, text: question,
+          timeLimitMs: refutationLimitMs, rlimit: method.rlimit, signal: signal))
+      // Z3 skips an assertion that it can't read and still answers.
+      if refuted.output.trimmingCharacters(in: .whitespacesAndNewlines) == "sat" {
+        return Attempted(
+          attempt: .decided(
+            method: method, verdict: .sat, ending: .complete, timeUsedMs: refuted.timeUsedMs,
+            proof: nil, note: encoder.getNote?(refuted), errorOutput: refuted.errorOutput),
+          failure: MethodFailure(reason: "\(method.prover) answered sat", isDecided: true))
+      }
+    }
     let decision = try await solving.solve(
       SolveRequest(
         backend: backend, launch: launch, file: file, text: text,
@@ -646,7 +665,8 @@ func prove(_ options: ProveOptions) async throws -> ProveResult {
     ObligationsOptions(
       defaultMethods: defaultMethods,
       smtEncoding: SmtEncoding(
-        isArithmetic: true, rewriteLevel: 0, isSetExtensional: true, isTyped: options.isTyped),
+        isArithmetic: true, rewriteLevel: 0, isSetExtensional: true, isTyped: options.isTyped,
+        isRefuted: options.isTyped),
       workers: options.workers, signal: options.signal,
       onReport: { report, _ in options.onObligation?(report.obligation) },
       cacheDirectory: cacheDirectory))

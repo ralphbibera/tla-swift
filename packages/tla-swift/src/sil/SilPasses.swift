@@ -22,7 +22,7 @@ private let passProbe = """
 
 /// Compiler options for a program whose generic code is copied for each type.
 func readSpecializingOptions(in directory: URL) throws -> [String] {
-  guard let compiler = findCompiler() else { return try probeSpecializingOptions(in: directory) }
+  guard let compiler = silCompiler else { return try probeSpecializingOptions(in: directory) }
   let attributes = try FileManager.default.attributesOfItem(atPath: compiler.path)
   let identity = [
     compiler.path, "\(attributes[.size] ?? 0)",
@@ -48,6 +48,9 @@ func readSpecializingOptions(in directory: URL) throws -> [String] {
   }
   return options
 }
+
+/// Finding it takes a third of the time of a compile, and it stays the same while the program runs.
+let silCompiler = findCompiler()
 
 /// The compiler behind `swiftc`, or nil where a tool such as swiftly picks one for each folder.
 private func findCompiler() -> URL? {

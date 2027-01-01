@@ -999,7 +999,8 @@ func runTlapm(_ args: [String]) async throws -> Int {
         // Theorems made from Swift are about numbers of a known type, which old versions of Z3 need.
         isTyped: isTyped
           || (compiled.notes != nil && !rewriteFlags.contains(where: debugFlags.has)
-            && !debugFlags.has("disable_arithmetic"))
+            && !debugFlags.has("disable_arithmetic")),
+        isRefuted: compiled.notes != nil
       )),
     printing: printing,
     isKeepingFiles: debugFlags.has("tempfiles"),
