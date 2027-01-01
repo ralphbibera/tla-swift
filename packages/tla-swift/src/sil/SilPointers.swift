@@ -36,7 +36,6 @@ func silPointerCall(_ symbol: String) -> SilPointerCall? {
   if symbol.hasPrefix("@$ss17withUnsafePointer2to") { return .value(isMutable: false) }
   if symbol.hasPrefix("@$ss20ManagedBufferPointerV") {
     // The mangled names shorten the words that the type's name has too.
-    if symbol.contains("11bufferClass15minimumCapacity16makingHeaderWith") { return .makeBuffer }
     if symbol.contains("017withUnsafeMutableC8ToHeader") {
       return .buffer(header: true, elements: false)
     }
