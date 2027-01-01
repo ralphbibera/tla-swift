@@ -109,7 +109,9 @@ func validateTrace(_ options: CheckOptions, _ trace: [ObservedState]) throws -> 
     }
     let known = try actions.contains { action in
       if let program = step.program {
-        return [action.programLabel, view?.actions[action.name]?.name].contains(program.name)
+        let known = view?.actions[action.name]
+        let names = [known?.name, known?.label].compactMap { $0.map(silWritten) }
+        return action.programLabel == program.name || names.contains { $0 == program.name }
           || action.name == "SilRecorded_\(index)"
       }
       if action.name == name { return true }
@@ -118,7 +120,7 @@ func validateTrace(_ options: CheckOptions, _ trace: [ObservedState]) throws -> 
     if !known && !environment.definitions.has(getRootKey(name, environment)) {
       let names = actions.compactMap { action in
         guard let view else { return getStepName(action) }
-        return view.actions[action.name].flatMap { $0.isTrial ? nil : $0.name }
+        return view.actions[action.name].flatMap { $0.isTrial ? nil : silWritten($0.name) }
       }
       let distinct = names.indices.filter { names.firstIndex(of: names[$0]) == $0 }.map {
         names[$0]

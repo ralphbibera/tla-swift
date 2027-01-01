@@ -3001,8 +3001,13 @@ func makeSilModel(
     let plain =
       action.isOverride(in: module)
       ? name.replacingOccurrences(of: classPrefix(function), with: "") : name
+    // A name that two classes have needs the one of the class too.
+    let owner = (module.classOf(function) ?? "") + "."
+    let label =
+      action.isOverride(in: module)
+      ? name.replacingOccurrences(of: classPrefix(function), with: owner) : name
     let shown = SilView.Action(
-      label: name, name: plain, parameters: action.parameters.map(\.type),
+      label: label, name: plain, parameters: action.parameters.map(\.type),
       names: silParameterNames(function, in: module), result: returnedType(function))
     shownActions[name] = shown
     if isTask {
