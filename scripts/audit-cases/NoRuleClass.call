@@ -1,0 +1,1 @@
+let h = History(); h.push(); h.undo(); print(h.current() == 0)

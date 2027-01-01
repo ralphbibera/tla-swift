@@ -1,0 +1,1 @@
+var s = Stack(); s.pop(); print(s.top() == 0 && ok(s))

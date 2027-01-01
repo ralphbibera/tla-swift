@@ -1,0 +1,1 @@
+print(firstTwo([]) == 0)
