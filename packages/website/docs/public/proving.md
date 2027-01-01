@@ -322,7 +322,7 @@ The proof shows that the condition holds when the loop starts, and that each tur
 
 A parameter takes the variable of the same name. In a `for` loop over a range, `i` is the next number. A parameter of the struct or class that a method belongs to is its `self`, and `@loopInvariant Account.fill` names a method. Give a function with several loops one condition for each, in the order of the loops.
 
-`tla Loop.swift` tests the condition too, at the start of each turn and when the loop ends. It stops with status 14 where the condition is false.
+`tla Loop.swift` tests the condition too, at the start of each turn and when there is no turn left. It doesn't test it where a `break`, a `return` or an error leaves the loop. It stops with status 14 where the condition is false.
 
 ## Prove a rule about each element
 

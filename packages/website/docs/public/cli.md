@@ -157,7 +157,7 @@ A step is a state, or `{ "action", "args", "state" }`, where each key is optiona
 - **`args`** lists the arguments as JSON. Write them in `args` or in `action`, because the checker otherwise tries only the values that a search would try.
 - **`state`** holds the properties of the type that the rules take, or the global variables. A step constrains only what it holds. `JSONEncoder` leaves out a property that is `nil`, so an optional that some step holds counts as `nil` in the others.
 
-An enum is its raw value or the name of its case, a case with values is `{ "card": { "number": 7 } }`, a set is a list in any order, and an object of a class is its properties. A `Double` must be a multiple of 1/1024. Record a state after every action, because the checker doesn't fill in steps.
+An enum is its raw value or the name of its case, a case with values is `{ "card": { "number": 7 } }`, a set is a list in any order, and an object of a class is its properties. A `Double` must be the exact number that the program had, so record `0.30000000000000004` and not `0.3` for `0.1 + 0.2`, as `JSONEncoder` does. Record a state after every action, because the checker doesn't fill in steps.
 
 ### Trace a file with contracts
 

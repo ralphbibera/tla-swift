@@ -125,7 +125,7 @@ A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves 
 - Report each `NOT COVERED` and `assumed:` line. The proof holds only with them.
 - A struct needs an init of its own that keeps the rule, and `private(set)` on the properties, because Swift's memberwise init and code outside can set any value.
 - A function that calls itself needs a `@contract`, which then stands for its calls. Callers know only what it says.
-- Each turn of a loop must keep the `@always` rules. If the proof fails because it needs more, put `/// @loopInvariant total` above a top-level function that returns `Bool` and says what holds at the start of each turn. Its parameters take the variables of the function `total` by name. `/// @assume add` says what is true at each call of `add` from outside. The checker tests `@loopInvariant` too and stops with status 14 where it is false, but it doesn't use `@assume`. A proof prints `not proved:` for each temporal rule: report it. Don't add an assumption to make a proof pass.
+- Each turn of a loop must keep the `@always` rules. If the proof fails because it needs more, put `/// @loopInvariant total` above a top-level function that returns `Bool` and says what holds at the start of each turn. Its parameters take the variables of the function `total` by name. `/// @assume add` says what is true at each call of `add` from outside. The checker tests `@loopInvariant` too, at the start of each turn and when there is no turn left, but not where a `break` or `return` leaves the loop. It stops with status 14 where the condition is false. It doesn't use `@assume`. A proof prints `not proved:` for each temporal rule: report it. Don't add an assumption to make a proof pass.
 
 ## Limits
 
