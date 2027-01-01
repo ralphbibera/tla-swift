@@ -87,36 +87,44 @@ func chargesOnce(_ checkout: Checkout) -> Bool {
 
 [Quickstart](https://ralphbibera.github.io/tla-swift/quickstart) shows the fix. Read the search bound and any `NOT COVERED` lines before relying on a passing result.
 
+## What it can check
+
+- **Works well:** code with clear rules and a small state, such as a checkout, a cache, a list, layout math or an actor. It also finds crashes without any rule.
+- **Partly:** whole packages. A check can take minutes and can leave out many functions. A `NOT COVERED` line names what it left out.
+- **Not yet:** Combine, library calls that wait, such as `URLSession`, and data races between threads.
+
+A pass covers only the calls and values that it tried, which the output lists. [Limits](https://ralphbibera.github.io/tla-swift/limits) has the details.
+
 ## Benchmarks
 
-These three TLA+ models ship with [tla-ts](https://github.com/aidenybai/tla-ts/tree/15a97a1d6121c510acdf4bb942bef34030910605/packages/tla-ts/benchmarks). Times include startup and show the median of three runs on an Apple M4. All runs agreed on generated and distinct state counts. Other work kept the load average between 9 and 11 on 10 cores. Swift compilation and SIL translation are outside this measurement.
+TLA-swift gets the same state counts as TLA-ts on all ten models in the TLA-ts README. Of the 20 timings below, it is faster in 15, equal in 1 and slower in 4. Bold marks the faster one.
 
-The first three timing columns disable trace exploration output with `-noGenerateSpecTE`. The last column keeps Swift's default trace settings. Eligible models use typed search in both modes.
+| Model | Distinct states | TLA-ts, 1 worker | TLA-swift, 1 worker | TLA-ts, 4 workers | TLA-swift, 4 workers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Queue | 44,044 | 0.29 s | **0.05 s** | 0.25 s | **0.04 s** |
+| Philosophers | 128,889 | 0.33 s | **0.18 s** | 0.30 s | **0.13 s** |
+| Commit | 282,251 | **0.45 s** | 0.57 s | 0.34 s | 0.34 s |
+| GameOfLife | 65,536 | 0.93 s | **0.64 s** | 0.52 s | **0.43 s** |
+| MCBakery | 655,200 | 2.31 s | **1.37 s** | 1.55 s | **0.91 s** |
+| MCLamportMutex | 724,274 | 2.50 s | **1.98 s** | **0.99 s** | 1.19 s |
+| MCbtree | 374,727 | 2.78 s | **1.72 s** | 1.33 s | **0.59 s** |
+| EWD840 | 172,286 | **3.20 s** | 3.88 s | **1.73 s** | 2.45 s |
+| FastPaxos | 25,617 | 1.09 s | **0.94 s** | 0.90 s | **0.69 s** |
+| PaxosCommit | 1,321,761 | 9.75 s | **4.78 s** | 3.26 s | **2.49 s** |
 
-| Model | Workers | Distinct states | TLC | TLA-ts | TLA-swift | Swift default |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Queue | 1 | 44,044 | 0.603 s | 0.226 s | 0.034 s | 0.035 s |
-| Queue | 4 | 44,044 | 0.659 s | 0.243 s | 0.035 s | 0.036 s |
-| Philosophers | 1 | 128,889 | 1.437 s | 0.287 s | 0.161 s | 0.162 s |
-| Philosophers | 4 | 128,889 | 0.838 s | 0.244 s | 0.129 s | 0.127 s |
-| Commit | 1 | 282,251 | 6.055 s | 0.325 s | 0.435 s | 0.422 s |
-| Commit | 4 | 282,251 | 2.692 s | 0.351 s | 0.347 s | 0.355 s |
+It is also faster than TLC, the original checker in Java, on the three models that we timed with both:
 
-[Reproduce the measurements](https://ralphbibera.github.io/tla-swift/benchmarks) with the [benchmark runner](scripts/benchmark.mjs).
+| Model | TLC, 1 worker | TLA-swift, 1 worker | TLC, 4 workers | TLA-swift, 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Queue | 0.603 s | **0.034 s** | 0.659 s | **0.035 s** |
+| Philosophers | 1.437 s | **0.161 s** | 0.838 s | **0.129 s** |
+| Commit | 6.055 s | **0.435 s** | 2.692 s | **0.347 s** |
 
-### Seven more models from TLA+ Examples
+- These times are for TLA+ files. Checking Swift code also takes time to compile and translate it, which they leave out.
+- Each time is the median of three runs on an Apple M4, including startup, with `-noGenerateSpecTE`. The two tables come from separate runs.
+- Other work was running on the Mac, so compare times within a row and treat small differences as noise.
 
-Both checkers matched the state counts on all ten models in the tla-ts README. The table shows the median of three runs with `-noGenerateSpecTE`. Other work kept the load average between 8 and 13, so compare the columns of a row rather than single times with other machines. TLA-swift is slower on EWD840, and on MCLamportMutex with four workers. [Run the full comparison](scripts/benchmark-examples.mjs) to check counts and peak resident memory.
-
-| Model | Generated | Distinct | TLA-ts, 1 worker | Swift, 1 worker | TLA-ts, 4 workers | Swift, 4 workers |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GameOfLife | 131,072 | 65,536 | 0.93 s | 0.64 s | 0.52 s | 0.43 s |
-| MCBakery | 3,403,584 | 655,200 | 2.31 s | 1.37 s | 1.55 s | 0.91 s |
-| MCLamportMutex | 2,729,079 | 724,274 | 2.50 s | 1.98 s | 0.99 s | 1.19 s |
-| MCbtree | 2,820,091 | 374,727 | 2.78 s | 1.72 s | 1.33 s | 0.59 s |
-| EWD840 | 4,615,557 | 172,286 | 3.20 s | 3.88 s | 1.73 s | 2.45 s |
-| FastPaxos | 320,053 | 25,617 | 1.09 s | 0.94 s | 0.90 s | 0.69 s |
-| PaxosCommit | 16,959,159 | 1,321,761 | 9.75 s | 4.78 s | 3.26 s | 2.49 s |
+[Benchmarks](https://ralphbibera.github.io/tla-swift/benchmarks) has the memory use, the exact setup and the commands to run them yourself.
 
 ## More
 
