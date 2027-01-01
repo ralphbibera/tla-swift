@@ -79,6 +79,33 @@ extension SilFunction {
   }
 }
 
+extension SilModule {
+  /// Lists the stored properties of objects in the key paths of a function like those that its code
+  /// takes the address of, so that what it reads is found in one way.
+  fileprivate func listKeyPathFields() {
+    for function in functions.values
+    where function.lines.contains(where: { $0.contains("= keypath $") }) {
+      for block in function.blocks.indices {
+        function.blocks[block].instructions = function.blocks[block].instructions.flatMap {
+          instruction -> [SilInstruction] in
+          guard instruction.name == "keypath", let path = instruction.results.first else {
+            return [instruction]
+          }
+          let fields = instruction.text.components(separatedBy: "stored_property #").dropFirst()
+            .map { String($0.prefix { $0 != " " }) }
+          return fields.filter { field in
+            let type = field.split(separator: ".").dropLast().joined(separator: ".")
+            return nominals[type]?.kind == .object
+          }.map {
+            SilInstruction(
+              results: [], name: "ref_element_addr", text: "%\(path), #\($0)", isTupleResult: false)
+          } + [instruction]
+        }
+      }
+    }
+  }
+}
+
 private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
   var blocks: [SilBlock] = []
   for raw in lines {
@@ -89,12 +116,14 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
       let instruction = parseInstruction(line)
       // Listed as references so that everything a key path calls is reached like any other call.
       if instruction.name == "keypath" {
-        blocks[blocks.count - 1].instructions += instruction.text.components(separatedBy: "getter ")
-          .dropFirst().map {
-            SilInstruction(
-              results: [], name: "function_ref", text: String($0.prefix { $0 != "," && $0 != ")" }),
-              isTupleResult: false)
-          }
+        blocks[blocks.count - 1].instructions += instruction.text.components(
+          separatedBy: ", getter "
+        )
+        .dropFirst().map {
+          SilInstruction(
+            results: [], name: "function_ref", text: String($0.prefix { $0 != "," && $0 != ")" }),
+            isTupleResult: false)
+        }
       }
       blocks[blocks.count - 1].instructions.append(instruction)
       continue
@@ -737,5 +766,6 @@ func parseSil(_ compiled: String) throws -> SilModule {
   module.inheritFields()
   module.findObjectKeys()
   module.findSequenceFunctions()
+  if text.contains("= keypath $") { module.listKeyPathFields() }
   return module
 }

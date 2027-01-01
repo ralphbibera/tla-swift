@@ -278,21 +278,18 @@ final class SilTests: XCTestCase {
   }
 
   func testKeyPathThatCanNotBeFollowedIsRefused() throws {
-    for (path, message) in [("\\P.same?.id", "optional_chain"), ("\\P.[0]", "gettable_property")] {
-      XCTAssertThrowsError(
-        try check(
-          """
-          struct P { var id = 1
-            var same: P? { self }
-            subscript(i: Int) -> Int { id + i } }
-          var n = 0
-          func step() { let path = \(path); n = P()[keyPath: path]\(path.contains("?") ? " ?? 0" : "") }
-          /// @always
-          func ruleHolds() -> Bool { return true }
-          """)
-      ) { error in
-        XCTAssertTrue("\(error)".contains("a key path with \(message)"), "\(error)")
-      }
+    XCTAssertThrowsError(
+      try check(
+        """
+        struct P { var id = 1
+          subscript(i: Int) -> Int { id + i } }
+        var n = 0
+        func step() { let path = \\P.[0]; n = P()[keyPath: path] }
+        /// @always
+        func ruleHolds() -> Bool { return true }
+        """)
+    ) { error in
+      XCTAssertTrue("\(error)".contains("a key path with a subscript"), "\(error)")
     }
   }
 

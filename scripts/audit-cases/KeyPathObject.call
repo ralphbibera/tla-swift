@@ -1,0 +1,1 @@
+let m = Manager(); m.add(); m.add(); m.add(); print(ok(m))

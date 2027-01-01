@@ -152,6 +152,15 @@ A closure that sorts, compares, merges or groups elements, or that runs over a s
 
 Swift also stops when two accesses to one variable or property overlap and one of them changes it, as in `items.sort { items.count > 0 && $0 < $1 }` on a class. The checker names such a function in a `NOT COVERED` line instead of checking it. This covers properties of classes and actors, global variables and captured variables, for `inout` arguments, mutating methods, `withUnsafeMutableBufferPointer` and accessors. Some correct functions are named too, because the checker doesn't compare the objects or ask whether the closure runs. A release build can leave out a check that a debug build makes, and the checker follows the debug build. When two `inout` arguments are one property of the same object, the check stops with `overlapping accesses`.
 
+## Key paths
+
+A key path can lead through objects, computed properties and tuples, and through optionals with `?` and `!`. It can be a function, as in `tabs.map(\.id)`, a `let` or an argument. These are refused:
+
+- a subscript in a key path, such as `\.items[0]`
+- setting a value through a key path
+- `appending(path:)`, `PartialKeyPath` and `AnyKeyPath`
+- a key path that leads through an object or a computed property and is kept in a property or a `var`
+
 ## Arguments
 
 A caller can pass more than the checker tries. It makes closures, objects and types that conform to a protocol, as [Types and bounds](/types-and-bounds) describes, and leaves out a function when it can't make one of its arguments.

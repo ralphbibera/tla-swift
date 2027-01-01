@@ -112,7 +112,15 @@ final class SilTranslator {
   private enum KeyPathPart {
     case field(String)
     case element(Int)
+    /// A stored property of an object.
+    case object(String)
     case getter(String)
+    /// `?` in a key path. The value is nil when the optional is.
+    case chain
+    /// `!` in a key path.
+    case force
+    /// Makes an optional of the value at the end of a path with `?`.
+    case wrap
   }
 
   private struct Place {
@@ -215,19 +223,24 @@ final class SilTranslator {
         + types.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
     }
 
-    /// The functions that the key paths given to this version call.
-    var getters: [String] {
+    /// The steps of the key paths given to this version.
+    private var steps: [KeyPathPart] {
       let captured = closures.sorted { $0.key < $1.key }.flatMap(\.value.all).flatMap(\.captured)
         .compactMap {
           capture -> [KeyPathPart]? in
           if case .keyPath(let parts) = capture { return parts }
           return nil
         }
-      return (captured + keyPaths.sorted { $0.key < $1.key }.map(\.value)).joined().compactMap {
-        part in
-        if case .getter(let symbol) = part { return symbol }
-        return nil
-      }
+      return Array((captured + keyPaths.sorted { $0.key < $1.key }.map(\.value)).joined())
+    }
+
+    /// The functions that they call.
+    var getters: [String] {
+      steps.compactMap { if case .getter(let symbol) = $0 { symbol } else { nil } }
+    }
+
+    var readsObjects: Bool {
+      steps.contains { if case .object = $0 { true } else { false } }
     }
   }
 
@@ -678,7 +691,7 @@ final class SilTranslator {
 
   private func usesHeap(_ symbol: String, _ version: Version) -> Bool {
     usesHeap(symbol) || version.closures.values.flatMap(\.all).contains { usesHeap($0.target) }
-      || version.getters.contains { usesHeap($0) }
+      || version.readsObjects || version.getters.contains { usesHeap($0) }
   }
 
   /// The names a generic function gives its types, in order.
@@ -1218,7 +1231,8 @@ final class SilTranslator {
       case .witness: throw fail("storing a protocol requirement is not translated yet")
       case .keyPath:
         throw fail(
-          "a key path to a computed property is used as a value, which is not translated yet")
+          "a key path to a computed property or through an object is used as a value, which is not translated yet"
+        )
       case .nothing: return "0"
       case .stride: throw fail("the size of a type in memory is not translated yet")
       case .floatBits(let number, let size): return "SilFloatBits(\(number), \(size))"
@@ -2304,6 +2318,7 @@ final class SilTranslator {
         "convert_function",
         "convert_escape_to_noescape":
         symbols[id] = try symbol(ids[0])
+      case "ref_element_addr" where instruction.results.isEmpty: return
       case "struct_element_addr", "ref_element_addr":
         var field = lastField(text)
         if text.contains("#_MutexHandle.") {
@@ -2443,8 +2458,16 @@ final class SilTranslator {
           .components(separatedBy: "; ").dropFirst()
         let parts = try components.map { component -> KeyPathPart in
           if component.hasPrefix("stored_property #") {
-            return .field(lastField(component.components(separatedBy: " : ")[0]))
+            let path = component.components(separatedBy: " : ")[0]
+            let field = lastField(path)
+            guard let type = silBetween(path, "#", ".\(field)"),
+              let nominal = owner.module.nominals[type], nominal.kind == .object
+            else { return .field(field) }
+            return .object(nominal.renamedFields[field] ?? field)
           }
+          if component.hasPrefix("optional_chain ") { return .chain }
+          if component.hasPrefix("optional_force ") { return .force }
+          if component.hasPrefix("optional_wrap ") { return .wrap }
           if component.hasPrefix("tuple_element #"),
             let index = silBetween(component, "#", " ").flatMap({ Int($0) })
           {
@@ -2452,11 +2475,13 @@ final class SilTranslator {
           }
           guard
             component.hasPrefix("gettable_property ") || component.hasPrefix("settable_property "),
-            let getter = silBetween(component, "getter ", " : "), !component.contains(", indices ")
+            let getter = silBetween(component, ", getter ", " : "),
+            !component.contains(", indices ")
           else {
-            throw fail(
-              "a key path with \(component.prefix { $0 != " " && $0 != ":" }) is not translated yet"
-            )
+            let part =
+              component.contains(", indices ")
+              ? "a subscript" : String(component.prefix { $0 != " " && $0 != ":" })
+            throw fail("a key path with \(part) is not translated yet")
           }
           return .getter(getter)
         }
@@ -2464,7 +2489,7 @@ final class SilTranslator {
           switch part {
           case .field(let name): return "\"\(name)\""
           case .element(let index): return "\(index)"
-          case .getter: return nil
+          case .object, .getter, .chain, .force, .wrap: return nil
           }
         }
         symbols[id] =
@@ -3041,18 +3066,22 @@ final class SilTranslator {
         try useCancellation(base, arguments, instruction)
         return
       }
+      if base == "@swift_readAtKeyPath", instruction.name == "begin_apply", arguments.count == 2 {
+        let root = try value(arguments[0])
+        let made = "c\(instruction.results[0])"
+        if case .keyPath(let parts) = try self.symbol(arguments[1]) {
+          current[made] = try follow(parts, from: root)
+        } else {
+          current[made] = "SilKeyPath(\(root), \(try value(arguments[1])))"
+        }
+        symbols[instruction.results[0]] = .address(Place(root: made))
+        symbols[instruction.results[1]] = .constant("0")
+        return
+      }
       if base == "@swift_getAtKeyPath", arguments.count == 3,
         case .keyPath(let parts) = try self.symbol(arguments[2])
       {
-        var read = try value(arguments[1])
-        for part in parts {
-          switch part {
-          case .field(let name): read += ".\(name)"
-          case .element(let index): read += "[\(index)]"
-          case .getter(let getter): read = try callGetter(getter, read)
-          }
-        }
-        write(try place(arguments[0]), read)
+        write(try place(arguments[0]), try follow(parts, from: try value(arguments[1])))
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
@@ -3615,8 +3644,42 @@ final class SilTranslator {
       return "\(answer).r"
     }
 
+    /// Reads the value at the end of a key path.
+    private func follow(_ parts: [KeyPathPart], from root: String) throws -> String {
+      let none = "[t |-> \"none\"]"
+      var read = root
+      /// Whether an optional before a `?` is nil, so that nothing after it runs.
+      var isMissing: String?
+      for part in parts {
+        switch part {
+        case .field(let name): read += ".\(name)"
+        case .element(let index): read += "[\(index)]"
+        case .object(let name): read = "\(current["h"] ?? "h")[\(read)].\(name)"
+        case .getter(let getter): read = try callGetter(getter, read, unless: isMissing)
+        case .chain, .force:
+          versions += 1
+          let optional = "optional\(versions)"
+          output += "LET \(optional) == \(read) IN\n  "
+          let isNone = "\(optional).t = \"none\""
+          if case .chain = part {
+            isMissing = isMissing.map { "(\($0) \\/ \(isNone))" } ?? isNone
+          } else {
+            let guarded = isMissing.map { "~\($0) /\\ \(isNone)" } ?? isNone
+            output +=
+              "IF \(guarded) THEN SilTrap(\"Unexpectedly found nil while unwrapping an Optional value\") ELSE\n  "
+          }
+          read = "\(optional).v"
+        case .wrap: read = "[t |-> \"some\", v |-> \(read)]"
+        }
+      }
+      return isMissing.map { "(IF \($0) THEN \(none) ELSE \(read))" } ?? read
+    }
+
     /// Calls the function that a key path reads a computed property with, and returns what it read.
-    func callGetter(_ symbol: String, _ root: String) throws -> String {
+    /// When `isMissing` holds there is nothing to read, and the call is left out.
+    func callGetter(_ symbol: String, _ root: String, unless isMissing: String? = nil) throws
+      -> String
+    {
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first,
         entry.parameters.count == 2, SilTranslator.genericNames(target.type).isEmpty
       else {
@@ -3633,9 +3696,15 @@ final class SilTranslator {
       let answer = "call\(versions)"
       output +=
         "LET \(answer) == \(owner.operatorName(symbol))(\(values.joined(separator: ", "))) IN\n  "
-      output += "IF \(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
-      if usesGlobals { write(Place(root: "g"), "\(answer).g") }
-      if usesHeap { write(Place(root: "h"), "\(answer).h") }
+      let isCalled = isMissing.map { "~(\($0)) /\\ " } ?? ""
+      output += "IF \(isCalled)\(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
+      for (root, isUsed) in [("g", usesGlobals), ("h", usesHeap)] where isUsed {
+        let before = current[root] ?? root
+        write(
+          Place(root: root),
+          isMissing.map { "(IF \($0) THEN \(before) ELSE \(answer).\(root))" }
+            ?? "\(answer).\(root)")
+      }
       return "\(answer).c\(result)"
     }
 
