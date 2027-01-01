@@ -317,6 +317,8 @@ struct SilTags {
   }
 }
 /// How the reason starts when a call reaches code that can't be translated.
+/// How a message starts when the checker stops because of itself and not because of the program.
+let silRefusalStart = "tla-swift can't"
 let silReachedMessage = "tla-swift can't model what a call reached: "
 
 let silSearchLimit = "global search exceeded 10000 distinct states"
@@ -429,6 +431,7 @@ func checkSilSearch(
     result = try search()
   }
   if let overflow { throw overflow }
+  result.separateRefusal()
   if reported == nil, result.status == .success, let deep {
     reported = deep
   }

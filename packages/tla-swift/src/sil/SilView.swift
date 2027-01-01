@@ -232,6 +232,7 @@ struct SilView {
     case .boolean, .string: return .plain(value)
     default: break
     }
+    if type == "Hasher" { return .plain(.object(try createModelValue("Hasher()"))) }
     if isSilMutex(type), let guarded = silArguments(type).first,
       let inside = try readField(value, "value")
     {

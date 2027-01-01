@@ -67,6 +67,8 @@ func getFailureExitCode(
   _ failureOptions: FailureOptions,
   _ is174: Bool
 ) throws -> Int {
+  // A translated program stops like this where the checker can't follow it.
+  if isRefusal(try error.message) { return ExitStatus.error }
   let isReplayed =
     failureOptions.callStack != nil || failureOptions.isReplaySkipped == true
   switch failureOptions.phase {

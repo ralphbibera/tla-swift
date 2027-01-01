@@ -161,6 +161,7 @@ func findOtherPaths(
   }
   for function in own + stateGetters(module, related.union([stateName]))
   where !known.contains(function.symbol) && isOffered(function)
+    && !module.isMadeForHashing(function)
     && !related.contains(where: { isInit(function, of: $0, in: module) })
   {
     let types = silParameters(function)
@@ -212,7 +213,7 @@ func findOtherPaths(
       isChanging || isReturning || module.canOverlap(function)
       || (holdsObjects && acts(function, in: module))
     if !isAction, !places.isEmpty, !isStoredGetter(function, in: module) {
-      if types.contains(where: \.isInout) {
+      if takesInout(types) {
         paths.uncalledReaders.append((function, "takes an inout parameter"))
       } else {
         paths.readers += places.compactMap { call(function, types, $0) }

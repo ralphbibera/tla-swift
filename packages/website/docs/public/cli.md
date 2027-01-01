@@ -340,7 +340,7 @@ When the command can't tell, it exits with status 75. That happens when Z3 is no
 | 77 | Liveness evaluation failure | Error evaluating a temporal property |
 | 150 | The module could not be read or had semantic errors | Missing `.tla` file, unknown operator |
 | 151 | The configuration could not be read | Missing `.cfg` file |
-| 255 | A Swift source error or unsupported option combination | `unknown tag @fiar` |
+| 255 | A Swift source error, code that the checker can't follow, or an unsupported option combination | `unknown tag @fiar`, `tla-swift can't model ...` |
 
 Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.
 

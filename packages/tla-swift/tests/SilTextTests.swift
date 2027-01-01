@@ -135,7 +135,7 @@ final class SilTextTests: XCTestCase {
       let result = try check(start + "  return \(rule)\n}")
       let said = result.failure?.message ?? "none"
       XCTAssertTrue(said.contains("can't model an index that comes from other text"), said)
-      XCTAssertEqual(result.failure?.exitCode, ExitStatus.assertViolation)
+      XCTAssertEqual(result.failure?.exitCode, ExitStatus.error)
     }
   }
 
@@ -153,7 +153,7 @@ final class SilTextTests: XCTestCase {
       let said = failure?.message ?? "none"
       XCTAssertTrue(said.contains(reason) && said.contains("tla-swift can't"), said)
       XCTAssertFalse(said.contains("Java") || said.contains("unexpected"), said)
-      XCTAssertEqual(failure?.exitCode, ExitStatus.assertViolation, rule)
+      XCTAssertEqual(failure?.exitCode, ExitStatus.error, rule)
     }
   }
 

@@ -108,6 +108,101 @@ final class SilCrashTests: XCTestCase {
       """, "Fatal error: Division by zero in Grid.share()", fixed: ("6 /", "6 +"))
   }
 
+  /// What the checker can't follow is no crash of the program, and doesn't end as one.
+  func testRefusalIsNoCrash() throws {
+    let source = """
+      import Foundation
+      final class Counter {
+        private var n = 0
+        private let pressure: DispatchSourceMemoryPressure
+        init() {
+          pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning], queue: .main)
+          pressure.activate()
+        }
+        func add() { n = min(n + 1, 3) }
+      }
+      """
+    let own = try XCTUnwrap(check(compile(source)).result.failure)
+    XCTAssertTrue(own.message.contains("tla-swift can't"), own.message)
+    XCTAssertTrue(own.message.contains("memory pressure"), own.message)
+    XCTAssertFalse(own.message.contains("traps"), own.message)
+    XCTAssertEqual(own.exitCode, ExitStatus.error)
+    for user in [
+      source + "\nnonisolated(unsafe) var n = 0\nfunc go() { let c = Counter(); c.add(); n = 1 }\n"
+        + "/// @always\nfunc ok() -> Bool { n < 2 }",
+      "/// @neverThrows\nfunc name(_ on: Bool) throws -> String { \"\\u{212A}\" }",
+    ] {
+      let result = try check(compile(user)).result
+      XCTAssertEqual(result.status, .error)
+      XCTAssertEqual(result.failure?.exitCode, ExitStatus.error)
+      let said = result.crashMessage ?? "none"
+      XCTAssertTrue(said.contains("\"tla-swift can't model") && !said.contains("traps"), said)
+    }
+    let cache = """
+      import Foundation
+      final class Cache {
+        private var n = 0
+        private var source: DispatchSourceMemoryPressure?
+        init(observes: Bool) {
+          if observes { source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning]) }
+        }
+        func add() { n += 1; precondition(n < 3) }
+      }
+      """
+    let optional = try check(compile(cache))
+    XCTAssertTrue(optional.notes.contains("NOT COVERED by this result: initialization that"))
+    XCTAssertEqual(
+      try findCrash(cache), "\"Swift traps: Precondition failed in Cache.add()\"")
+    let strict = cache.replacingOccurrences(
+      of: "{\n    if", with: "{\n    precondition(observes); if")
+    XCTAssertEqual(
+      try findCrash(strict)?.hasPrefix("\"Swift traps: Precondition failed in Cache.init("), true)
+    let crash = try check(compile("func half(_ n: Int) -> Int { 6 / n }")).result
+    XCTAssertEqual(crash.status, .assumptionViolation)
+  }
+
+  /// The library calls these with a new hasher, which is no state of the program.
+  func testHashIsCalledWithANewHasher() throws {
+    let item = """
+      final class Item: Hashable {
+        let id: String
+        private var hits = 0
+        init(id: String) { self.id = id }
+        func add() { hits = 1 }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+        static func == (a: Item, b: Item) -> Bool { a.id == b.id }
+      }
+      """
+    let (result, notes) = try check(compile(item))
+    XCTAssertEqual(result.status, .success, result.crashMessage ?? "")
+    XCTAssertFalse(notes.contains("stand-in") || notes.contains("hasher"), notes)
+    XCTAssertFalse(notes.contains("hashValue"), notes)
+    for (body, call) in [
+      (
+        "precondition(hits == 0); hasher.combine(id)",
+        "Precondition failed in Item.hash(into: Hasher())"
+      ),
+      ("if hits == 1 { fatalError() }", "Fatal error in Item.hash(into: Hasher())"),
+    ] {
+      let text = item.replacingOccurrences(of: "hasher.combine(id)", with: body)
+      XCTAssertEqual(try findCrash(text), "\"Swift traps: \(call)\"")
+    }
+    let count = """
+      struct Count: Hashable {
+        private(set) var n = 0
+        mutating func up() { if n < 3 { n += 1 } }
+        func hash(into hasher: inout Hasher) { hasher.combine([1, 2, 3][n]) }
+      }
+      """
+    XCTAssertEqual(
+      try findCrash(count), "\"Swift traps: Index out of range in Count.hash(into: Hasher())\"")
+    XCTAssertNil(try findCrash(count.replacingOccurrences(of: "3][n]", with: "3, 4][n]")))
+    XCTAssertEqual(
+      try findCrash(
+        "struct P: Hashable { let x = 1; func hash(into h: inout Hasher) { fatalError() } }"),
+      "\"Swift traps: Fatal error in P.hash(into: Hasher()) on [x |-> 1]\"")
+  }
+
   func testGlobalStateIsReadInEveryState() throws {
     let text = """
       var items = [1, 2]
@@ -460,10 +555,6 @@ final class SilCrashTests: XCTestCase {
         "in the closure that P.run holds"
       ),
       ("let table: Int = [1][3]", "in the first value of table"),
-      (
-        "struct P: Hashable { let x = 1; func hash(into h: inout Hasher) { fatalError() } }",
-        "in P.hash(into:), which takes a hasher of the library"
-      ),
       (
         bag + "func first(_ b: Bag<String>) -> String { b.xs[0] }",
         "in first(_:), which takes a Bag<String>"

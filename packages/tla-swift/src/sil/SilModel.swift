@@ -981,6 +981,7 @@ private final class SilValues {
       }
       return named(made)
     }
+    if type == "Hasher" { return basic("{<<>>}", size: 1) }
     // The module's SIL doesn't declare a type of another module. Two different values stand for
     // all of them while the checked code only passes them on. They are records, because a library
     // function that expects a collection would accept a string.
@@ -1860,7 +1861,9 @@ func makeSilModel(
   }
   var candidateActions: [SilAction] = []
   for function in own
-  where !isStateless && !predicates.contains(where: { $0.symbol == function.symbol }) {
+  where !isStateless && !predicates.contains(where: { $0.symbol == function.symbol })
+    && !module.isMadeForHashing(function)
+  {
     let types = silParameters(function)
     if isInherited, let stateName, !isGeneric(function), let owner = module.classOf(function),
       !Set(module.superclasses(owner)).isDisjoint(with: module.subclasses(stateName))
@@ -2874,8 +2877,11 @@ func makeSilModel(
     )
   }
   if let stateType, canAllFail, enumStart == nil, shared == nil {
+    let unmade =
+      translator.skipsMemoryPressure
+      ? " without a handler for memory pressure, which it can't model" : ""
     initial.append(
-      "(\(refused.map { "(\($0))" }.joined(separator: " /\\ ")) /\\ Assert(FALSE, \"tla-swift can't check this: no value it tries makes a \(stateType)\"))"
+      "(\(refused.map { "(\($0))" }.joined(separator: " /\\ ")) /\\ Assert(FALSE, \"tla-swift can't check this: no value it tries makes a \(stateType)\(unmade)\"))"
     )
   }
   if isStateless { initial.append("TRUE") }
@@ -3675,13 +3681,17 @@ func makeSilModel(
     areCrashesSkipped
     ? "[k |-> \"skip\", r |-> message]"
     : "Assert(FALSE, \"\(trapped): \" \\o message)"
+  let length = silRefusalStart.count
+  let isRefusal =
+    "Len(message) > \(length) /\\ SubSeq(message, 1, \(length)) = \"\(silRefusalStart)\""
   // Constants never change, so the program that refines this one doesn't have to map them.
   let mapped = abstract == nil ? variables : ["state"]
   var text = "---- MODULE \(abstract?.module ?? "Program") ----\n"
   text += "EXTENDS \(silLibraryModuleName)\n\nVARIABLES \(mapped.joined(separator: ", "))\n\n"
   text += symmetry
   text += constants
-  text += "SilTrap(message) == \(trap)\n"
+  // A call that the checker can't follow is no crash, wherever it comes from.
+  text += "SilTrap(message) == IF \(isRefusal) THEN Assert(FALSE, message) ELSE \(trap)\n"
   text += "SilStrings == {\(listStrings(translator))}\n\n"
   // TLC prints variables in an order that depends on every name, so other programs don't get these.
   if hasChildren { text += silTaskModule + "\n\n" }

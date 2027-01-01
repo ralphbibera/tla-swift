@@ -29,12 +29,16 @@ enum SilSubject: Equatable {
   }
 }
 
+func isRefusal(_ message: String) -> Bool {
+  message.contains("the second argument was:\n\"\(silRefusalStart)")
+}
+
 /// Whether the message says what is wrong with the program, and not what the checker can't follow.
 func isFinding(_ message: String) -> Bool {
   guard let text = silBetween(message + "\n", "the second argument was:\n\"", "\n") else {
     return false
   }
-  return !text.hasPrefix("tla-swift can't") && !text.hasPrefix("the trace has no")
+  return !text.hasPrefix(silRefusalStart) && !text.hasPrefix("the trace has no")
 }
 
 func describeUntestedLoops(_ names: Set<String>) -> [String] {
@@ -96,9 +100,7 @@ private func offered(_ module: SilModule, isPublicOnly: Bool) -> [SilFunction] {
     }
     // `@Observable` gives each property such an init, for the inits of the class.
     if function.name.hasSuffix(".init") { return false }
-    // The library calls these, with a hasher that has no value to try.
-    guard !function.name.hasSuffix(".hash(into:)"), !function.name.hasSuffix(".hashValue.getter")
-    else { return false }
+    if module.isMadeForHashing(function) { return false }
     let name = function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
     let plain = name.hasPrefix("static ") ? String(name.dropFirst(7)) : name
     let isListed = [plain, "." + plain].contains {
@@ -232,14 +234,6 @@ private func findUncalled(_ module: SilModule, _ offered: [SilFunction]) -> [Sil
           "a crash when code outside sets \(function.name.dropLast(7))",
           name: silPlainName(function.name)))
     }
-    // The compiler writes these too, and they look the same in its output.
-    if function.name.hasSuffix(".hash(into:)"), module.sourceText.contains("func hash(into") {
-      found.append(
-        SilUncalledCode("a crash in \(function.name), which takes a hasher of the library"))
-    }
-    if function.name.hasSuffix(".hashValue.getter"), module.sourceText.contains("var hashValue") {
-      found.append(SilUncalledCode("a crash in \(function.name.dropLast(7))"))
-    }
   }
   let used = globalSymbols(findReachable(offered.map(\.symbol), in: module))
   for global in module.globals where !global.isPrivate && !global.name.isEmpty {
@@ -269,6 +263,29 @@ private func classInit(_ function: SilFunction) -> String? {
   function.name.range(of: ".__allocating_init(").map { String(function.name[..<$0.lowerBound]) }
 }
 
+/// Whether code outside passes a variable of its own. The library passes a new hasher.
+func takesInout(_ parameters: [(type: String, isInout: Bool)]) -> Bool {
+  parameters.contains { $0.isInout && $0.type != "Hasher" }
+}
+
+extension SilModule {
+  /// Whether this only serves collections, as what the compiler writes for a Hashable type does.
+  func isMadeForHashing(_ function: SilFunction) -> Bool {
+    if function.name.hasSuffix(".hashValue.getter") {
+      // It calls hash(into:), which is checked on its own.
+      return function.lines.contains { line in
+        line.contains("_hashValue3for") || line.contains("_rawHashValue4seed")
+      }
+    }
+    // The hasher itself is no object of the program.
+    let changes = findReachable([function.symbol], in: self).flatMap(\.lines).contains { line in
+      line.contains("begin_access [modify] [dynamic]") || line.contains("UnsafeMutablePointer")
+    }
+    guard function.name.hasSuffix(".hash(into:)"), !changes else { return false }
+    do { return try !canCrash(function, in: self) } catch { return false }
+  }
+}
+
 /// Calls of functions that take all that they read, apart from global variables.
 func makeReaders(
   _ functions: [SilFunction], in module: SilModule
@@ -279,7 +296,7 @@ func makeReaders(
     let types = silParameters(function)
     if isGeneric(function) {
       if let reason = module.genericRefusal(function) { leftOut.append((function, reason)) }
-    } else if types.contains(where: \.isInout) {
+    } else if takesInout(types) {
       leftOut.append((function, "takes an inout parameter"))
     } else {
       calls.append(
@@ -591,6 +608,20 @@ extension CheckResult {
   }
 
   /// Says in the message which call crashed.
+  /// A call in an assumption that can't be followed breaks no assumption.
+  mutating func separateRefusal() {
+    guard status == .assumptionViolation, let violation, let reason = violation.message,
+      isRefusal(reason)
+    else { return }
+    let message = "Evaluating assumption \(violation.name) failed.\n\(reason)"
+    status = .error
+    self.violation = nil
+    failure = EvaluationFailure(
+      code: MessageCode.assumptionEvaluationError, message: message, toolMessage: message,
+      trace: [],
+      exitCode: ExitStatus.error)
+  }
+
   mutating func nameCrash(_ call: String) {
     func add(_ text: String) -> String {
       guard let end = text.range(of: "\"", options: .backwards) else { return text }

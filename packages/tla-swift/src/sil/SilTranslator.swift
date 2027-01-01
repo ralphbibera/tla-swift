@@ -78,6 +78,8 @@ func isSilDescribed(_ symbol: String) -> Bool {
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
+private let silPressureRefusal = "\"\(silRefusalStart) model a handler for memory pressure\""
+
 final class SilTranslator {
   private enum Step {
     case field(String)
@@ -1193,6 +1195,8 @@ final class SilTranslator {
       guard block.instructions.contains(where: { $0.text == "utf8 \"Precondition failed\"" }) else {
         return false
       }
+      // The library calls this, so nobody can keep to what it expects.
+      if function.name.hasSuffix(".hash(into:)") { return false }
       var before: Set<String> = [block.label]
       var count = 0
       while count != before.count {
@@ -1346,7 +1350,7 @@ final class SilTranslator {
     func translate(_ block: SilBlock) throws {
       if function.registersMemoryPressure(block) {
         owner.skipsMemoryPressure = true
-        output += result("skip", "\"a handler for memory pressure is not translated yet\"")
+        output += result("skip", silPressureRefusal)
         return
       }
       if !finishing.contains(block.label), isPrecondition(block) {
@@ -3507,6 +3511,14 @@ final class SilTranslator {
             usesGlobals: usesGlobals, usesHeap: usesHeap))
         return
       }
+      // The init of a class is called by the function that makes the object.
+      let isOwnInit =
+        function.name.contains(".__allocating_init(")
+        && owner.module.functions[symbol]?.registersMemoryPressure == true
+      if isOwnInit {
+        let isRefused = "\(answer).k = \"skip\" /\\ \(answer).r = \(silPressureRefusal)"
+        output += "IF \(isRefused) THEN \(result("skip", "\(answer).r")) ELSE\n  "
+      }
       if function.isForwarding {
         owner.forwards[function.symbol] = symbol
         output += "IF \(answer).k = \"skip\" THEN \(result("skip", "\(answer).r")) ELSE\n  "
@@ -5271,6 +5283,8 @@ extension SilFunction {
     guard captured.count == made.operands.count - 1 else { return nil }
     return (String(target.text.prefix { $0 != " " }), captured)
   }
+
+  fileprivate var registersMemoryPressure: Bool { blocks.contains(where: registersMemoryPressure) }
 
   fileprivate func registersMemoryPressure(_ block: SilBlock) -> Bool {
     name.contains(".init(")
