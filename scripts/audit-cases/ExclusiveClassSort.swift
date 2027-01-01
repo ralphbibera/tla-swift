@@ -1,3 +1,4 @@
+// audit: refused
 final class Shelf {
   var items = [3, 1, 2]
   var n = 1

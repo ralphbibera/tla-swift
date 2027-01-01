@@ -1,3 +1,4 @@
+// audit: refused
 class Animal { var n = 0; init() {} }
 final class Dog: Animal {}
 var n = 0

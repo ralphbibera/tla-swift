@@ -1,3 +1,4 @@
+// audit: refused
 class Base { func f(a: Int) -> Int { a }; func f(b: Int) -> Int { b * 10 } }
 class Sub: Base { override func f(a: Int) -> Int { a * 100 } }
 var n = 0

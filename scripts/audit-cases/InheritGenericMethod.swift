@@ -1,3 +1,4 @@
+// audit: refused
 class Base { func f<T>(_ x: T, _ y: [T]) -> Int { y.count } }
 class Child: Base { override func f<T>(_ x: T, _ y: [T]) -> Int { y.count * 10 } }
 var r = 0

@@ -1,3 +1,4 @@
+// audit: refused
 class Base { var tag: Int { 1 }; func next(_ x: Sub) -> Base? { nil }; func size() -> Int? { nil } }
 class Sub: Base { override var tag: Int { 2 }; override func next(_ x: Base) -> Sub { self }; override func size() -> Int { 20 } }
 final class Leaf: Sub { override var tag: Int { 3 }; override func next(_ x: Base) -> Leaf { Leaf() }; override func size() -> Int { 300 } }

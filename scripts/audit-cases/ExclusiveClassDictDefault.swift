@@ -1,3 +1,4 @@
+// audit: refused
 final class Shelf {
   var counts = ["a": 1]
   var n = 1

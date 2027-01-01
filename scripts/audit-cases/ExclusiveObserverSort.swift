@@ -1,3 +1,4 @@
+// audit: refused
 final class Shelf {
   private(set) var items = [3, 1] { didSet { changes += 1 } }
   private(set) var changes = 0

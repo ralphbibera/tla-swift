@@ -39,6 +39,27 @@ You can also check the repository's own TLA+ modules and Swift examples by hand:
 .build/debug/tla examples/swift-source/Race.swift
 ```
 
+## Compare Swift cases with compiled Swift
+
+Each case in `scripts/audit-cases` is a small program and a `.call` file with the code that runs it. The audit compiles and runs both, checks the program with `tla`, and compares the answers:
+
+```shell
+.build/debug/scripts audit-swift --tla .build/debug/tla --filter Mutex
+```
+
+Some cases are there to show that `tla` refuses code that it can't check. Those start with this line:
+
+```swift
+// audit: refused
+```
+
+The line must be true on every system and Swift version:
+
+- `REFUSED` means that `tla` refuses a case without the line, or passes it without calling the functions in the `.call` file. Fix that, or add the line if the refusal is right.
+- `NOT-REFUSED` means that `tla` now checks a case with the line. Remove the line.
+
+Both fail the audit. When only one system refuses a case, its library or compiler uses another name for something. Describe that name too.
+
 ## Match the reference tools
 
 TLA-swift ports tla-ts, which ports TLC, SANY and tlapm. Read the matching tla-ts source before changing a port; when it leaves a question open, check TLC's source. These rules govern every change:

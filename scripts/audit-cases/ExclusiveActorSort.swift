@@ -1,3 +1,4 @@
+// audit: refused
 actor Store {
   private(set) var items = [3, 1, 2]
   init() {}

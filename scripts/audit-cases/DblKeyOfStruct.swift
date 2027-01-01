@@ -1,3 +1,4 @@
+// audit: refused
 struct Key: Hashable { var x: Double }
 var n = 0
 var z = 0.0

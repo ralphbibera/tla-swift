@@ -1,3 +1,4 @@
+// audit: refused
 enum E: Error { case bad }
 func check(_ x: Int) throws -> Int { if x > 8 { throw E.bad }; return -x }
 

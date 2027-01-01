@@ -1,3 +1,4 @@
+// audit: refused
 final class Box { var v: Int = 0 }
 var a: Box? = Box()
 var b: Box? = nil

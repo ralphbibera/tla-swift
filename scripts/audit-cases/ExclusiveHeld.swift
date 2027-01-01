@@ -1,3 +1,4 @@
+// audit: refused
 final class Shelf {
   private(set) var items = [3, 1, 2]
   private(set) var other = [9]

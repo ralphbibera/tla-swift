@@ -1,3 +1,4 @@
+// audit: refused
 protocol Shape { var area: Int { get } }
 struct Square: Shape { var area = 1 }
 struct Circle: Shape { var area = 2 }

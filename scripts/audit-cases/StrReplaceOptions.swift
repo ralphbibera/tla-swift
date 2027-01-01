@@ -1,3 +1,4 @@
+// audit: refused
 import Foundation
 var text = "AaA"
 func step() {

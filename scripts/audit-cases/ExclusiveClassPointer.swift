@@ -1,3 +1,4 @@
+// audit: refused
 struct Point { var x = 1; var y = 2; mutating func set(_ f: () -> Int) { x = f() }; func sum(_ f: () -> Void) -> Int { f(); return x + y } }
 final class Shelf {
   var point = Point()

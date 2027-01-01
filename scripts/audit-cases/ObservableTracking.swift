@@ -1,3 +1,4 @@
+// audit: refused
 import Observation
 @Observable final class Watch { private(set) var n = 0; private(set) var seen = 0; init() { watch() }
   func watch() { withObservationTracking { _ = n } onChange: { [self] in seen += 1 } }

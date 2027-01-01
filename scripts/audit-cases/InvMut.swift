@@ -1,3 +1,4 @@
+// audit: refused
 var n: Int = 0
 private func f() -> Bool { n += 1; return true }
 func step() { n = 0 }

@@ -1,3 +1,4 @@
+// audit: refused
 var items = [3, 1, 2]
 var counts = ["a": 1]
 private func less(_ a: Int, _ b: Int) -> Bool { items.count > 0 && a < b }

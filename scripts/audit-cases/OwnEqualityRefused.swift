@@ -1,3 +1,4 @@
+// audit: refused
 struct Name: Hashable {
   var text: String; var note = 0
   static func == (a: Name, b: Name) -> Bool { a.text == b.text }

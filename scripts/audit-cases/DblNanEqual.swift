@@ -1,3 +1,4 @@
+// audit: refused
 struct Item: Equatable { var price: Double; var note = "" }
 enum Value: Equatable { case none, some(Double) }
 var n = 0

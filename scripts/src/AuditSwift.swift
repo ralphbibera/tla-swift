@@ -20,18 +20,21 @@ enum AuditNativeOutcome: Equatable, Sendable {
 
 enum AuditCheckerOutcome: Equatable, Sendable {
   case exited(Int32, detail: String)
+  /// The checker can't check the case, or passed it without the functions that it calls.
+  case refused(String)
   case timedOut
 
   var label: String {
     switch self {
     case .exited(let code, _): return String(code)
+    case .refused: return "refused"
     case .timedOut: return "timeout"
     }
   }
 
   var detail: String {
     switch self {
-    case .exited(_, let detail): return detail
+    case .exited(_, let detail), .refused(let detail): return detail
     case .timedOut: return "timed out"
     }
   }
@@ -43,6 +46,8 @@ enum AuditVerdict: String, Equatable, Sendable {
   case missedTrap = "MISSED-TRAP"
   case falseTrap = "FALSE-TRAP"
   case check
+  case newRefusal = "REFUSED"
+  case oldRefusal = "NOT-REFUSED"
   case timeout = "TIMEOUT"
   case noCompile = "NOCOMPILE"
   case nativeUnexpected = "NATIVE-UNEXPECTED"
@@ -50,7 +55,9 @@ enum AuditVerdict: String, Equatable, Sendable {
   var isFailure: Bool {
     switch self {
     case .ok, .check: return false
-    case .falsePass, .missedTrap, .falseTrap, .timeout, .noCompile, .nativeUnexpected: return true
+    case .falsePass, .missedTrap, .falseTrap, .newRefusal, .oldRefusal, .timeout, .noCompile,
+      .nativeUnexpected:
+      return true
     }
   }
 }
@@ -62,20 +69,29 @@ struct AuditCaseResult: Sendable {
   let verdict: AuditVerdict
 }
 
-func auditVerdict(native: AuditNativeOutcome, checker: AuditCheckerOutcome) -> AuditVerdict {
+func auditVerdict(
+  native: AuditNativeOutcome, checker: AuditCheckerOutcome, isRefusalExpected: Bool
+) -> AuditVerdict {
   switch native {
   case .noCompile: return .noCompile
   case .unexpected: return .nativeUnexpected
   case .passed, .violated, .trap: break
   }
-  guard case .exited(let code, _) = checker else { return .timeout }
+  let code: Int32
+  switch checker {
+  case .timedOut: return .timeout
+  case .refused: return isRefusalExpected ? .ok : .newRefusal
+  case .exited(let status, _): code = status
+  }
   switch native {
   case .violated where code == 0: return .falsePass
   case .trap where code == 0: return .missedTrap
   case .passed where code == 12: return .check
-  case .passed where code != 0 && code != 255: return .falseTrap
-  case .violated where code != 12 && code != 255: return .falseTrap
-  default: return .ok
+  case .passed where code != 0: return .falseTrap
+  case .violated where code != 12: return .falseTrap
+  // Other codes say that the checker itself failed.
+  case .trap where ![10, 12, 14].contains(code): return .falseTrap
+  default: return isRefusalExpected ? .oldRefusal : .ok
   }
 }
 
@@ -183,6 +199,8 @@ func runSwiftAudit(
   var missedTrapCount = 0
   var falseTrapCount = 0
   var checkCount = 0
+  var newRefusalCount = 0
+  var oldRefusalCount = 0
   var timeoutCount = 0
   var noCompileCount = 0
   var unexpectedCount = 0
@@ -198,18 +216,18 @@ func runSwiftAudit(
     case .missedTrap: missedTrapCount += 1
     case .falseTrap: falseTrapCount += 1
     case .check: checkCount += 1
+    case .newRefusal: newRefusalCount += 1
+    case .oldRefusal: oldRefusalCount += 1
     case .timeout: timeoutCount += 1
     case .noCompile: noCompileCount += 1
     case .nativeUnexpected: unexpectedCount += 1
     }
-    if case .exited(let code, _) = result.checker {
-      switch code {
-      case 0: tlaPassCount += 1
-      case 12: tlaViolateCount += 1
-      case 75: tlaTrapCount += 1
-      case 255: tlaRefuseCount += 1
-      default: break
-      }
+    switch result.checker {
+    case .refused: tlaRefuseCount += 1
+    case .exited(0, _): tlaPassCount += 1
+    case .exited(12, _): tlaViolateCount += 1
+    case .exited: tlaTrapCount += 1
+    case .timedOut: break
     }
     let detail = result.checker.detail
     let suffix = detail.isEmpty ? "" : " \(detail)"
@@ -219,7 +237,7 @@ func runSwiftAudit(
   }
 
   print(
-    "SUMMARY total=\(results.count) ok=\(okCount) false_pass=\(falsePassCount) missed_trap=\(missedTrapCount) false_trap=\(falseTrapCount) check=\(checkCount) timeout=\(timeoutCount) nocompile=\(noCompileCount) unexpected=\(unexpectedCount) tla_pass=\(tlaPassCount) tla_violate=\(tlaViolateCount) tla_trap=\(tlaTrapCount) tla_refuse=\(tlaRefuseCount)"
+    "SUMMARY total=\(results.count) ok=\(okCount) false_pass=\(falsePassCount) missed_trap=\(missedTrapCount) false_trap=\(falseTrapCount) check=\(checkCount) refused=\(newRefusalCount) not_refused=\(oldRefusalCount) timeout=\(timeoutCount) nocompile=\(noCompileCount) unexpected=\(unexpectedCount) tla_pass=\(tlaPassCount) tla_violate=\(tlaViolateCount) tla_trap=\(tlaTrapCount) tla_refuse=\(tlaRefuseCount)"
   )
   return !results.contains { $0.verdict.isFailure }
 }
@@ -252,10 +270,42 @@ private func runSingleAuditCase(
 
   let native = try runNativeCase(mainFile: mainFile, binary: binary, in: scratch)
   let checker = try runCheckerCase(
-    command: checkerCommand, caseFileName: "\(name).swift", in: scratch, timeout: timeout)
+    command: checkerCommand, caseFileName: "\(name).swift",
+    called: findCalledFunctions(callText), in: scratch, timeout: timeout)
   return AuditCaseResult(
     name: name, native: native, checker: checker,
-    verdict: auditVerdict(native: native, checker: checker))
+    verdict: auditVerdict(
+      native: native, checker: checker,
+      isRefusalExpected: try findRefusalMark(swiftText)))
+}
+
+/// Whether a case has the line of those that the checker is meant to refuse.
+func findRefusalMark(_ swiftText: String) throws -> Bool {
+  let marks = lines(of: swiftText).filter { $0.hasPrefix("// audit:") }
+  if let unknown = marks.first(where: { $0 != "// audit: refused" }) {
+    throw ScriptError("The only audit line is \"// audit: refused\", not \"\(unknown)\"")
+  }
+  return !marks.isEmpty
+}
+
+/// The functions that a `.call` file calls, without those of the library and inits.
+func findCalledFunctions(_ callText: String) -> [String] {
+  let words: Set = ["print", "do", "catch", "if", "for", "while", "switch"]
+  return callText.matches(of: /([A-Za-z_]\w*)\s*[({]/).map { String($0.1) }.filter {
+    $0.first?.isUppercase == false && !words.contains($0)
+  }
+}
+
+/// The first function that a passing check neither called nor looked at.
+func findUncalled(_ called: [String], in output: [String]) -> String? {
+  // A check that starts again with fewer functions prints its actions again.
+  let considered = [
+    "actions:", "rules:", "called ", "not called because nothing in them can crash",
+  ]
+  .compactMap { start in output.last { $0.hasPrefix(start) } }
+  let words = Set(
+    considered.flatMap { $0.split { !($0.isLetter || $0.isNumber || $0 == "_") } }.map(String.init))
+  return called.first { !words.contains($0) }
 }
 
 private func runNativeCase(mainFile: URL, binary: URL, in scratch: URL) throws -> AuditNativeOutcome
@@ -280,7 +330,7 @@ private func runNativeCase(mainFile: URL, binary: URL, in scratch: URL) throws -
 }
 
 private func runCheckerCase(
-  command: [String], caseFileName: String, in scratch: URL, timeout: Double
+  command: [String], caseFileName: String, called: [String], in scratch: URL, timeout: Double
 ) throws -> AuditCheckerOutcome {
   let ran = try runCommand(command + [caseFileName], in: scratch, timeout: timeout)
   guard let code = ran.exitCode else { return .timedOut }
@@ -289,8 +339,11 @@ private func runCheckerCase(
     allLines.first { $0.contains("Error") || $0.contains("No error") }
     ?? allLines.first { !isBlank($0) }
     ?? ""
-  if code != 0, let limit = allLines.first(where: { $0.contains("tla-swift can't model") }) {
-    return .exited(255, detail: String(limit.prefix(110)))
+  if code != 0, let limit = allLines.first(where: { $0.contains("tla-swift can't ") }) {
+    return .refused(String(limit.prefix(110)))
+  }
+  if code == 0, let name = findUncalled(called, in: allLines) {
+    return .refused("the check passes without a call of \(name)")
   }
   return .exited(code, detail: String(firstMatch.prefix(110)))
 }

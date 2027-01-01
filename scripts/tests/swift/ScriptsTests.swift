@@ -95,27 +95,48 @@ final class ScriptsTests: XCTestCase {
     XCTAssertEqual(finished.errorOutput, "bad\n")
   }
 
+  func testAuditReadsTheMarkOfARefusedCase() throws {
+    XCTAssertTrue(try findRefusalMark("// audit: refused\nvar n = 0\n"))
+    XCTAssertFalse(try findRefusalMark("var n = 0 // audit: refused\n"))
+    XCTAssertThrowsError(try findRefusalMark("// audit: refused on Linux\n"))
+  }
+
+  func testAuditSeesThatAPassCalledNothing() {
+    let called = findCalledFunctions(
+      "var s = Shop(); s.buy(2)\ndo { try run { } } catch {}; print(ok(s))")
+    XCTAssertEqual(called, ["buy", "run", "ok"])
+    let first = ["rules: ok", "actions: Shop.buy(_:), run(_:)"]
+    XCTAssertNil(findUncalled(called, in: first))
+    XCTAssertEqual(findUncalled(called, in: first + ["actions: run(_:)"]), "buy")
+    XCTAssertEqual(findUncalled(called, in: ["rules: ok"]), "buy")
+  }
+
   func testAuditVerdictCatchesFalsePassAndMissedTrap() throws {
+    func verdict(
+      _ native: AuditNativeOutcome, _ checker: AuditCheckerOutcome, isRefusalExpected: Bool = false
+    ) -> AuditVerdict {
+      auditVerdict(native: native, checker: checker, isRefusalExpected: isRefusalExpected)
+    }
+    XCTAssertEqual(verdict(.violated, .exited(0, detail: "")), .falsePass)
+    XCTAssertEqual(verdict(.trap, .exited(0, detail: "")), .missedTrap)
+    XCTAssertEqual(verdict(.violated, .exited(12, detail: "")), .ok)
+    XCTAssertEqual(verdict(.trap, .exited(14, detail: "")), .ok)
+    XCTAssertEqual(verdict(.passed, .exited(0, detail: "")), .ok)
+    XCTAssertEqual(verdict(.passed, .exited(12, detail: "")), .check)
+    XCTAssertEqual(verdict(.violated, .timedOut), .timeout)
+    XCTAssertEqual(verdict(.violated, .exited(14, detail: "")), .falseTrap)
+    for native in [AuditNativeOutcome.passed, .violated, .trap] {
+      XCTAssertEqual(verdict(native, .exited(255, detail: "")), .falseTrap)
+      XCTAssertEqual(verdict(native, .refused("")), .newRefusal)
+      XCTAssertEqual(verdict(native, .refused(""), isRefusalExpected: true), .ok)
+    }
     XCTAssertEqual(
-      auditVerdict(native: .violated, checker: .exited(0, detail: "")), .falsePass)
+      verdict(.violated, .exited(12, detail: ""), isRefusalExpected: true), .oldRefusal)
+    XCTAssertEqual(verdict(.passed, .exited(0, detail: ""), isRefusalExpected: true), .oldRefusal)
     XCTAssertEqual(
-      auditVerdict(native: .trap, checker: .exited(0, detail: "")), .missedTrap)
-    XCTAssertEqual(
-      auditVerdict(native: .violated, checker: .exited(12, detail: "")), .ok)
-    XCTAssertEqual(
-      auditVerdict(native: .trap, checker: .exited(75, detail: "")), .ok)
-    XCTAssertEqual(
-      auditVerdict(native: .trap, checker: .exited(255, detail: "")), .ok)
-    XCTAssertEqual(
-      auditVerdict(native: .passed, checker: .exited(0, detail: "")), .ok)
-    XCTAssertEqual(
-      auditVerdict(native: .passed, checker: .exited(12, detail: "")), .check)
-    XCTAssertEqual(
-      auditVerdict(native: .violated, checker: .timedOut), .timeout)
-    XCTAssertEqual(
-      auditVerdict(native: .violated, checker: .exited(14, detail: "")), .falseTrap)
-    XCTAssertEqual(
-      auditVerdict(native: .violated, checker: .exited(255, detail: "")), .ok)
+      verdict(.violated, .exited(0, detail: ""), isRefusalExpected: true), .falsePass)
+    XCTAssertTrue(AuditVerdict.newRefusal.isFailure)
+    XCTAssertTrue(AuditVerdict.oldRefusal.isFailure)
     XCTAssertTrue(AuditVerdict.falsePass.isFailure)
     XCTAssertTrue(AuditVerdict.missedTrap.isFailure)
     XCTAssertFalse(AuditVerdict.ok.isFailure)
