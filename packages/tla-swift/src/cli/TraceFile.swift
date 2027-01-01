@@ -68,7 +68,7 @@ func checkTraceFile(_ path: String, _ options: CheckOptions, _ printer: MessageP
   case .brokenContractState(let name, let index):
     try printer.print(
       MessageCode.general, .error,
-      "Invariant \(silWritten(name)) is violated at step \(index) of the trace.")
+      "Invariant \(name) is violated at step \(index) of the trace.")
     status = ExitStatus.safetyViolation
   case .mismatch(let message, let index, let step, let trace):
     try printer.print(MessageCode.general, .error, message)

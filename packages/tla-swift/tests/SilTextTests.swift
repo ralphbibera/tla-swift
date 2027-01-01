@@ -155,6 +155,35 @@ final class SilTextTests: XCTestCase {
     XCTAssertEqual(silWritten(try XCTUnwrap(result.violation?.name)), "istKlöin")
   }
 
+  func testApiAndCrashesNameThingsAsWritten() throws {
+    let crash = """
+      struct Kiste {
+        private(set) var größe = 0
+        mutating func füge(_ n: Int) { größe += 1; precondition(größe < 2) }
+      }
+      /// @always
+      func klein(_ k: Kiste) -> Bool { k.größe < 9 }
+      """
+    let crashed = TLA.check(try TLA.compile(source: crash, fileName: "Crash.swift"))
+    XCTAssertTrue(
+      crashed.failure?.message.contains("failed in Kiste.füge(") == true, "\(crashed)")
+    let plain = "/// @always\nfunc spät(_ ñ: Int) -> Bool { ñ < 1 }"
+    let wrong = TLA.check(try TLA.compile(source: plain, fileName: "Plain.swift"))
+    XCTAssertEqual(wrong.violation?.name, "spät")
+    XCTAssertEqual(wrong.violation?.trace.last?.state["tried"]?.text, "[spät |-> [ñ |-> 1]]")
+    for result in [crashed, wrong] { XCTAssertFalse("\(result)".contains("zx"), "\(result)") }
+    let model = try options(compile(plain))
+    let found = try checkSilSearch(model, check: parallelCheck, bounded: { _ in })
+    let shown = try XCTUnwrap(found.violation?.trace.last?.state)
+    XCTAssertEqual(try formatState(shown), "tried = [spät |-> [ñ |-> 1]]\n")
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json")
+    try writeProgramTrace(
+      found, file.path, model, createMessagePrinter(MessagePrinterOptions(isTool: false)))
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let json = try String(contentsOf: file, encoding: .utf8)
+    XCTAssertTrue(json.contains(#""name":"spät""#) && !json.contains("zx"), json)
+  }
+
   func testNamesThatDifferOnlyOutsideAscii() throws {
     let result = try check(
       """

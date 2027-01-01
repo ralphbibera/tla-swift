@@ -276,7 +276,7 @@ struct SilView {
     let entries = (0..<function.domain.length).map { (function.domain[$0], function.range[$0]) }
     let fields = try entries.compactMap { key, value -> SilShownField? in
       guard case .string(let name) = key else { return nil }
-      return SilShownField(name: name.text, value: try part(value, ""))
+      return SilShownField(name: silWritten(name.text), value: try part(value, ""))
     }
     if fields.count == entries.count { return .structure(fields) }
     return .dictionary(try entries.map { (try part($0, ""), try part($1, "")) }, isObject: false)

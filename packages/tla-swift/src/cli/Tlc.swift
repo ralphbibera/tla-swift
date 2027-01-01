@@ -667,6 +667,7 @@ private func runSwiftModule(
     }
     return path
   }
+  printer.isProgram = true
   if args.isFramePrinted {
     writeStdout(try frame.map { try $0.text(view) } ?? "")
   }

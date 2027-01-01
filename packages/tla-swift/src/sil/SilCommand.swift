@@ -305,7 +305,7 @@ private func selectTraced(_ models: [SilModel]) throws -> SilModel {
 extension SilModel {
   /// The lines that a check prints before it starts.
   func getShownNotes(isTraced: Bool, isRandom: Bool = false) -> [String] {
-    fileNotes
+    fileNotes.map(silWritten)
       + notes.compactMap { note in
         // A trace holds its own values, whatever a search would try.
         let isAboutSearch = ["search:", "tried:", "NOT COVERED by this result: other values of"]

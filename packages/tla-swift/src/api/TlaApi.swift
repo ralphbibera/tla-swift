@@ -457,12 +457,12 @@ public enum TLA {
       spec.model?.getShownNotes(isTraced: options.trace != nil).filter(isLimitNote) ?? []
     engineOptions.onPrint = { text in
       if let note = getPrintedNote(text), spec.isSwift { notes.append(note) }
-      (options.onPrint ?? logStdout)(text)
+      (options.onPrint ?? logStdout)(spec.isSwift ? silWritten(text) : text)
     }
     let onProgress = options.onProgress
     if let onProgress {
       engineOptions.onProgress = { progress in
-        if let converted = convertProgress(progress) {
+        if let converted = convertProgress(progress, isSwift: spec.isSwift) {
           onProgress(converted)
         }
       }
@@ -478,13 +478,13 @@ public enum TLA {
         if let trace = options.trace {
           engineOptions.allowsWideIntegers = spec.isSwift
           engineOptions.programView = spec.model?.view
-          return try convertTraceResult(
-            validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
+          let found = try validateTrace(engineOptions, parseObservedTrace(trace, "trace"))
+          return convertTraceResult(found, isSwift: spec.isSwift)
         }
         return convertResult(
           try engineCheck(engineOptions, clock: clock, spec: spec) {
             if isLimitNote($0) { notes.append($0) }
-          })
+          }, isSwift: spec.isSwift)
       }
       if let onProgress, options.isContinued != true, let violation = converted.violation {
         onProgress(
@@ -680,46 +680,47 @@ private func convertStatus(_ status: CheckStatus) -> TLA.CheckStatus {
   }
 }
 
-private func convertStateRecord(_ record: StateRecord) -> [String: TlaValue] {
+private func convertStateRecord(_ record: StateRecord, isSwift: Bool) -> [String: TlaValue] {
   var result: [String: TlaValue] = [:]
   let count = min(record.names.count, record.values.count)
   result.reserveCapacity(count)
   for index in 0..<count {
-    result[record.names[index].text] = TlaValue(text: engineFormatValue(record.values[index]))
+    let text = engineFormatValue(record.values[index])
+    result[record.names[index].text] = TlaValue(text: isSwift ? silWritten(text) : text)
   }
   return result
 }
 
-private func convertTrace(_ steps: [TraceStep]) -> [TLA.TraceStep] {
+private func convertTrace(_ steps: [TraceStep], isSwift: Bool) -> [TLA.TraceStep] {
   steps.map { step in
     TLA.TraceStep(
-      action: step.action,
-      label: step.label,
-      state: convertStateRecord(step.state)
+      action: isSwift ? step.action.map(silWritten) : step.action,
+      label: isSwift ? step.label.map(silWritten) : step.label,
+      state: convertStateRecord(step.state, isSwift: isSwift)
     )
   }
 }
 
-private func convertViolation(_ violation: Violation) -> TLA.Violation {
+private func convertViolation(_ violation: Violation, isSwift: Bool) -> TLA.Violation {
   TLA.Violation(
-    name: silWritten(violation.name),
-    trace: convertTrace(violation.trace),
+    name: isSwift ? silWritten(violation.name) : violation.name,
+    trace: convertTrace(violation.trace, isSwift: isSwift),
     loopStart: violation.loopStart,
-    message: violation.message
+    message: isSwift ? violation.message.map(silWritten) : violation.message
   )
 }
 
-private func convertFailure(_ failure: EvaluationFailure) -> TLA.EvaluationFailure {
+private func convertFailure(_ failure: EvaluationFailure, isSwift: Bool) -> TLA.EvaluationFailure {
   TLA.EvaluationFailure(
     code: failure.code,
-    message: failure.message,
-    toolMessage: failure.toolMessage,
-    trace: convertTrace(failure.trace),
+    message: isSwift ? silWritten(failure.message) : failure.message,
+    toolMessage: isSwift ? silWritten(failure.toolMessage) : failure.toolMessage,
+    trace: convertTrace(failure.trace, isSwift: isSwift),
     exitCode: failure.exitCode
   )
 }
 
-private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
+private func convertTraceResult(_ result: TraceValidation, isSwift: Bool) -> TLA.CheckResult {
   let status: TLA.CheckStatus
   let depth: Int
   var mismatch: TLA.TraceMismatch?
@@ -731,15 +732,15 @@ private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
   case .assumption(let failed):
     status = .assumptionViolation
     depth = 0
-    violation = convertViolation(failed)
+    violation = convertViolation(failed, isSwift: isSwift)
   case .invariant(let failed):
     status = .invariantViolation
     depth = failed.trace.count - 1
-    violation = convertViolation(failed)
+    violation = convertViolation(failed, isSwift: isSwift)
   case .brokenContractState(let name, let index):
     status = .invariantViolation
     depth = index
-    violation = convertViolation(Violation(name: name, trace: []))
+    violation = convertViolation(Violation(name: name, trace: []), isSwift: isSwift)
   case .mismatch(let message, let index, let step, let prefix):
     status = .traceMismatch
     depth = index
@@ -749,7 +750,8 @@ private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
     }
     mismatch = TLA.TraceMismatch(
       step: index, reason: index == 0 ? .initialState : step.action == nil ? .transition : .action,
-      state: state, action: step.action, message: message, trace: convertTrace(prefix))
+      state: state, action: step.action, message: isSwift ? silWritten(message) : message,
+      trace: convertTrace(prefix, isSwift: isSwift))
   }
   return TLA.CheckResult(
     mismatch: mismatch, status: status, violation: violation, failure: nil,
@@ -757,11 +759,11 @@ private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
     depth: depth, initialStates: nil)
 }
 
-private func convertResult(_ result: CheckResult) -> TLA.CheckResult {
+private func convertResult(_ result: CheckResult, isSwift: Bool) -> TLA.CheckResult {
   TLA.CheckResult(
     mismatch: nil, status: convertStatus(result.status),
-    violation: result.violation.map(convertViolation),
-    failure: result.failure.map(convertFailure),
+    violation: result.violation.map { convertViolation($0, isSwift: isSwift) },
+    failure: result.failure.map { convertFailure($0, isSwift: isSwift) },
     generatedStates: result.generatedStates,
     distinctStates: result.distinctStates,
     queuedStates: result.queuedStates,
@@ -772,7 +774,7 @@ private func convertResult(_ result: CheckResult) -> TLA.CheckResult {
   )
 }
 
-private func convertProgress(_ progress: CheckProgress) -> TLA.CheckProgress? {
+private func convertProgress(_ progress: CheckProgress, isSwift: Bool) -> TLA.CheckProgress? {
   switch progress {
   case .progress(let stats):
     return TLA.CheckProgress(
@@ -790,7 +792,7 @@ private func convertProgress(_ progress: CheckProgress) -> TLA.CheckProgress? {
       distinctStates: 0,
       queuedStates: 0,
       depth: 0,
-      violation: convertViolation(violationProgress.violation)
+      violation: convertViolation(violationProgress.violation, isSwift: isSwift)
     )
   default:
     return nil

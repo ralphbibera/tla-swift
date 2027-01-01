@@ -31,7 +31,8 @@ final class MessagePrinter {
   let isTool: Bool
   let isDiffTrace: Bool
   let version: TlcVersion
-  let printOutput: (String) -> Void
+  /// Whether the model is of Swift code, whose names then print as written.
+  var isProgram = false
   private let options: MessagePrinterOptions
   private var warnings: Set<String> = []
 
@@ -40,7 +41,10 @@ final class MessagePrinter {
     isTool = options.isTool
     isDiffTrace = options.isDiffTrace ?? false
     version = options.version ?? .master
-    printOutput = options.onOutput ?? logStdout
+  }
+
+  func printOutput(_ text: String) {
+    (options.onOutput ?? logStdout)(isProgram ? silWritten(text) : text)
   }
 
   func print(_ code: Int, _ level: MessageLevel, _ text: String) throws {
@@ -54,7 +58,8 @@ final class MessagePrinter {
       isWarning && !options.isTool && warnings.count == 0
       ? "\n(Use the -nowarning option to disable this warning.)"
       : ""
-    let message = formatMessage(options.isTool, code, level, "\(text)\(hint)")
+    let message = formatMessage(
+      options.isTool, code, level, "\(isProgram ? silWritten(text) : text)\(hint)")
     if isWarning && warnings.contains(message) { return }
     if isWarning { warnings.insert(message) }
     logStdout(message)

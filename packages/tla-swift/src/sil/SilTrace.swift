@@ -638,6 +638,6 @@ func writeProgramTrace(
   let names = try trace.first.map { try view.fields($0.state).map { toJsonText($0.name ?? "") } }
   let text =
     "{\"counterexample\":{\"action\":[\(steps.joined(separator: ","))],\"state\":[\(states.joined(separator: ","))]},\"vars\":[\((names ?? []).joined(separator: ","))]}\n"
-  try writeJavaFile(path, Array(text.utf8))
+  try writeJavaFile(path, Array(silWritten(text).utf8))
   printer.printOutput("\"CounterExample written: \(path)\"")
 }
