@@ -53,6 +53,7 @@ final class TlcArguments {
   var isContinued: Bool
   var isDeadlockChecked: Bool
   var isModuleDeadlockChecked: Bool
+  var isStrictAboutThrows: Bool
   var isWarningEnabled: Bool
   var isTraceSpecForced: Bool
   var isTraceSpecDisabled: Bool
@@ -74,7 +75,8 @@ final class TlcArguments {
     recoverDirectory: String?, isCheckpointRequested: Bool, mode: TlcMode, dfidDepth: Int?,
     traceDepth: Int, traceCount: Int?, scheduler: TlcScheduler, actionStatistics: ActionStatistics?,
     behaviorFile: String?, isTool: Bool, isContinued: Bool, isDeadlockChecked: Bool,
-    isModuleDeadlockChecked: Bool, isWarningEnabled: Bool, isTraceSpecForced: Bool,
+    isModuleDeadlockChecked: Bool, isStrictAboutThrows: Bool, isWarningEnabled: Bool,
+    isTraceSpecForced: Bool,
     isTraceSpecDisabled: Bool, isTraceBinaryDisabled: Bool, traceSpecPath: String?,
     isDiffTrace: Bool,
     suppressedCodes: [Int], errorCodes: [Int], userFile: String?,
@@ -110,6 +112,7 @@ final class TlcArguments {
     self.isContinued = isContinued
     self.isDeadlockChecked = isDeadlockChecked
     self.isModuleDeadlockChecked = isModuleDeadlockChecked
+    self.isStrictAboutThrows = isStrictAboutThrows
     self.isWarningEnabled = isWarningEnabled
     self.isTraceSpecForced = isTraceSpecForced
     self.isTraceSpecDisabled = isTraceSpecDisabled
@@ -162,6 +165,7 @@ struct SeededArguments {
   var isContinued: Bool
   var isDeadlockChecked: Bool
   var isModuleDeadlockChecked: Bool
+  var isStrictAboutThrows: Bool
   var isWarningEnabled: Bool
   var isTraceSpecForced: Bool
   var isTraceSpecDisabled: Bool
@@ -376,6 +380,7 @@ private func createDefaults() -> TlcArguments {
     isContinued: false,
     isDeadlockChecked: true,
     isModuleDeadlockChecked: false,
+    isStrictAboutThrows: false,
     isWarningEnabled: true,
     isTraceSpecForced: false,
     isTraceSpecDisabled: false,
@@ -409,6 +414,12 @@ private let switches = FrozenMap<String, @Sendable (TlcArguments) -> Void>([
     key: "-checkDeadlock",
     value: { parsed in
       parsed.isModuleDeadlockChecked = true
+    }
+  ),
+  (
+    key: "-strictThrows",
+    value: { parsed in
+      parsed.isStrictAboutThrows = true
     }
   ),
   (key: "-cleanup", value: { _ in }),
@@ -1136,6 +1147,7 @@ func drawSeeds(_ args: TlcArguments, _ workers: Int) -> SeededArguments {
     isContinued: args.isContinued,
     isDeadlockChecked: args.isDeadlockChecked,
     isModuleDeadlockChecked: args.isModuleDeadlockChecked,
+    isStrictAboutThrows: args.isStrictAboutThrows,
     isWarningEnabled: args.isWarningEnabled,
     isTraceSpecForced: args.isTraceSpecForced,
     isTraceSpecDisabled: args.isTraceSpecDisabled,

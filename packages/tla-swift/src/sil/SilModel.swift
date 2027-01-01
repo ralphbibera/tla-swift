@@ -33,6 +33,8 @@ struct SilModel {
   var unusedTags: Set<String> = []
   /// The calls that the search makes, to say which one crashed.
   var calls: [SilSearchedCall] = []
+  /// The functions that fail the check when they throw, by the names of their tags.
+  var watched: Set<String> = []
   /// What the model is about when there is no rule.
   var subject: SilSubject?
   /// The type that the check starts from, if it is about one.
@@ -1790,7 +1792,9 @@ func makeSilModel(
     candidateReaders += made.calls
     uncalledReaders += made.leftOut
   }
-  if areCrashesSkipped || abstract != nil {
+  let throwRules = SilThrowRules(module, tags)
+  let callsReaders = abstract == nil && (!areCrashesSkipped || throwRules.isActive)
+  if !callsReaders {
     // Nothing that a function does without a change could fail the check.
   } else if isStateless {
     // The rules say which values matter to the functions that they call.
@@ -1801,10 +1805,9 @@ func makeSilModel(
         && !(tags.hasGlobalCheck && function.type.contains("@convention(thin)")
           && silPlainName(function.name).firstIndex(of: ".") == nil)
     }
-    calledByRules = plain.filter {
-      reached.contains($0.symbol) && !excluded.contains($0.symbol)
-    }.map(\.name)
-    addReaders(plain.filter { !reached.contains($0.symbol) })
+    let own = plain.filter { reached.contains($0.symbol) && !throwRules.isTagged($0) }
+    calledByRules = own.filter { !excluded.contains($0.symbol) }.map(\.name)
+    addReaders(plain.filter { one in !own.contains { $0.symbol == one.symbol } })
   } else if stateType == nil {
     addReaders(
       subjects.globals.filter { function in
@@ -1954,7 +1957,7 @@ func makeSilModel(
       }
       covered.formUnion(hidden.leftOut.map(\.function.symbol))
     }
-    if !areCrashesSkipped {
+    if callsReaders {
       candidateReaders += other.readers.filter { !excluded.contains($0.function.symbol) }
       uncalledReaders += other.uncalledReaders
     }
@@ -2099,7 +2102,7 @@ func makeSilModel(
       uncalledReaders.append((function, reason))
       return true
     }
-    if try !canCrash(function, in: module) {
+    if try !throwRules.forbids(function) && !canCrash(function, in: module) {
       safeReaders.append(reader)
       return true
     }
@@ -2765,6 +2768,11 @@ func makeSilModel(
             })), lead: "(", choice: "\(prefix)\(ready.text)LET made == ", call: made, names: names))
     refused.append(
       "~\(prefix)\(ready.text)LET made == \(made) IN \(isMade)")
+    if abstract == nil, throwRules.forbids(start) {
+      initial.append(
+        "(\(prefix)\(ready.text)LET made == \(made) IN \(throwRules.condition(start, "made")) /\\ FALSE)"
+      )
+    }
   }
   let canAllFail =
     translator.skipsMemoryPressure
@@ -2892,6 +2900,9 @@ func makeSilModel(
           ? "\(pool)' = IF done.k = \"ret\" THEN \(known) \\cup {\(returnedValue(function, "done"))} ELSE \(known)"
           : "\(pool)' = \(known)")
     }
+    if !isTask, abstract == nil, throwRules.forbids(function) {
+      updates.insert(throwRules.condition(function, "done"), at: 0)
+    }
     if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
     if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
     let kind = hasLiveness ? tags.fairness[shortName(function)] : nil
@@ -2936,13 +2947,18 @@ func makeSilModel(
         function, recorded, globals: "silG", heap: "silH",
         children: "SilActive(SilNoChildren, 0, FALSE, \(try isolate(recorded)), 0)")
       if isTask {
+        if throwRules.forbids(function) {
+          updates.insert(throwRules.condition(function, "next", error: "next.reply"), at: 0)
+        }
         schedule.addTask(
-          name, arguments: arguments, quantify: prefix, condition: action.condition,
+          name, action, names: names, arguments: arguments, quantify: prefix,
+          condition: action.condition,
           call: invocation, executor: place,
           alone: alone, updates: updates)
       } else {
         schedule.addCall(
-          name, arguments: arguments, quantify: prefix, condition: action.condition,
+          name, action, names: names, arguments: arguments, quantify: prefix,
+          condition: action.condition,
           call: invocation, alone: alone,
           updates: updates)
       }
@@ -3145,6 +3161,9 @@ func makeSilModel(
           head.isEmpty
             ? condition : "LET \(head.joined(separator: "\n      "))\n     IN \(condition)")
       recordedCalls[index]?.done = call.done
+      if throwRules.forbids(target) {
+        recordedCalls[index]?.conditions.append("done.k # \"throw\"")
+      }
     }
     let returned = resultTypes(target).isEmpty ? "\"nothing\"" : returnedValue(target, "done")
     let shown = facts.joined(separator: ", ")
@@ -3156,6 +3175,7 @@ func makeSilModel(
     while !usedNames.insert(head).inserted { head += "_" }
     if !names.isEmpty { head += "(\(names.joined(separator: ", ")))" }
     var parts = [updates[0], broken] + updates.dropFirst()
+    if throwRules.forbids(target) { parts.insert(throwRules.condition(target, "done"), at: 0) }
     parts += pools.map { "\($0.value)' = \($0.value)" }
     parts.append("\(silTried)' = [\(name) |-> \(record)]")
     let shownTarget = shortName(target)
@@ -3213,6 +3233,7 @@ func makeSilModel(
   }
   body += schedule.definitions
   steps += schedule.steps
+  searched += schedule.calls
   var lawConfig = ""
   for trial in trials {
     let name = shortName(trial.rule)
@@ -3254,7 +3275,10 @@ func makeSilModel(
       action, choice, names: names,
       preparation: (action.condition.map { "\($0) /\\ " } ?? "") + ready.text, call: invocation,
       isStateless: isStateless,
-      isGuarded: readTranslator.isGuarded(action.function.symbol))
+      isGuarded: readTranslator.isGuarded(action.function.symbol),
+      isRequired: throwRules.isTagged(action.function),
+      forbidding: throwRules.forbids(action.function)
+        ? throwRules.condition(action.function, "done") : nil)
   }
   body += reading.definitions
   steps += reading.steps
@@ -3397,7 +3421,7 @@ func makeSilModel(
       refinementNotes.append(
         "\(name): each step must be a step of \(program.file) or change nothing there")
       refinementNotes += target.notes
-      if !program.tags.rules.isEmpty {
+      if !program.tags.rules.isEmpty || !program.tags.neverThrowing.isEmpty {
         // Deviation from tla-ts: an abstract program isn't searched, so it can have endless states.
         refinementNotes.append(
           "NOT COVERED by this result: the rules in \(program.file). Check that file on its own")
@@ -3688,7 +3712,7 @@ func makeSilModel(
   let checkedRules = checks + (tags.linearizable == nil ? [] : [silOrderRule])
   notes.append(
     checkedRules.isEmpty
-      ? "rules: none, so only a crash fails this check. To add one, put /// @always above a function that returns Bool"
+      ? "rules: none, so only a crash\(throwRules.isActive ? " or a forbidden error" : "") fails this check. To add one, put /// @always above a function that returns Bool"
       : "rules: \(checkedRules.joined(separator: ", "))"
   )
   if hasLiveness, isScheduled {
@@ -3814,7 +3838,29 @@ func makeSilModel(
       "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
   }
   let throwing = (actions + readers.map(\.action)).filter {
-    errorType($0.function) != nil
+    errorType($0.function) != nil && !throwRules.forbids($0.function)
+      && !(tags.isStrictAboutThrows && throwRules.onlyRethrows($0.function))
+  }
+  let forbidden =
+    (actions + readers.map(\.action)).filter { throwRules.forbids($0.function) }.map(\.label)
+    + (usedStarts + targeted).filter(throwRules.forbids).map(\.name)
+  if !forbidden.isEmpty {
+    let names = forbidden.indices.filter { forbidden.firstIndex(of: forbidden[$0]) == $0 }
+    notes.append(
+      "an error that these throw fails the check: \(names.map { forbidden[$0] }.joined(separator: ", "))"
+    )
+  }
+  let passing = (actions + readers.map(\.action)).filter { throwRules.onlyRethrows($0.function) }
+  if tags.isStrictAboutThrows, !passing.isEmpty {
+    notes.append(
+      "these throw only when the closure that they are given throws, which does not fail the check: \(passing.map(\.label).joined(separator: ", "))"
+    )
+  }
+  if throwRules.isActive,
+    findReachable((called + read).map(\.symbol), in: module).contains(where: startsThrowingTask)
+  {
+    notes.append(
+      "NOT COVERED by this result: an error that a task throws, when nothing reads its value")
   }
   if !throwing.isEmpty,
     subject != nil
@@ -3871,6 +3917,10 @@ func makeSilModel(
   return SilModel(
     module: text, config: config, notes: notes, view: view, frame: frame, modules: modules,
     canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer,
-    unusedTags: unusedTags, calls: searched, subject: subject, state: stateType,
+    unusedTags: unusedTags, calls: searched,
+    watched: Set(
+      (actions.map(\.function) + readers.map(\.action.function) + targeted + usedStarts)
+        .filter(throwRules.forbids).map(SilThrowRules.key)),
+    subject: subject, state: stateType,
     considered: considered.union(globals.map(\.function.symbol)), untestedLoops: untestedLoops)
 }

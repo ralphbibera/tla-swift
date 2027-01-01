@@ -276,6 +276,9 @@ final class SilProofMaker {
       module.functions[copy.symbol] = copy
     }
     self.module = module
+    notes += tags.neverThrowing.sorted().map {
+      "NOT COVERED by this result: @neverThrows on \($0)"
+    }
     let tagged = tags.rules.filter { tags.properties[$0] == .always }
     translator = SilTranslator(module)
     coverage = SilProofCoverage(module)

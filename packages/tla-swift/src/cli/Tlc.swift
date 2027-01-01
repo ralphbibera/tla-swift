@@ -584,7 +584,8 @@ private func checkSwift(
   do {
     models = try compileSilGroups(
       paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked,
-      trace: args.observedTracePath.map(readTraceFile))
+      trace: args.observedTracePath.map(readTraceFile),
+      isStrictAboutThrows: args.isStrictAboutThrows)
   } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
   } catch let error as TlaTraceError {

@@ -1055,6 +1055,8 @@ struct SilSchedule {
   private var started: String {
     "SilStarted' = SilStarted" + (starts == nil ? "" : " + 1")
   }
+  /// The steps in which code of the program runs.
+  private(set) var calls: [SilSearchedCall] = []
   /// The steps that Swift takes on its own once a call has started.
   private(set) var continuing: [String] = []
 
@@ -1098,6 +1100,10 @@ struct SilSchedule {
       """)
     labels["SilCancelChild"] = "cancellation reaches a child task"
     steps += ["SilRunChild", "SilCancelChild"]
+    for head in ["SilHeldChild(i)", "SilLooseChild(task)"] {
+      calls.append(
+        SilSearchedCall(SilCallText(text: "a task that the program started"), head: head))
+    }
     continuing += ["SilRunChild", "SilCancelChild"]
     for name in ["SilRunChild", "SilHeldChild", "SilLooseChild"] {
       labels[name] = "child task runs"
@@ -1134,8 +1140,8 @@ struct SilSchedule {
 
   /// Adds a function that runs from start to end, whatever else is waiting.
   mutating func addCall(
-    _ name: String, arguments: String, quantify: String, condition: String?, call: String,
-    alone: String, updates: [String]
+    _ name: String, _ action: SilAction, names: [String], arguments: String, quantify: String,
+    condition: String?, call: String, alone: String, updates: [String]
   ) {
     let invocation = call
     addAlone(name, alone, SilPlace.anywhere)
@@ -1155,6 +1161,10 @@ struct SilSchedule {
            /\\ \(join(updates))
       """)
     steps.append(quantify + name + arguments)
+    calls.append(
+      SilSearchedCall(
+        describeCall(action), head: name + arguments, names: names,
+        step: quantify + name + arguments))
   }
 
   /// How a reader names the steps of a call.
@@ -1171,8 +1181,9 @@ struct SilSchedule {
 
   /// Adds an async function. `executor` is what its first piece of code runs on.
   mutating func addTask(
-    _ name: String, arguments: String, quantify: String, condition: String?, call: String,
-    executor: String, alone: String, updates: [String]
+    _ name: String, _ action: SilAction, names variables: [String], arguments: String,
+    quantify: String, condition: String?, call: String, executor: String, alone: String,
+    updates: [String]
   ) {
     names.append(name)
     addAlone(name, alone, executor)
@@ -1197,6 +1208,10 @@ struct SilSchedule {
              /\\ \(join(updates + [started, change] + begun))
         """)
       steps.append(quantify + start + arguments)
+      calls.append(
+        SilSearchedCall(
+          describeCall(action), head: start + arguments, names: variables,
+          step: quantify + start + arguments))
       let resume = "\(name)_call\(slot)_resumes"
       let run =
         hasChildren
@@ -1211,6 +1226,8 @@ struct SilSchedule {
              /\\ \(join(updates + ["SilStarted' = SilStarted", change] + resumed))
         """)
       steps.append(resume)
+      calls.append(
+        SilSearchedCall(SilCallText(text: "\(action.label) after an await"), head: resume))
       continuing.append(resume)
     }
   }

@@ -282,6 +282,47 @@ final class SilCrashTests: XCTestCase {
       fixed: ("cart.prices.count > 9", "cart.prices.isEmpty"))
   }
 
+  func testACrashInAnAsyncCallIsNamed() throws {
+    let text = """
+      actor Store {
+        private var items = [1]
+        init() {}
+        func clear() { items = [] }
+        func first(_ isLate: Bool) async -> Int {
+          if isLate { await Task.yield() }
+          return items.count > 9 ? 0 : items[0]
+        }
+      }
+      """
+    let crash = try XCTUnwrap(findCrash(text))
+    XCTAssertEqual(crash, "\"Swift traps: Index out of range in Store.first(FALSE)\"")
+    let late = text.replacingOccurrences(
+      of: "return items", with: "if !isLate { return 0 }; return items")
+    try assertCrash(
+      late, "Index out of range in Store.first(_:) after an await",
+      fixed: ("items.count > 9", "items.isEmpty"))
+    try assertCrash(
+      """
+      actor Counter {
+        private var count = 0
+        init() {}
+        func up() async { if count < 3 { count += 1 } }
+        func share() -> Int { count == 9 ? 0 : 4 / count }
+      }
+      """, "Fatal error: Division by zero in Counter.share()",
+      fixed: ("count == 9", "count == 0"))
+  }
+
+  func testACrashInATaskIsNamed() throws {
+    try assertCrash(
+      """
+      @MainActor var count = 0
+      @MainActor func start() { Task { @MainActor in count = [1, 0, 1][count == 9 ? 0 : count + 1] } }
+      @MainActor func up() { if count < 2 { count += 1 } }
+      """, "Index out of range in a task that the program started",
+      fixed: ("count == 9", "count == 2"))
+  }
+
   func testEachSubjectIsCheckedOnItsOwn() throws {
     let models = try compileAll(
       """

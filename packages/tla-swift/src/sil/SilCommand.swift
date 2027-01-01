@@ -9,11 +9,11 @@ let silDefaultSlots = 2
 /// Swift package is compiled with the rest of its module.
 func compileSil(
   _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
-  trace: [ObservedState]? = nil
+  trace: [ObservedState]? = nil, isStrictAboutThrows: Bool = false
 ) throws -> SilModel {
   let models = try compileSilGroups(
     paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked,
-    trace: trace)
+    trace: trace, isStrictAboutThrows: isStrictAboutThrows)
   guard models.count == 1 else {
     let titles = models.compactMap(\.title).joined(separator: " and ")
     throw SilError(description: "\(titles) need a check of their own")
@@ -24,7 +24,7 @@ func compileSil(
 /// Makes a model for each state that the rules are about.
 func compileSilGroups(
   _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
-  trace: [ObservedState]? = nil
+  trace: [ObservedState]? = nil, isStrictAboutThrows: Bool = false
 ) throws -> [SilModel] {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
@@ -48,6 +48,7 @@ func compileSilGroups(
   }
   let texts = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
   var tags = SilTags()
+  tags.isStrictAboutThrows = isStrictAboutThrows
   for (path, text) in zip(paths, texts) {
     try tags.read(
       text, directory: sourceDirectory ?? URL(fileURLWithPath: path).deletingLastPathComponent(),
@@ -92,10 +93,16 @@ func compileSilGroups(
       if model.canNarrow, trace == nil,
         let next = model.isScheduled && rung == .all ? .few : rung.next
       {
-        model.narrowed = [try make(next, isDeferring: isDeferring)]
+        model.narrowed = [try make(next, isDeferring: isDeferring)].filter {
+          model.watched.intersection(tags.neverThrowing).isSubset(of: $0.watched)
+        }
       }
       if model.didDefer {
-        do { model.strict = [try make(rung, isDeferring: false)] } catch is SilError {}
+        do {
+          model.strict = [try make(rung, isDeferring: false)].filter {
+            model.watched.intersection(tags.neverThrowing).isSubset(of: $0.watched)
+          }
+        } catch is SilError {}
       }
       return model
     }
@@ -180,8 +187,23 @@ func compileSilGroups(
       }
     }
   }
+  try SilThrowRules(program, tags).checkTags()
+  /// A tag on a function that no search calls would look like a promise that was kept.
+  func checkWatched(_ models: [SilModel]) throws {
+    let watched = models.reduce(into: Set<String>()) { $0.formUnion($1.watched) }
+    guard let name = tags.neverThrowing.subtracting(watched).min() else { return }
+    let reason = models.flatMap { $0.notes + $0.fileNotes }.first {
+      $0.contains("NOT COVERED") && $0.contains(name.prefix { $0 != "(" })
+    }
+    throw SilError(
+      description:
+        "@neverThrows on \(name) is not checked"
+        + (reason.map { ": \($0)" } ?? ", because it doesn't use the state of the rules"))
+  }
   guard tags.rules.isEmpty, tags.linearizable == nil, tags.initial.isEmpty else {
-    return try nameUncalled(checkGroups(), SilSubjects(program, isPublicOnly: tags.isPublicOnly))
+    let models = try checkGroups()
+    try checkWatched(models)
+    return nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly))
   }
   for name in tags.bounds.keys.sorted() {
     let tagged = callableFunctions(program).filter {
@@ -193,9 +215,11 @@ func compileSilGroups(
     }
   }
   let subjects = SilSubjects(program, isPublicOnly: tags.isPublicOnly, findsOtherCode: true)
-  return try combineSubjects(subjects) {
+  let models = try combineSubjects(subjects) {
     try makeModel(tags, isPart: subjects.all.count > 1, subject: $0)
   }
+  try checkWatched(models)
+  return models
 
   func checkGroups() throws -> [SilModel] {
     let groups = groupRules(program, tags)

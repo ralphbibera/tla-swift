@@ -424,16 +424,42 @@ struct SilSearchedCall {
   var step: String?
   /// The operator of a function that changes nothing.
   var reader: String?
+  /// Whether the check says nothing when the function can't be followed.
+  var isRequired: Bool
 
   /// The function without the arguments.
   var name: String { String(shown.text.prefix { $0 != "(" && $0 != "[" }) }
 
+  init(
+    shown: SilCallText, lead: String, choice: String, call: String, names: [String],
+    step: String? = nil, reader: String? = nil, isRequired: Bool = false
+  ) {
+    self.isRequired = isRequired
+    (self.shown, self.lead, self.choice, self.call) = (shown, lead, choice, call)
+    (self.names, self.step, self.reader) = (names, step, reader)
+  }
+
+  /// A step that is a list of conditions, of which the call is one. `head` is the operator.
+  init(_ shown: SilCallText, head: String, names: [String] = [], step: String? = nil) {
+    self.init(
+      shown: shown, lead: "\(head) ==\n", choice: "", call: "", names: names, step: step)
+  }
+
   fileprivate func mark(_ source: String, as index: Int) -> String {
     let values = ([String(index)] + names).joined(separator: ", ")
     let start = "PrintT(<<\(index)>>) /\\ "
+    if call.isEmpty {
+      let marked = source.replacingOccurrences(
+        of: "\n\(lead)", with: "\n\(lead)  /\\ PrintT(<<\(values)>>)\n")
+      return markStep(marked, start)
+    }
     let printed = "IF PrintT(<<\(values)>>) THEN \(call) ELSE [k |-> \"none\"]"
     let marked = source.replacingOccurrences(
       of: lead + choice + call, with: "\(lead)\(start)\(choice)\(printed)")
+    return markStep(marked, start)
+  }
+
+  private func markStep(_ marked: String, _ start: String) -> String {
     guard let step else { return marked }
     return marked.replacingOccurrences(
       of: "\n  \\/ \(step)\n", with: "\n  \\/ (\(start)\(step))\n")
@@ -459,17 +485,18 @@ struct SilReaderModel {
   mutating func add(
     _ action: SilAction, _ choice: SilSampleChoice, names: [String], preparation: String,
     call: String,
-    isStateless: Bool, isGuarded: Bool
+    isStateless: Bool, isGuarded: Bool, isRequired: Bool, forbidding: String?
   ) {
     let name = "SilRead\(calls.count + 1)"
     let lead = "\(name) ==\n  "
     let choice = choice.quantify("\\E", names)
+    let end = forbidding.map { "\($0) /\\ FALSE" } ?? "done.k = \"none\""
     calls.append(
       SilSearchedCall(
         shown: describeCall(action), lead: lead, choice: "\(choice)\(preparation)LET done == ",
         call: call,
-        names: names, reader: name))
-    definitions.append("\(lead)\(choice)\(preparation)LET done == \(call) IN done.k = \"none\"")
+        names: names, reader: name, isRequired: isRequired))
+    definitions.append("\(lead)\(choice)\(preparation)LET done == \(call) IN \(end)")
     guard isStateless else {
       steps.append(name)
       return

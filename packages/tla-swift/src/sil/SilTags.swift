@@ -99,6 +99,9 @@ struct SilTags {
   var bounds: [String: [(index: Int?, bound: SilBound)]] = [:]
   var isPublicOnly = false
   var areCrashesSkipped = false
+  /// Functions that must not throw, and inits by their labels.
+  var neverThrowing: Set<String> = []
+  var isStrictAboutThrows = false
   var initial: [String: String] = [:]
   var rawValues: [String: [String: SilRawValue]] = [:]
   /// What a proof is told about the loops of a function, and what it may assume.
@@ -139,7 +142,7 @@ struct SilTags {
       }
       || [
         "contract", "refines", "symmetric", "linearizable", "fair", "strongFair", "range", "values",
-        "maxLength", "loopInvariant", "assume",
+        "maxLength", "loopInvariant", "assume", "neverThrows",
       ]
       .contains {
         source.contains("/// @\($0)")
@@ -196,13 +199,22 @@ struct SilTags {
         continue
       }
       let boundTags = ["range", "values", "maxLength"]
-      let isBound = pending.allSatisfy { tag in boundTags.contains { tag.hasPrefix($0 + "(") } }
+      let isBound = pending.allSatisfy { tag in
+        tag == "neverThrows" || boundTags.contains { tag.hasPrefix($0 + "(") }
+      }
       let initial = ["init(", "init?(", "init!("].lazy.compactMap { line.range(of: $0) }.first
       if isBound, !line.contains("func "), let initial,
         let list = silBetween(String(line[initial.lowerBound...]), "(", ")")
       {
         let labels = silSplit(list).map { $0.prefix { $0 != ":" && $0 != " " } + ":" }
-        for rawTag in pending { try readBound(rawTag, on: "init(\(labels.joined()))", list) }
+        let name = "init(\(labels.joined()))"
+        for rawTag in pending {
+          if rawTag == "neverThrows" {
+            neverThrowing.insert(name)
+          } else {
+            try readBound(rawTag, on: name, list)
+          }
+        }
         pending.removeAll()
         continue
       }
@@ -238,6 +250,9 @@ struct SilTags {
           continue
         case "assume":
           assumptions.append((name, rest.isEmpty ? nil : rest))
+          continue
+        case "neverThrows":
+          neverThrowing.insert(name)
           continue
         case "skipsCrashes":
           areCrashesSkipped = true
@@ -375,7 +390,7 @@ func checkSilSearch(
       let found = try findFailedCall(options, result, among: model.calls),
       isFinding(message) || found.call.reader != nil
     {
-      guard !isFinding(message), let reader = found.call.reader else {
+      guard !isFinding(message), !found.call.isRequired, let reader = found.call.reader else {
         result.nameCrash(found.text)
         break
       }
