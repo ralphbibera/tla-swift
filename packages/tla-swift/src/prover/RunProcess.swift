@@ -375,15 +375,16 @@ func startCommand(_ command: ProcessCommand, stdin mode: ProcessStdin) throws ->
     process: process, stdin: stdinHandle, stdinPipe: stdinPipe, stdoutPipe: stdoutPipe,
     stderrPipe: stderrPipe)
   process.terminationHandler = { [weak child] _ in
-    child?.killGroup()
-    child?.markExited()
+    guard let child else { return }
+    child.killGroup()
+    StopSignals.shared.forget(child)
+    child.markExited()
   }
   do {
-    try process.run()
+    try StopSignals.shared.start(child)
   } catch {
     throw TlaProverError("Failed to launch \(command.path): \(error)")
   }
-  child.setPid(process.processIdentifier)
   stdoutPipe.fileHandleForWriting.closeFile()
   stderrPipe.fileHandleForWriting.closeFile()
   return child
@@ -627,11 +628,14 @@ func runPipeline(
     timeUsedMs: supervision.timeUsedMs)
 }
 
-/// Closes the open workspaces when a signal stops the program, so that no solver outlives it.
-// Mutable state is guarded by lock; the pipe is made once.
+/// Stops the solvers and closes the open workspaces when a signal stops the program.
+// Mutable state is guarded by lock, except running, which is guarded by startLock; the pipe is made once.
 private final class StopSignals: @unchecked Sendable {
   static let shared = StopSignals()
   private let lock = NSLock()
+  /// Held while a command starts and while a signal stops them all, so that none is missed.
+  private let startLock = NSLock()
+  private var running: [ObjectIdentifier: RunningProcess] = [:]
   private let pipe = Pipe()
   private let writeEnd: Int32
   private var isReading = false
@@ -639,6 +643,20 @@ private final class StopSignals: @unchecked Sendable {
   private var previous: [Int32: sigaction] = [:]
 
   private init() { writeEnd = pipe.fileHandleForWriting.fileDescriptor }
+
+  func start(_ child: RunningProcess) throws {
+    startLock.lock()
+    defer { startLock.unlock() }
+    try child.process.run()
+    child.setPid(child.process.processIdentifier)
+    running[ObjectIdentifier(child)] = child
+  }
+
+  func forget(_ child: RunningProcess) {
+    startLock.lock()
+    defer { startLock.unlock() }
+    running[ObjectIdentifier(child)] = nil
+  }
 
   func add(_ workspace: ProverWorkspace) {
     lock.lock()
@@ -692,8 +710,11 @@ private final class StopSignals: @unchecked Sendable {
       lock.lock()
       let closing = Array(closers.values)
       lock.unlock()
+      startLock.lock()
+      for child in running.values { child.killGroup() }
       for close in closing { close() }
       kill(getpid(), Int32(byte))
+      startLock.unlock()
     }
   }
 }
