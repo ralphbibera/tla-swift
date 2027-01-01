@@ -3307,7 +3307,7 @@ final class SilTranslator {
       if let effect = owner.effect(
         base, type: types.first ?? "", source: types.dropFirst().first ?? "")
       {
-        if base == silIsUniquelyReferenced { owner.asksWhetherShared = true }
+        if silSharingQuestions.contains(base) { owner.asksWhetherShared = true }
         try apply(effect, arguments, instruction)
         return
       }

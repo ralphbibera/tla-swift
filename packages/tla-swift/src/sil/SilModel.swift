@@ -3843,7 +3843,7 @@ func makeSilModel(
   }
   if translator.asksWhetherShared || readTranslator.asksWhetherShared {
     notes.append(
-      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced returns true, because the checker takes each object as shared"
+      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced or isUniqueReference returns true, because the checker takes each object as shared"
     )
   }
   if usesOrder {

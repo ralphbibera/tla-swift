@@ -97,7 +97,6 @@ func silPointerEffect(_ symbol: String) -> SilEffect? {
     "@$ss20ManagedBufferPointerV6bufferyXlvg",
     "@$ss20ManagedBufferPointerV25_uncheckedUnsafeBufferObjectAByxq_GyXl_tcfC":
     return SilEffect(result: "$0")
-  case "@$ss20ManagedBufferPointerV17isUniqueReferenceSbyF": return SilEffect(result: "FALSE")
   case "@$ss20ManagedBufferPointerV6headerxvg":
     return SilEffect(result: "$h[$h[$0].header][1]", heap: "$h")
   case "@$ss20ManagedBufferPointerV8capacitySivg", "@$ss13ManagedBufferC8capacitySivg",

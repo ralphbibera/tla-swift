@@ -159,12 +159,23 @@ final class SilNoteTests: XCTestCase {
       func isZero() -> Bool { got == 0 }
       """
     let line =
-      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced returns true, because the checker takes each object as shared"
+      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced or isUniqueReference returns true, because the checker takes each object as shared"
     let asking = try compile(
       source.replacingOccurrences(
         of: "CODE", with: "got = isKnownUniquelyReferenced(&storage) ? 1 : 0")
     ).notes
     XCTAssertTrue(asking.contains(line), "\(asking)")
+    let pointer = try compile(
+      source.replacingOccurrences(
+        of: "var n = 0 }", with: "var n = 0 }\nfinal class Buffer: ManagedBuffer<Int, Int> {}"
+      )
+      .replacingOccurrences(
+        of: "CODE",
+        with:
+          "var p = ManagedBufferPointer<Int, Int>(unsafeBufferObject: Buffer.create(minimumCapacity: 1) { _ in 0 }); if p.isUniqueReference() { got = 1 }"
+      )
+    ).notes
+    XCTAssertTrue(pointer.contains(line), "\(pointer)")
     // A dictionary asks for its own storage, and does the same with each answer.
     let plain = try compile(source.replacingOccurrences(of: "CODE", with: "counts[\"b\"] = 2"))
       .notes
