@@ -56,13 +56,18 @@ extension TypedCompiler {
       }
       return [TypedStmt(.emit, imm: Int64(bitPattern: isInit ? .max : modified))]
     }
-    guard code.count < maximumTypedCode, stmts.count < maximumTypedCode else {
+    guard code.count < codeLimit, stmts.count < codeLimit else {
       throw TypedDecline("too much code")
     }
     let rest = steps.dropFirst()
     let expression = step.expression
     var context = step.context
     context.assigned = assigned
+    if !isInit, assigned == 0, rest.isEmpty, context.scope.isEmpty, !isReaderOpen,
+      isReader(expression)
+    {
+      return try compileReader(expression, context)
+    }
 
     func proceed(_ assigned: UInt64, _ modified: UInt64) throws {
       statements += try compileSteps(rest, assigned, modified, isInit)
@@ -343,6 +348,34 @@ extension TypedCompiler {
       try test()
       return statements
     }
+  }
+
+  /// Whether a part of the next-state relation only looks at the state. It adds no successor: it is false, or an error because it leaves the variables open.
+  private func isReader(_ expression: Expression) -> Bool {
+    !isActionLevel(expression, environment)
+      && !isExpressionImpure([expression], environment, .rethrown)
+      && !isExpressionImpure([expression], environment, .traced)
+  }
+
+  /// Lets the interpreter look at a reader where the typed code can't tell that it is false.
+  // Deviation from tla-ts: runPasses declines the whole specification for it.
+  private func compileReader(_ expression: Expression, _ context: TypedContext) throws
+    -> [TypedStmt]
+  {
+    if isInferring { return [] }
+    isReaderOpen = true
+    defer { isReaderOpen = false }
+    let statements = try compileReader {
+      try compileSteps([TypedStep(expression: expression, context: context)][...], 0, 0, false)
+    }
+    if statements == nil { needsInterpreter = true }
+    if statements?.isEmpty == true { return [] }
+    let range = appendStatements(statements ?? [])
+    readers.append(expression)
+    return [
+      TypedStmt(
+        .testReader, childAStart: range.start, childAEnd: range.end, imm: Int64(readers.count - 1))
+    ]
   }
 
   /// Whether TLC can continue from an action in more than one way.

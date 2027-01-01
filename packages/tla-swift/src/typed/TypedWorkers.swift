@@ -314,6 +314,7 @@ func runTypedParallelIfEligible(
     search: search, environment: search.environment, config: config)
   guard let program = try compileTypedProgram(compiler, options) else { return .declined }
   if program.usesSeqPool || program.usesCounters { return .sequential(isShared: false) }
+  if program.needsInterpreter { return .sequential(isShared: true) }
   return try executeTypedParallel(program, options: options, workers: workers)
 }
 

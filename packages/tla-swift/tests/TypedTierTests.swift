@@ -827,6 +827,78 @@ final class TypedTierTests: XCTestCase {
       config: "INVARIANTS TypeOK Ok\n" + steps, "success 55 27 7")
   }
 
+  /// `List(x)` has no typed form, because its domain depends on the state.
+  private let readers = """
+    VARIABLE x
+    List(n) == [i \\in 1..n |-> i * i]
+    Init == x = 0
+    Up == x < 4 /\\ x' = x + 1
+    Back == x = 4 /\\ x' = 0
+
+    """
+
+  func testReaderWithoutTypedCodeKeepsTheTypedSearch() throws {
+    try assertStaysTyped(
+      "reader that is false",
+      readers + "Read == \\E n \\in 1..3 : Len(List(x)) = 7 + n\nNext == Up \\/ Read \\/ Back",
+      "success 6 5 5")
+    try assertStaysTyped(
+      "reader that fails in no state",
+      readers
+        + "Read == \\E n \\in 1..3 : LET m == List(x + n)[n] IN m # n * n\nNext == Read \\/ Up \\/ Back",
+      "success 6 5 5")
+    try assertStaysTyped(
+      "reader under a temporal property",
+      readers
+        + "Read == Len(List(x)) > 4\nNext == Up \\/ Back \\/ Read\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nLive == []<>(x = 4)",
+      config: "SPECIFICATION Spec\nPROPERTY Live", "success 6 5 5")
+  }
+
+  func testReadersPrintWhatTheInterpreterPrints() throws {
+    let cases = [
+      "Read == List(x) = <<1, 4, 9>>",
+      "Read == x = 3 /\\ Assert(List(x) = <<1, 4>>, \"no\")",
+      "Read == x = 3 /\\ List(x)[4] = 1",
+      "Read == \\E n \\in 1..2 : x = 2 /\\ List(x)[n] = 4",
+      "Read == x = 2 /\\ PrintT(List(x)) /\\ FALSE",
+      "Read == TLCGet(\"level\") = 3 /\\ List(x) = <<1, 4>>",
+      "Read == TLCGet(\"distinct\") = 3 /\\ List(x) = <<1, 4>>",
+      "Read == TLCSet(7, List(x)) /\\ FALSE",
+      "Read == x = 2 /\\ [[List(x) EXCEPT ![1] = 2] EXCEPT ![9] = 2] = <<>>",
+      "Read == List(x)",
+      "Read == x = 4 /\\ List(x) = 1",
+      "Read == List(x) = <<9>> /\\ x' = 1",
+      "RECURSIVE Down(_)\nDown(n) == Down(n + 1)\nRead == x = 2 /\\ Down(Len(List(x))) = 1",
+      "Read == (x > 2 /\\ Len(List(x)) < 0) \\/ Len(List(x)) = 4",
+    ]
+    for read in cases {
+      for (next, config) in [
+        ("Up \\/ Read \\/ Back", steps), ("Read \\/ Up", "INIT Init\nNEXT Next"),
+        ("Up \\/ Read", "INIT Init\nNEXT Next"),
+      ] {
+        let source =
+          "---- MODULE Readers ----\nEXTENDS Integers, Sequences, TLC\n\(readers)\(read)\nNext == \(next)\n====\n"
+        // Each run of the recursion fills the stack.
+        let isDeep = read.hasPrefix("RECURSIVE")
+        if isDeep && config != steps { continue }
+        for workers in isDeep ? [1] : [1, 2] {
+          var logs: [[String]] = []
+          for isDisabled in [false, true] {
+            var options = CheckOptions(source: .text(source), config: .text(config))
+            var log: [String] = []
+            options.workers = workers
+            options.isTypedTierDisabled = isDisabled
+            options.onPrint = { log.append("print \($0)") }
+            options.onProgress = { if case .warning(let text) = $0 { log.append("\(text)") } }
+            log.append(try describe(try parallelCheck(options)))
+            logs.append(log)
+          }
+          XCTAssertEqual(logs[0], logs[1], "\(read) in \(next) with \(workers) workers")
+        }
+      }
+    }
+  }
+
   func testOperatorArgumentsThatFail() throws {
     let cases = [
       "x' = Apply(LAMBDA n : Head(<<>>), 1)",

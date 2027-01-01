@@ -56,6 +56,7 @@ enum TypedStmtKind: UInt8 {
   case branch, ifElse
   case loopSet, loopRange, loopTable, loopOrdered
   case emit
+  case testReader
 }
 
 struct TypedStmt {
@@ -218,6 +219,10 @@ struct TypedProgram {
   let liveAtoms: [TypedLiveAtom]
   let permutations: [TypedPermutation]?
   let registerCount: Int
+  /// The parts of the next-state relation that only read a state.
+  let readers: [Expression]
+  /// Whether one of them has no typed code.
+  let needsInterpreter: Bool
   let isDeadlockChecked: Bool
   let usesSeqPool: Bool
   let usesCounters: Bool
@@ -246,6 +251,8 @@ final class TypedVMState {
   /// What TLCGet reads while a constraint looks at a state.
   var level: Int64 = 1
   var distinct: Int64 = 0
+  /// Asks the interpreter whether an expression is false in a state.
+  var isFalse: (Expression, UnsafePointer<Int64>) -> Bool = { _, _ in false }
 
   init(registerCount: Int, seqPool: TypedSeqPool?) {
     self.registerCount = max(registerCount, 1)
@@ -807,9 +814,17 @@ func executeTypedStmts<Sink: TypedSuccessorSink>(
       if status != .ok { return status }
       return executeTypedStmts(program, stmt.childBStart, stmt.childBEnd, state, next, vm, &sink)
     }
+    if stmt.kind == .testReader {
+      if stmt.childAStart != stmt.childAEnd,
+        executeTypedStmts(program, stmt.childAStart, stmt.childAEnd, state, next, vm, &sink) == .ok
+      {
+        return .ok
+      }
+      return vm.isFalse(program.readers[Int(stmt.imm)], state) ? .ok : .deopt
+    }
     if !evalTypedCode(program, stmt.codeStart, stmt.codeEnd, state, next, vm) { return .deopt }
     switch stmt.kind {
-    case .run, .branch:
+    case .run, .branch, .testReader:
       break
     case .evalGuard:
       if regs[reg] == 0 { return .ok }

@@ -1,6 +1,7 @@
 import Foundation
 
-let maximumTypedCode = 100_000
+private let maximumTypedCode = 100_000
+private let maximumReaderCode = 20_000
 private let maximumUnrolledCode = 50_000
 private let maximumCallDepth = 100
 private let maximumDynamicRecursion = 10
@@ -32,6 +33,11 @@ final class TypedCompiler {
   var remaps: [TypedRemap] = []
   var remapIndex: [[ObjectIdentifier]: Int32] = [:]
   var registerCount: Int32 = 0
+  var readers: [Expression] = []
+  var needsInterpreter = false
+  var isReaderOpen = false
+  /// The code has to stay below this size. A reader gets less, so that the rest of the spec still fits.
+  private(set) var codeLimit = maximumTypedCode
   var reads = TypedReads()
   private var freeNames: [ObjectIdentifier: TypedFreeNames] = [:]
   private var openDefinitions: Set<ObjectIdentifier> = []
@@ -62,6 +68,8 @@ final class TypedCompiler {
     remaps = []
     remapIndex = [:]
     registerCount = 0
+    readers = []
+    needsInterpreter = false
     reads = TypedReads()
   }
 
@@ -141,6 +149,21 @@ final class TypedCompiler {
   }
 
   var isUnrollingAllowed: Bool { code.count < maximumUnrolledCode }
+
+  /// Nil, without any code, when the code has no form or gets too long.
+  func compileReader(_ compile: () throws -> [TypedStmt]) throws -> [TypedStmt]? {
+    let codeCount = code.count
+    let statementCount = stmts.count
+    codeLimit = min(codeCount + maximumReaderCode, maximumUnrolledCode)
+    defer { codeLimit = maximumTypedCode }
+    do {
+      return try compile()
+    } catch  where isTypedDeclinable(error) {
+      code.removeLast(code.count - codeCount)
+      stmts.removeLast(stmts.count - statementCount)
+      return nil
+    }
+  }
 
   // MARK: Names
 
@@ -528,7 +551,7 @@ final class TypedCompiler {
     throws -> Bool
   {
     context.callDepth += 1
-    guard code.count < maximumTypedCode, context.callDepth <= maximumCallDepth else {
+    guard code.count < codeLimit, context.callDepth <= maximumCallDepth else {
       throw TypedDecline("too much code")
     }
     var call = context.calls[id] ?? TypedCall(constants: constants, depth: 0)
@@ -576,7 +599,7 @@ final class TypedCompiler {
     -> TypedOperand
   {
     if isRebound(expression) { throw TypedDecline("INSTANCE substitution under a binder") }
-    guard code.count < maximumTypedCode else { throw TypedDecline("too much code") }
+    guard code.count < codeLimit else { throw TypedDecline("too much code") }
     if isConstant(expression, context.scope) {
       let value = try catchTlaError { try evaluateConstant(expression, context.scope) }
       return value.map { .constant($0) } ?? deopt()

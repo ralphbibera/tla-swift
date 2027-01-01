@@ -383,6 +383,9 @@ func executeTypedProgram(
   let stride = program.layout.totalWords
   let seqPool = program.usesSeqPool ? TypedSeqPool() : nil
   let vm = TypedVMState(registerCount: program.registerCount, seqPool: seqPool)
+  vm.isFalse = { expression, words in
+    search.isFalse(expression, program.layout.decodeState(words, seqPool: seqPool))
+  }
   let store = TypedStateStore(stride: stride, isKeyed: program.permutations != nil)
   let canonicalizer = program.permutations.map { TypedCanonicalizer($0, words: stride) }
   let known = canonicalizer.map { _ in TypedStateStore(stride: stride) }

@@ -57,24 +57,53 @@ final class SilCrashTests: XCTestCase {
       "Fatal error: Division by zero in share(-3, among: 0)", fixed: ("== 9", "== 0"))
   }
 
-  func testReaderWithMaxKeepsTheTypedSearch() throws {
-    let model = try compile(
-      """
-      struct Grid {
-        private(set) var cells = [0, 0]
-        mutating func set(_ i: Int, _ v: Int) { if i >= 0, i < 2, v >= 0 { cells[i] = v } }
-        func spread() -> Int { (cells.max() ?? 0) - (cells.min() ?? 0) }
-      }
-      """)
+  /// The results of the typed engine, which may not hand over, and of the whole check.
+  private func checkTyped(_ text: String) throws -> (typed: CheckResult?, general: CheckResult) {
+    let model = try compile(text)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
     let search = try StateSearch(options, nil, nil, 0, Clock { 0 })
     let typed = try withLargeStack { try runTypedTierIfEligible(search: search) }
-    let general = try check(model).result
-    XCTAssertEqual(typed?.status, .success)
-    XCTAssertEqual(typed?.distinctStates, general.distinctStates)
-    XCTAssertEqual(typed?.generatedStates, general.generatedStates)
+    options.isTypedTierDisabled = true
+    return (typed, try parallelCheck(options))
+  }
+
+  func testReadersKeepTheTypedSearch() throws {
+    let readers = [
+      ("Int", "(cells.max() ?? 0) - (cells.min() ?? 0)"),
+      ("[Int]", "cells.sorted { $0 > $1 }"),
+      ("Int", "cells.max { $0 < $1 } ?? 0"),
+      ("Int", "cells.firstIndex(of: 1) ?? 9"),
+      ("Int", "Dictionary(grouping: cells) { $0 }.count"),
+      ("Double", "Double(cells[0]) / 2"),
+      ("Int", "var n = 0; for c in cells where c > 0 { n += c }; return n"),
+    ]
+    for (type, body) in readers {
+      let (typed, general) = try checkTyped(
+        """
+        struct Grid {
+          private(set) var cells = [0, 0]
+          mutating func set(_ i: Int, _ v: Int) { if i >= 0, i < 2, v >= 0 { cells[i] = v } }
+          func read() -> \(type) { \(body) }
+        }
+        """)
+      XCTAssertEqual(typed?.status, .success, body)
+      XCTAssertEqual(typed?.distinctStates, general.distinctStates, body)
+      XCTAssertEqual(typed?.generatedStates, general.generatedStates, body)
+      XCTAssertEqual(typed?.depth, general.depth, body)
+    }
+  }
+
+  func testCrashOfAReaderWithoutTypedCodeIsFound() throws {
+    try assertCrash(
+      """
+      struct Grid {
+        private(set) var cells = [1, 1]
+        mutating func set(_ i: Int, _ v: Int) { if i >= 0, i < 2 { cells[i] = v } }
+        func share() -> Int { 6 / cells.sorted { $0 > $1 }[0] }
+      }
+      """, "Fatal error: Division by zero in Grid.share()", fixed: ("6 /", "6 +"))
   }
 
   func testGlobalStateIsReadInEveryState() throws {

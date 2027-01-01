@@ -57,6 +57,7 @@ extension TypedCompiler {
       invariants: invariants, invariantNames: invariantNames, constraints: constraints,
       initialPredicates: initialPredicates, actionProperties: actionProperties,
       liveAtoms: liveAtoms, permutations: permutations, registerCount: Int(registerCount),
+      readers: readers, needsInterpreter: needsInterpreter,
       isDeadlockChecked: config.checkDeadlock,
       usesSeqPool: shapes.contains(where: \.hasPooledSequence)
         || code.contains { $0.op.rawValue >= TypedOpcode.pooledSeqLen.rawValue },

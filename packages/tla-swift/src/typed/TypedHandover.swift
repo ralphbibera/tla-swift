@@ -34,6 +34,22 @@ extension StateSearch {
     return nil
   }
 
+  /// False also when the evaluation fails, which the interpreter reports when it expands the state.
+  func isFalse(_ expression: Expression, _ state: ValueArray) -> Bool {
+    let warn = runtime.warn
+    defer { runtime.warn = warn }
+    var warnings: [EvaluationWarning] = []
+    runtime.warn = { code, text in warnings.append(EvaluationWarning(code: code, text: text)) }
+    do {
+      let context = Context(environment: environment, scope: nil, state: state, next: nil)
+      guard case .boolean(false) = try evaluate(expression, context) else { return false }
+      for warning in warnings { try warn(warning.code, warning.text) }
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /// Reports the behavior that the typed search found to violate a property.
   func reportTypedLasso(
     _ store: TypedStateStore, _ program: TypedProgram, _ position: TypedPosition,
@@ -134,7 +150,13 @@ extension StateSearch {
   private func restoreActions(_ indexes: [Int], _ next: Expression) throws {
     isNextSplit = try isNextSplitUp()
     let generatedStates = runtime.generatedStates
-    defer { runtime.generatedStates = generatedStates }
+    let warn = runtime.warn
+    defer {
+      runtime.generatedStates = generatedStates
+      runtime.warn = warn
+    }
+    // The typed search passed these warnings on.
+    runtime.warn = { _, _ in }
     for index in indexes where parents[index] >= 0 {
       _ = try forEachActionSuccessor(next, states[parents[index]], nil) { successor, action in
         let found = try self.search.getFingerprintState(successor.state)
