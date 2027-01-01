@@ -109,7 +109,7 @@ func runSwiftTool(_ arguments: [String]) throws -> (status: Int32, output: Data,
 
 /// Finds the Swift package that holds a file and builds what its module depends on. Everything
 /// built goes to the user's cache folder, not to the package.
-func findPackageBuild(_ file: String) throws -> SilBuild? {
+func findPackageBuild(_ file: String, onStart: (String) -> Void) throws -> SilBuild? {
   let path = URL(fileURLWithPath: file).standardizedFileURL.path
   var folder = URL(fileURLWithPath: path).deletingLastPathComponent()
   while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("Package.swift").path)
@@ -133,6 +133,10 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
     }
   }
   guard let target = targets.first(where: { files($0).contains(path) }) else { return nil }
+  let count = target.sources.count
+  onStart(
+    "Building \(target.name) (\(count) \(count == 1 ? "file" : "files")) from the package in \(folder.path), because \(URL(fileURLWithPath: path).lastPathComponent) is a part of it"
+  )
   // Swift 6.4's default build system keeps the compiler flags only in a private binary file.
   let help = String(decoding: try runSwiftTool(["swift", "build", "--help"]).output, as: UTF8.self)
   let native = help.contains("--build-system") ? ["--build-system", "native"] : []

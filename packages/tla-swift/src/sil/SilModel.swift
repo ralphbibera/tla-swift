@@ -64,6 +64,10 @@ struct SilModel {
   var isStateless = false
   /// The functions that this check calls, or says why it doesn't.
   var considered: Set<String> = []
+  /// The functions that this check calls, and those in which it found nothing that can crash.
+  var checked: Set<String> = []
+  /// What the checks of a file in a package call of that file.
+  var given: SilGivenCalls?
   /// The loop invariants that no call of this check tests.
   var untestedLoops: Set<String> = []
   /// What the first model says about the whole file.
@@ -4109,5 +4113,8 @@ func makeSilModel(
       (actions.map(\.function) + readers.map(\.action.function) + targeted + usedStarts)
         .filter(throwRules.forbids).map(SilThrowRules.key)),
     subject: subject, state: stateType, isStateless: isStateless,
-    considered: considered.union(globals.map(\.function.symbol)), untestedLoops: untestedLoops)
+    considered: considered.union(globals.map(\.function.symbol)),
+    checked: Set((called + read + safeReaders.map(\.function)).map { silPlainName($0.name) })
+      .union(calledByRules.map(silPlainName)),
+    untestedLoops: untestedLoops)
 }

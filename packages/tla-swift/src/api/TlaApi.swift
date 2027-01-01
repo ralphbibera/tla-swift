@@ -392,7 +392,15 @@ public enum TLA {
       return makeFailure(describeCheckError(error))
     }
     let results = specs.map { checkOne($0, options) }
-    let notes = results.flatMap(\.notes)
+    var notes = results.flatMap(\.notes)
+    if options.trace == nil, let given = specs.last?.model?.given {
+      if let uncalled = given.uncalled, results.allSatisfy({ $0.status == .success }) {
+        var failed = makeFailure(uncalled, exitCode: ExitStatus.specEvaluationFailure)
+        failed.notes = notes
+        return failed
+      }
+      if let partly = given.partly { notes.append(partly) }
+    }
     if var first = results.first(where: { $0.status != .success }) ?? results.first,
       results.count == 1 || first.status != .success
     {

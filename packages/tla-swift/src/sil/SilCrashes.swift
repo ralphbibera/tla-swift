@@ -123,6 +123,50 @@ private func isGiven(_ name: String, owner: String?, in module: SilModule) -> Bo
   return name == "f" || name.hasPrefix("__") || words.contains(name[...])
 }
 
+/// How many of the functions in the files that the user gave a check calls.
+struct SilGivenCalls {
+  let called: Int
+  let functions: Int
+  /// The names of the files.
+  let files: String
+
+  /// What a check says in place of a pass, when it says nothing about these files.
+  var uncalled: String? {
+    guard called == 0 else { return nil }
+    if functions == 0 {
+      return "tla-swift can't check \(files): it has no function that code outside can call"
+    }
+    let count = functions == 1 ? "the one function" : "any of the \(functions) functions"
+    return
+      "tla-swift can't check \(files): it doesn't call \(count) in it that code outside can call, for the reasons above"
+  }
+
+  var partly: String? {
+    guard called > 0, called < functions else { return nil }
+    return
+      "tla-swift checks \(called) of the \(functions) functions in \(files) that code outside can call: the lines above say why it checks none of the others"
+  }
+}
+
+/// Counts what the checks call of the functions in the files that the user gave.
+func countGivenCalls(
+  _ models: [SilModel], in module: SilModule, isPublicOnly: Bool, files: String
+) -> SilGivenCalls {
+  // The other files can have functions with names that these only use.
+  let declared = Set(
+    module.sourceText.matches(of: #/\b(?:func|var|let)\s+`?(\w+)|(?:^|[^.\w])(init|subscript)\b/#)
+      .compactMap { $0.output.1 ?? $0.output.2 }
+  ).union(module.sourceText.contains(#/\bfunc\s+[^\w\s`]/#) ? ["f"] : [])
+  let names = Set(
+    offered(module, isPublicOnly: isPublicOnly).map { silPlainName($0.name) }.filter { name in
+      let plain = name.hasSuffix(".getter") ? String(name.dropLast(7)) : name
+      return declared.contains(SilTranslator.identifier(plain)[...])
+    })
+  let called = models.reduce(into: Set<String>()) { $0.formUnion($1.checked) }
+  return SilGivenCalls(
+    called: names.intersection(called).count, functions: names.count, files: files)
+}
+
 /// Whether calls can change what the function reads. The objects of a global constant can change.
 func usesState(_ symbols: [String], in module: SilModule, _ memory: SilTranslator) -> Bool {
   // What doesn't come from a global variable or a parameter is the function's own.

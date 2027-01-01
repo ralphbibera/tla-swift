@@ -83,7 +83,13 @@ Without a rule, the checker looks at each of these on its own, and prints `Check
 - each nonprivate class and actor, and each struct or enum that a function changes, from its inits. A generic one is checked with `Int`, and a class together with its subclasses
 - all other functions, methods, computed properties and inits, with sample values for everything they take, and the values of default arguments
 
-The exit status is the first one that isn't 0. In a package, only code in the files you name is called.
+The exit status is the first one that isn't 0. In a package, the result is about the files you name. If only some of their functions can be called, a line in front of the result says how many:
+
+```text
+tla-swift checks 2 of the 4 functions in Till.swift that code outside can call: the lines above say why it checks none of the others
+```
+
+If none of them can be called, the check ends with status 75 and not with a pass.
 
 With a rule, the checker looks at the state of the rule only. It also calls the functions that read this state, so a crash in one of them fails the check even if every rule holds. With rules about plain values, it calls the functions that no rule uses. The others run only with the values of the rules, and the output names them.
 

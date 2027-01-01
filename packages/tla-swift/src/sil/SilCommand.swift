@@ -27,12 +27,13 @@ func compileSil(
 /// Makes a model for each state that the rules are about.
 func compileSilGroups(
   _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
-  trace: [ObservedState]? = nil, isStrictAboutThrows: Bool = false
+  trace: [ObservedState]? = nil, isStrictAboutThrows: Bool = false,
+  onPackage: (String) -> Void = { _ in }
 ) throws -> [SilModel] {
   do {
     return try makeSilGroups(
       paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked,
-      trace: trace, isStrictAboutThrows: isStrictAboutThrows)
+      trace: trace, isStrictAboutThrows: isStrictAboutThrows, onPackage: onPackage)
   } catch let error as SilError {
     throw SilError(description: silWritten(error.description))
   } catch let error as TlaTraceError {
@@ -42,7 +43,7 @@ func compileSilGroups(
 
 private func makeSilGroups(
   _ paths: [String], calls: Int?, sourceDirectory: URL?, isDeadlockChecked: Bool,
-  trace: [ObservedState]?, isStrictAboutThrows: Bool
+  trace: [ObservedState]?, isStrictAboutThrows: Bool, onPackage: (String) -> Void
 ) throws -> [SilModel] {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
@@ -53,8 +54,10 @@ private func makeSilGroups(
     }
   }
   var build = SilBuild(module: "Program", sources: paths, flags: [])
+  var isInPackage = false
   for path in paths {
-    guard let found = try findPackageBuild(path) else { continue }
+    guard let found = try findPackageBuild(path, onStart: onPackage) else { continue }
+    isInPackage = true
     let own = Set(found.sources)
     build = SilBuild(
       module: found.module,
@@ -237,10 +240,22 @@ private func makeSilGroups(
         "@neverThrows on \(name) is not checked"
         + (reason.map { ": \($0)" } ?? ", because it doesn't use the state of the rules"))
   }
+  func countGiven(_ models: [SilModel]) -> [SilModel] {
+    guard isInPackage else { return models }
+    let files = paths.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", ")
+    let given = countGivenCalls(
+      models, in: program, isPublicOnly: tags.isPublicOnly, files: files)
+    return models.map { model in
+      var model = model
+      model.given = given
+      return model
+    }
+  }
   guard tags.rules.isEmpty, tags.linearizable == nil, tags.initial.isEmpty else {
     let models = try checkGroups()
     try checkWatched(models)
-    return nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly))
+    return countGiven(
+      nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly)))
   }
   for name in tags.bounds.keys.sorted() {
     let tagged = callableFunctions(program).filter {
@@ -258,7 +273,7 @@ private func makeSilGroups(
       tags, isPart: subjects.all.count > 1, isFollowed: followed == [$0], subject: $0)
   }
   try checkWatched(models)
-  return models
+  return countGiven(models)
 
   func checkGroups() throws -> [SilModel] {
     let groups = groupRules(program, tags)

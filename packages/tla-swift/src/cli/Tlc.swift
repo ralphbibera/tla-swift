@@ -585,7 +585,7 @@ private func checkSwift(
     models = try compileSilGroups(
       paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked,
       trace: args.observedTracePath.map(readTraceFile),
-      isStrictAboutThrows: args.isStrictAboutThrows)
+      isStrictAboutThrows: args.isStrictAboutThrows, onPackage: { writeStdout("\($0)\n") })
   } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
   } catch let error as TlaTraceError {
@@ -604,6 +604,9 @@ private func checkSwift(
       folder = directory.map { "\($0)/\(model.folder)" }
     }
     let isLeftOut = models.count > 1 && model.isStateless
+    var model = model
+    // The reasons in the lines above are complete only at the last check.
+    if index < models.count - 1, model.given?.uncalled == nil { model.given = nil }
     var ownArgs = args
     if isLeftOut { ownArgs.moduleOperators = [] }
     let check = {
@@ -613,7 +616,12 @@ private func checkSwift(
     // An error in one check doesn't stop the others.
     statuses.append(models.count > 1 ? try reportErrors(check, printer) : try check())
   }
-  return statuses.first { $0 != ExitStatus.success } ?? ExitStatus.success
+  if let failed = statuses.first(where: { $0 != ExitStatus.success }) { return failed }
+  guard args.observedTracePath == nil, let uncalled = models.last?.given?.uncalled else {
+    return ExitStatus.success
+  }
+  writeStdout("\(silWritten(uncalled))\n")
+  return ExitStatus.specEvaluationFailure
 }
 
 private func checkModel(
@@ -635,7 +643,7 @@ private func checkModel(
     "Program", (model.module, config),
     notes: model.getShownNotes(
       isTraced: args.observedTracePath != nil, isRandom: args.mode != .modelCheck),
-    modules: model.modules, view: model.view, frame: model.frame,
+    modules: model.modules, view: model.view, frame: model.frame, given: model.given,
     sourceDirectory, args, dump, printer
   ) { options, clock in
     try checkSilSearch(
@@ -653,6 +661,7 @@ private func runSwiftModule(
   modules: [String: String],
   view: SilView?,
   frame: SilFrame?,
+  given: SilGivenCalls?,
   _ directory: String,
   _ args: SeededArguments,
   _ dump: StateDump?,
@@ -775,7 +784,9 @@ private func runSwiftModule(
   }
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
   let result = try check(options, clock)
-  try printResult(result, printer, timing)
+  let isPassed = result.status == .success && result.failure == nil
+  if isPassed, let partly = given?.partly { writeStdout("\(partly)\n") }
+  if !isPassed || given?.uncalled == nil { try printResult(result, printer, timing) }
   for path in dumpedTraces { try writeProgramTrace(result, path, options, printer) }
   try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
