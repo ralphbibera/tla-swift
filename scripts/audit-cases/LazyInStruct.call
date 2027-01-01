@@ -1,0 +1,1 @@
+var t = Tank(); t.add(); t.add(); t.add(); print(ok(t))

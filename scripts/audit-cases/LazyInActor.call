@@ -1,0 +1,1 @@
+let c = Counter(); await c.up(); await c.look(); print(await c.ok())

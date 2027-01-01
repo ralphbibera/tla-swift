@@ -1,0 +1,1 @@
+_ = price(3); configure(4); _ = price(3); print(true)

@@ -1,0 +1,1 @@
+for p in -9...9 { _ = rate(p) }; print(true)

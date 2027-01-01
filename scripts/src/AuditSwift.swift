@@ -266,9 +266,15 @@ private func runSingleAuditCase(
   let mainFile = scratch.appendingPathComponent("main.swift")
   let binary = scratch.appendingPathComponent("nat")
   try writeText(swiftText, to: caseCopy)
-  try writeText(swiftText + "\n" + callText, to: mainFile)
-
-  let native = try runNativeCase(mainFile: mainFile, binary: binary, in: scratch)
+  // In one file with its calls, a program is a script, and Swift computes its variables at the start.
+  let imports = lines(of: swiftText).filter { $0.hasPrefix("import ") }.joined(separator: "\n")
+  try writeText(imports + "\n" + callText, to: mainFile)
+  var native = try runNativeCase([caseCopy, mainFile], binary: binary, in: scratch)
+  if case .noCompile = native {
+    // The calls of some cases use private declarations.
+    try writeText(swiftText + "\n" + callText, to: mainFile)
+    native = try runNativeCase([mainFile], binary: binary, in: scratch)
+  }
   let checker = try runCheckerCase(
     command: checkerCommand, caseFileName: "\(name).swift",
     called: findCalledFunctions(callText), in: scratch, timeout: timeout)
@@ -308,10 +314,11 @@ func findUncalled(_ called: [String], in output: [String]) -> String? {
   return called.first { !words.contains($0) }
 }
 
-private func runNativeCase(mainFile: URL, binary: URL, in scratch: URL) throws -> AuditNativeOutcome
+private func runNativeCase(_ sources: [URL], binary: URL, in scratch: URL) throws
+  -> AuditNativeOutcome
 {
   let compiled = try runCommand(
-    ["swiftc", "-swift-version", "5", "-Onone", mainFile.path, "-o", binary.path],
+    ["swiftc", "-swift-version", "5", "-Onone"] + sources.map(\.path) + ["-o", binary.path],
     in: scratch, timeout: 30)
   guard compiled.exitCode == 0 else {
     let message =

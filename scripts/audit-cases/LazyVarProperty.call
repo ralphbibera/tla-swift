@@ -1,0 +1,1 @@
+var d = Doc(); d.show(); d.grow(); print(ok(d))

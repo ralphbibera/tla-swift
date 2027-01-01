@@ -12,6 +12,8 @@ let usage = """
                            [--tla CMD] [--checkouts DIR] [--filter SUBSTR]
     compare-async          compare random actor programs with an interpreter
                            [--mode await|async-let|task] [--count N] [--start ID]
+    compare-lazy           follow random programs whose globals Swift computes late
+                           [--tla CMD] [--count N] [--start ID] [--jobs N]
     compare-swift          compare random programs with the code swiftc makes
                            [--count N] [--start ID]
     compare-text           compare random text outside ASCII with what compiled Swift does
@@ -60,6 +62,13 @@ do {
     let isEqual = try compareAsyncPrograms(
       checker: debugChecker, mode: mode, count: try options.integer("--count") ?? 200,
       start: try options.integer("--start") ?? 500_000)
+    exit(isEqual ? 0 : 1)
+  case "compare-lazy":
+    let options = try ScriptOptions(arguments, allowed: ["--tla", "--count", "--start", "--jobs"])
+    let isEqual = try compareLazyGlobals(
+      checker: try splitCommandLine(options["--tla"] ?? debugChecker.path),
+      count: try options.integer("--count") ?? 60, start: try options.integer("--start") ?? 1,
+      jobs: try options.integer("--jobs") ?? 4)
     exit(isEqual ? 0 : 1)
   case "compare-swift":
     let options = try ScriptOptions(arguments, allowed: ["--count", "--start"])
