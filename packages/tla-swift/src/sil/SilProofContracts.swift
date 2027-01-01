@@ -48,11 +48,14 @@ extension SilProofMaker {
       if form.takesStates { values += isObject ? ["1", "2"] : [before, made] }
       changes = owner.fields.map { ($0.name, "\(made).\($0.name) = \(before).\($0.name)") }
     } else {
-      let globals = try usedGlobals(of: [target, rule] + globalRules, previous?.values ?? [])
+      // The rules about the state say nothing about a call that neither reads nor changes it.
+      let isApart = try usedGlobals(of: [target, rule], previous?.values ?? []).isEmpty
+      let globals =
+        try isApart ? [] : usedGlobals(of: [target, rule] + globalRules, previous?.values ?? [])
       let read = try makeGlobalState(globals)
       if !globals.isEmpty { bounds.insert("state \\in \(read.domain)", at: 0) }
       holding += read.constants
-      if !globalRules.isEmpty { holding.append("Inv(state)") }
+      if !globalRules.isEmpty, !isApart { holding.append("Inv(state)") }
       state = "state"
       if translator.usesGlobals(target.symbol) { after = "done.g" }
       if form.takesStates { values += readPrevious(previous?.values ?? []) }
@@ -76,8 +79,12 @@ extension SilProofMaker {
     let condition = try assume(
       target, given, state: owner == nil ? state : "", heap: isObject ? heap : "",
       bounds: bounds, holding: holding.joined(separator: " /\\ "))
-    let result = call(target, given.arguments, state, heap: heap)
+    let result = enter(target, given.arguments, state, heap: heap)
     let ending = "done.k \\in {\"ret\", \"throw\"}"
+    let guarded = condition.isEmpty ? "" : "(\(condition)) => "
+    promise(
+      target, given.arguments, "state",
+      "\(guarded)(\(ending) => (\(results.joined(separator: " /\\ "))))")
     contractGoals.insert(goals.count)
     goals.append(makeTheorem(bounds, result, condition, ending, results))
 

@@ -143,10 +143,13 @@ struct ProofOperators {
   }
 
   /// The operators that each loop goes through, by the one that starts a turn.
-  static func findLoops(_ definitions: [String]) throws -> [String: Set<String>] {
+  /// Calls of the `cut` operators don't count, because contracts stand for them.
+  static func findLoops(
+    _ definitions: [String], cut: Set<String> = []
+  ) throws -> [String: Set<String>] {
     let names = try definitions.map(readNames)
     let heads = names.compactMap(\.first)
-    let known = Set(heads)
+    let known = Set(heads).subtracting(cut)
     let next = Dictionary(
       names.compactMap { list in
         list.first.map { ($0, list.dropFirst().filter(known.contains)) }
@@ -250,6 +253,9 @@ final class SilProofMaker {
   var loopFunctions: Set<String> = []
   /// The loops that have no invariant of their own.
   var plainLoops: [String: SilFunction] = [:]
+  /// The contracts that can stand for calls, and the functions that need theirs to.
+  var callees: [String: SilCalleeContract] = [:]
+  private(set) var recursive: Set<String> = []
   var definitions: [String] = []
   var goals: [String] = []
   var contractGoals: Set<Int> = []
@@ -362,6 +368,11 @@ final class SilProofMaker {
         typed.append((nominal, [rule]))
       }
     }
+    callees = try findCalleeContracts(contracts)
+    recursive = findRecursive(coverage.functions).intersection(callees.keys)
+    for function in coverage.functions where recursive.contains(function.symbol) {
+      try requireBase(function, completedBodies(of: function))
+    }
     if !globalRules.isEmpty || !stepRules.isEmpty { try proveGlobals(globalRules) }
     for (index, item) in typed.enumerated() {
       try proveType(item.nominal, item.rules, number: index + 1)
@@ -377,11 +388,14 @@ final class SilProofMaker {
     }
     try translator.translateReachable()
     let turns = try defineLoops()
-    let guessed = definePlainLoops(Set(try ProofOperators.findLoops(translatedOperators).keys))
+    let cut = Set(recursive.map(translator.operatorName))
+    let guessed = definePlainLoops(
+      Set(try ProofOperators.findLoops(translatedOperators, cut: cut).keys))
     try translator.translateReachable()
+    definitions += try defineCallees()
     let operators = try ProofOperators(
       proofArithmetic + translatedOperators + definitions,
-      loops: Set(loops.keys).union(guessed.keys))
+      loops: Set(loops.keys).union(guessed.keys).union(cut))
     if !loops.isEmpty { notes.append("assumed: each loop that has a @loopInvariant ends") }
     let written = guessed.keys.filter { !SilProofUnfolder.isElementLoop($0) }
     let formulas =
@@ -393,10 +407,15 @@ final class SilProofMaker {
     )
     let all = turns.merging(guessed) { first, _ in first }
     let objects = try findObjectNames()
-    let unfolder = SilProofUnfolder(parsed.definitions, loops: all, objects: objects)
+    let contracts = try readCallees(parsed.definitions)
+    let needed = contracts.filter { cut.contains($0.key) }
+    let unfolder = SilProofUnfolder(
+      parsed.definitions, loops: all, objects: objects, contracts: needed)
     let follower = SilProofUnfolder(
       parsed.definitions, loops: all, objects: objects,
-      unrolled: UnrolledLoops(names: Set(written), most: 32, mustEnd: true))
+      unrolled: UnrolledLoops(names: Set(written), most: 32, mustEnd: true), contracts: needed)
+    let shortener = SilProofUnfolder(
+      parsed.definitions, loops: all, objects: objects, contracts: contracts)
     var isGuessed = false
     func prove(_ goal: Expression, isInRange: Bool) throws -> String {
       if !written.isEmpty {
@@ -405,7 +424,16 @@ final class SilProofMaker {
           isGuessed = true
         }
       }
-      return try unfolder.unfold(goal, isInRange: isInRange)
+      let plain = Result { try unfolder.unfold(goal, isInRange: isInRange) }
+      if case .failure(is SilError) = plain, contracts.count > needed.count {
+        // The code can't be followed, but the contracts of its calls may do.
+        if case .success(let text) = Result(catching: {
+          try shortener.unfold(goal, isInRange: isInRange)
+        }) {
+          return text
+        }
+      }
+      return try plain.get()
     }
     let first = parsed.definitions.count - formulas.count
     for (definition, item) in zip(parsed.definitions.dropFirst(first + examples.count), silent) {
@@ -434,6 +462,11 @@ final class SilProofMaker {
         "Note: without a @loopInvariant, each turn of a loop in \(names) must keep the rules, and the proof knows nothing else about its variables"
       )
       notes.append("assumed: each loop in \(names) ends")
+    }
+    let replaced = [unfolder, follower, shortener].flatMap(\.usedContracts)
+    if !replaced.isEmpty {
+      let names = Set(replaced).sorted().joined(separator: ", ")
+      notes.append("Note: contracts that are proved here stand for calls of \(names)")
     }
     let source = """
       ---- MODULE \(name) ----
@@ -554,7 +587,7 @@ final class SilProofMaker {
       let bounds = ["state \\in \(stateDomain)"] + parameters.domains
       let assumed = try assume(
         function, parameters, state: "state", bounds: bounds, holding: "Inv(state)")
-      let result = call(function, parameters.arguments, "state")
+      let result = enter(function, parameters.arguments, "state")
       let after = translator.usesGlobals(function.symbol) ? "done.g" : "state"
       let steps = stepRules.map { step in
         " /\\ (\(after) = state \\/ \(ask(step.rule, readPrevious(step.before), after)))"
@@ -630,13 +663,17 @@ final class SilProofMaker {
 
   /// The global variables and constants that a completed call can use.
   private func usedGlobals(_ function: SilFunction) throws -> [SilGlobal] {
+    let bodies = try completedBodies(of: function)
     let symbols = Set(
-      try completedBodies(of: function).flatMap(completedInstructions).filter {
+      bodies.flatMap(completedInstructions).filter {
         $0.name == "global_addr"
       }.map { String($0.text.prefix { $0 != " " }) })
+    // A contract can read more than the code of its function.
+    let promised = Set(bodies.flatMap { callees[$0.symbol]?.needed ?? [] })
     return module.globals.filter {
-      symbols.contains($0.symbol) && $0.symbol != silEmptyArray
-        && !$0.name.hasPrefix("one-time initialization token")
+      promised.contains(translator.globalField($0.symbol))
+        || symbols.contains($0.symbol) && $0.symbol != silEmptyArray
+          && !$0.name.hasPrefix("one-time initialization token")
     }
   }
 

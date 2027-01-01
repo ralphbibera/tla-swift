@@ -243,7 +243,7 @@ extension SilProofMaker {
     let condition = try assume(
       function, parameters, state: "", bounds: parameters.domains,
       holding: holding.joined(separator: " /\\ "))
-    let result = call(function, parameters.arguments, constants)
+    let result = enter(function, parameters.arguments, constants)
     let text = makeTheorem(
       parameters.domains, result, condition, "done.k \\in {\"ret\", \"throw\"}", results)
     return (text, hasStep)
@@ -278,7 +278,7 @@ extension SilProofMaker {
     arguments[index] = "1"
     let empty = nominal.fields.map { "\($0.name) |-> \(translator.initialValue($0.type))" }
     let heap = isInit ? "<<[\(empty.joined(separator: ", "))]>>" : "<<\(object)>>"
-    let result = call(function, arguments, constants, heap: heap)
+    let result = enter(function, arguments, constants, heap: heap)
     let domains = parameters.domains.filter { !isInit || !$0.hasPrefix("\(object) ") }
     var known = parameters
     known.arguments[index] = "1"

@@ -349,7 +349,10 @@ extension SilProofMaker {
     let symbols = Set(functions.map(\.symbol))
     let calls = Dictionary(
       uniqueKeysWithValues: functions.map { function in
-        (function.symbol, Set(calledFunctions(function)).intersection(symbols))
+        (
+          function.symbol,
+          Set(calledFunctions(function)).intersection(symbols).subtracting(recursive)
+        )
       })
     var remaining = functions.map(\.symbol)
     while !remaining.isEmpty {

@@ -109,6 +109,9 @@ final class SilProofUnfolder {
   /// The parts of each text that is made of others.
   private var texts: [String: [String]] = [:]
   private let lockstep: SilLockstep?
+  /// The contracts that stand for calls, by operator, and the functions where one did.
+  private let contracts: [String: UnfoldedContract]
+  var usedContracts: Set<String> = []
   private let unrolled: UnrolledLoops?
   /// What `unfold` puts before its formula.
   private var bounds: [String] = []
@@ -119,8 +122,10 @@ final class SilProofUnfolder {
 
   init(
     _ definitions: [Definition], loops: [String: String], objects: [String: Set<String>],
-    lockstep: SilLockstep? = nil, unrolled: UnrolledLoops? = nil
+    lockstep: SilLockstep? = nil, unrolled: UnrolledLoops? = nil,
+    contracts: [String: UnfoldedContract] = [:]
   ) {
+    self.contracts = contracts
     self.lockstep = lockstep
     self.unrolled = unrolled
     self.loops = loops
@@ -381,7 +386,9 @@ final class SilProofUnfolder {
         guard let definition = operators[name], definition.params.isEmpty else {
           throw refuse(expression)
         }
-        if let unrolled, unrolled.names.contains(name) {
+        if let contract = contracts[name] {
+          found += try runContract(contract, definition, [:], path)
+        } else if let unrolled, unrolled.names.contains(name) {
           var path = path
           path.turns += 1
           if try canTurn(path, unrolled) { pending.append((definition.body, [:], path)) }
@@ -431,7 +438,9 @@ final class SilProofUnfolder {
           }
         }
         for (given, path) in known {
-          if let unrolled, unrolled.names.contains(definition.name) {
+          if let contract = contracts[definition.name] {
+            found += try runContract(contract, definition, given, path)
+          } else if let unrolled, unrolled.names.contains(definition.name) {
             var path = path
             path.turns += 1
             if try canTurn(path, unrolled) { pending.append((definition.body, given, path)) }

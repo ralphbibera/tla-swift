@@ -240,6 +240,34 @@ Note: Swift proofs cover completed calls. They do not prove that calls never tra
 
 A method that returns an object, or that takes another object of its class, is refused. The checker refuses every contract of a class.
 
+### Use a contract in place of a call
+
+A proof normally follows the code of every function that is called. It can't follow a function that calls itself, so there a contract stands for the call. The proof then knows only what the contract says, and it proves the contract once, from the code. Save this as `Triangle.swift`.
+
+```swift
+func triangle(_ size: Int) -> Int {
+  size <= 0 ? 0 : size + triangle(size - 1)
+}
+func twice(_ size: Int) -> Int { triangle(size) + triangle(size) }
+
+/// @contract triangle
+func triangleIsPositive(_ size: Int, _ result: Int) -> Bool { result >= 0 }
+/// @contract twice
+func twiceIsPositive(_ size: Int, _ result: Int) -> Bool { result >= 0 }
+```
+
+```shell
+tla tlapm Triangle.swift
+```
+
+```text
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+Note: contracts that are proved here stand for calls of triangle(_:)
+[INFO]: All 4 obligations proved.
+```
+
+The proof does the same for code with too many paths to follow. A contract promises nothing for a call that starts while an `@always` rule is broken, or that an `@assume` leaves out. A function that always calls itself is refused.
+
 ## Prove a loop
 
 A proof follows a loop with few turns, such as `for i in 0..<3`, turn by turn. For any other loop it shows that each turn keeps the rules about the state. Save this as `Open.swift`.
@@ -403,7 +431,7 @@ The checker doesn't use `@assume`.
 
 State, parameters and stored properties can be `Int`, `Bool`, `String`, and optionals, arrays, sets, dictionaries, enums, tuples and structs of these. The proof stops with an error that names the cause when it can't follow the code. It refuses:
 
-- recursion, loops that never end, and loops over a set or dictionary
+- recursion without a contract, loops that never end, and loops over a set or dictionary
 - array functions other than reading and writing elements, adding and removing them, `==`, `count`, `isEmpty`, `first`, `last`, `map`, `filter`, `reduce`, `forEach`, `allSatisfy` and `contains(where:)`
 - what a `String` is made of, such as `count` or `hasPrefix`. A proof can compare and join strings.
 - floating-point numbers, bitwise operators and unsigned comparisons
