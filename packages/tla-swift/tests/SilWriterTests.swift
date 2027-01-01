@@ -384,6 +384,20 @@ final class SilWriterTests: XCTestCase {
           "late", .named, name, "let bad: Account = { level == 1 ? broken() : Account() }()"),
         Writer("static", .found, "Bank.bad", "struct Bank { static let bad = broken() }"),
         Writer(
+          "in another variable", .named, name,
+          "nonisolated(unsafe) var current = Account()\nlet bad: Bool = { current = broken(); return true }()"
+        ),
+        Writer(
+          "in a variable that others only read", .named, name,
+          "nonisolated(unsafe) private(set) var current = Account()\nlet bad: Bool = { current = broken(); return true }()"
+        ),
+        Writer(
+          "through a method", .named, name,
+          """
+          struct Bank { nonisolated(unsafe) static var shared = Bank(); var first = Account(); fileprivate mutating func spoil() { first = broken() } }
+          let bad: Bool = { Bank.shared.spoil(); return true }()
+          """),
+        Writer(
           "static list", .named, "static Bank.bad.getter",
           "struct Bank { static let bad = [broken()] }"),
       ]

@@ -514,15 +514,21 @@ private func canHold(_ type: String, _ name: String, in module: SilModule) -> Bo
 /// Whether the code for the first value of a global can give code outside a state, or change one
 /// that another global holds.
 private func isHiddenStart(
-  _ global: SilGlobal, _ accessor: SilFunction, of nominal: SilNominal, in module: SilModule
+  _ global: SilGlobal, _ accessor: SilFunction, of nominal: SilNominal, in module: SilModule,
+  _ coverage: SilProofCoverage
 ) -> Bool {
   if canHold(global.type, nominal.name, in: module) { return true }
-  let used = globalSymbols(findReachable([accessor.symbol], in: module))
-  return nominal.kind == .object
-    && module.globals.contains {
-      $0.symbol != global.symbol && used.contains($0.symbol) && isSilVariable($0) && !$0.isMark
-        && !$0.type.hasPrefix("Builtin.") && canHold($0.type, nominal.name, in: module)
-    }
+  let reached = findReachable([accessor.symbol], in: module)
+  let used = globalSymbols(reached)
+  return module.globals.contains { other in
+    guard other.symbol != global.symbol, used.contains(other.symbol), isSilVariable(other),
+      !other.isMark, !other.type.hasPrefix("Builtin."),
+      canHold(other.type, nominal.name, in: module)
+    else { return false }
+    // Reading an object is enough to change it.
+    return nominal.kind == .object
+      || reached.contains { coverage.writesGlobal([other.symbol], $0) }
+  }
 }
 
 /// Functions that change or make a state in a way that `known` doesn't show.
@@ -558,7 +564,7 @@ func findHiddenWriters(
         guard let global = module.globals.first(where: { $0.symbol == symbol }), !global.isPrivate,
           !known.contains(where: { module.functions[$0]?.name == global.name + ".getter" }),
           isOffered(function.renamed(global.name + ".getter")),
-          isHiddenStart(global, function, of: nominal, in: module)
+          isHiddenStart(global, function, of: nominal, in: module, coverage)
         else { return nil }
         return (
           function.renamed("the first value of \(global.name)"),
