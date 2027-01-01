@@ -4,7 +4,9 @@ Run `git config core.hooksPath .githooks` once per clone. The hooks check staged
 
 Test what you changed with `swift test --filter <YourTests>` or replay the affected conformance folder. Code must compile with Swift 6.0.3 and later on Linux and macOS. Never weaken a test to make it pass.
 
-Push small commits straight to `main`. No pull requests. Start with a clean tree.
+To contribute, fork the repository and open a pull request with one concern. For a large change, open an issue first. A maintainer reviews changes to workflows, scripts and build files by hand.
+
+Maintainers push small commits straight to `main`, without pull requests. Start with a clean tree.
 
 ```sh
 git fetch origin

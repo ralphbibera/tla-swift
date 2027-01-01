@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to TLA-swift.
+Thank you for contributing to TLA-swift. Fork the repository and open a pull request with one concern. For a large change, open an issue first. Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Prerequisites
 
