@@ -49,6 +49,7 @@ struct SilAction {
   /// The name in notes, such as `Shop.sell()`, or `Ledger.refund() on ledger`.
   var label: String {
     function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+      .replacingOccurrences(of: silAddressorEnd, with: "")
       + (holder.map { " on \($0)" } ?? "")
   }
   var isReturningState: Bool {
@@ -56,6 +57,9 @@ struct SilAction {
     return false
   }
 }
+
+/// What the compiler adds to the name of a global variable for the code that makes its first value.
+let silAddressorEnd = ".unsafeMutableAddressor"
 
 /// The ways besides its own mutating methods and inits in which code can change or make a state.
 struct SilOtherPaths {

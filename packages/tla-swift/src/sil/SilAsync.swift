@@ -357,7 +357,8 @@ extension SilModule {
           }
         case "global_addr":
           let symbol = String(instruction.text.prefix { $0 != " " })
-          guard globals[symbol] == false else { continue }
+          // The empty collections that all programs share never change.
+          guard globals[symbol] == false, !symbol.hasPrefix(silEmptyStorage) else { continue }
           all.insert("@global." + symbol)
           changed.insert("@global." + symbol)
         default: break
@@ -954,7 +955,7 @@ struct SilAsync {
         IF silDone.k = "go" THEN enter(silDone.r \\o silRest, 0)
         ELSE IF silDone.k = "await" THEN
           wait([\(hasChildren ? "SilAsleep(silDone.r, kids.now)" : "silDone.r") EXCEPT ![1].on = IF @ = \(SilPlace.same) THEN silOn ELSE @] \\o silRest)
-        ELSE IF silDone.k \\notin {"ret", "throw"} THEN stop(SilTrap("a call that is not allowed").k, <<>>, 0)
+        ELSE IF silDone.k \\notin {"ret", "throw"} THEN stop(SilTrap(silDone.r).k, <<>>, 0)
         ELSE IF silRest = <<>> THEN stop(silDone.k, <<>>, silDone.r)
         ELSE IF silDone.k = "ret" THEN enter(silRest, silDone.r)
         ELSE LET top == Head(silRest) IN

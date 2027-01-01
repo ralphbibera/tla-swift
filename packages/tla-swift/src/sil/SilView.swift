@@ -171,9 +171,12 @@ struct SilView {
       let type = index < action.parameters.count ? action.parameters[index] : ""
       return try format(resolve(value, type, nil))
     }
-    guard !shown.isEmpty else { return silWritten(action.label) }
-    return silWritten(action.name) + "(\(shown.joined(separator: ", ")))"
-      + silWritten(String(action.label.dropFirst(action.name.count)))
+    let label = silWritten(action.label)
+    guard !shown.isEmpty else { return label }
+    let values = "(\(shown.joined(separator: ", ")))"
+    // The label of an async call goes on after the name, as in `buy (call 1) starts`.
+    guard let mark = label.firstIndex(of: " ") else { return label + values }
+    return label[..<mark] + values + label[mark...]
   }
 
   // MARK: Values

@@ -252,7 +252,7 @@ func callableFunctions(_ module: SilModule) -> [SilFunction] {
         "closure #", "implicit closure #", "default argument ",
         "variable initialization expression ",
         "one-time initialization ", "protocol witness ", "property wrapper backing initializer ",
-        "key path ", "globalinit", "vtable thunk for ",
+        "key path ", "globalinit", "vtable thunk for ", "specialized ",
       ].contains(where: function.name.hasPrefix)
   }
 }
@@ -2907,6 +2907,8 @@ func makeSilModel(
       base = "set_" + SilTranslator.identifier(String(function.name.dropLast(7)))
     } else if function.name.hasSuffix(".getter") {
       base = SilTranslator.identifier(String(function.name.dropLast(7)))
+    } else if function.name.hasSuffix(silAddressorEnd) {
+      base = SilTranslator.identifier(String(function.name.dropLast(silAddressorEnd.count)))
     } else {
       let holder = action.holder.map { $0.replacingOccurrences(of: ".", with: "_") + "_" } ?? ""
       let owner = action.isOverride(in: module) ? classPrefix(function) : ""
@@ -3608,7 +3610,7 @@ func makeSilModel(
   let trapped = abstract.map { "Swift traps in \($0.state)" } ?? "Swift traps"
   let trap =
     areCrashesSkipped
-    ? "[k |-> \"skip\"]"
+    ? "[k |-> \"skip\", r |-> message]"
     : "Assert(FALSE, \"\(trapped): \" \\o message)"
   // Constants never change, so the program that refines this one doesn't have to map them.
   let mapped = abstract == nil ? variables : ["state"]
@@ -3659,7 +3661,10 @@ func makeSilModel(
     notes.append("actions: \(actions.map(\.label).joined(separator: ", "))")
   }
   if usedStarts.count > 1 {
-    notes.append("starts: \(usedStarts.map(\.name).joined(separator: ", "))")
+    let names = usedStarts.map {
+      $0.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+    }
+    notes.append("starts: \(names.joined(separator: ", "))")
   }
   if translator.usesLocks {
     notes.append(

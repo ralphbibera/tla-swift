@@ -78,6 +78,7 @@ final class SilCrashTests: XCTestCase {
       ("Int", "Dictionary(grouping: cells) { $0 }.count"),
       ("Double", "Double(cells[0]) / 2"),
       ("Int", "var n = 0; for c in cells where c > 0 { n += c }; return n"),
+      ("Int", "whole(cells[0])"),
     ]
     for (type, body) in readers {
       let (typed, general) = try checkTyped(
@@ -86,6 +87,7 @@ final class SilCrashTests: XCTestCase {
           private(set) var cells = [0, 0]
           mutating func set(_ i: Int, _ v: Int) { if i >= 0, i < 2, v >= 0 { cells[i] = v } }
           func read() -> \(type) { \(body) }
+          private func whole(_ n: Int) -> Int { precondition(n >= 0, "negative"); return n }
         }
         """)
       XCTAssertEqual(typed?.status, .success, body)
@@ -239,7 +241,7 @@ final class SilCrashTests: XCTestCase {
     // The caller breaks its promise here.
     XCTAssertEqual(
       try findCrash(text + "\nfunc twice(_ n: Int) -> Int { half(n) &* 2 }"),
-      "\"Swift traps: an error that was not handled in twice(-3)\"")
+      "\"Swift traps: Precondition failed in twice(-3)\"")
   }
 
   func testAPreconditionThatForbidsEveryValueIsReported() throws {

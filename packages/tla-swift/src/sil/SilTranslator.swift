@@ -1309,12 +1309,12 @@ final class SilTranslator {
     func translate(_ block: SilBlock) throws {
       if function.registersMemoryPressure(block) {
         owner.skipsMemoryPressure = true
-        output += result("skip", "0")
+        output += result("skip", "\"a handler for memory pressure is not translated yet\"")
         return
       }
       if !finishing.contains(block.label), isPrecondition(block) {
         owner.guarded.insert(function.symbol)
-        output += result("skip", "0")
+        output += result("skip", "\"\(trapText(block))\"")
         return
       }
       if !finishing.contains(block.label) {
@@ -1920,7 +1920,7 @@ final class SilTranslator {
       let done = "call\(versions)"
       output +=
         "LET \(done) == \(accessor.name)_resume(\(accessor.answer).at\(mark), \(accessor.answer).live, \(lent), \(memory.joined(separator: ", "))) IN\n  "
-      output += "IF \(done).k # \"ret\" THEN SilTrap(\"an accessor that did not finish\") ELSE\n  "
+      output += "IF \(done).k # \"ret\" THEN SilTrap(\(done).r) ELSE\n  "
       if accessor.usesGlobals { write(Place(root: "g"), "\(done).g") }
       if accessor.usesHeap { write(Place(root: "h"), "\(done).h") }
       for write in accessor.writes { self.write(write.place, "\(done).\(write.field)") }
@@ -3409,7 +3409,7 @@ final class SilTranslator {
         let (lent, token) = (instruction.results[0], instruction.results[1])
         output += "LET v\(token) == \(answer) IN\n  "
         output +=
-          "IF \(answer).k # \"yield\" THEN SilTrap(\"an accessor that lent nothing\") ELSE\n  "
+          "IF \(answer).k # \"yield\" THEN SilTrap(\(answer).r) ELSE\n  "
         if usesGlobals { write(Place(root: "g"), "\(answer).g") }
         if usesHeap { write(Place(root: "h"), "\(answer).h") }
         var writes: [(place: Place, field: String)] = []
@@ -3436,7 +3436,7 @@ final class SilTranslator {
       }
       if function.isForwarding {
         owner.forwards[function.symbol] = symbol
-        output += "IF \(answer).k = \"skip\" THEN \(result("skip", "0")) ELSE\n  "
+        output += "IF \(answer).k = \"skip\" THEN \(result("skip", "\(answer).r")) ELSE\n  "
       }
       if isTry {
         try takeMemory()
@@ -3445,7 +3445,7 @@ final class SilTranslator {
         return
       }
       // TLC evaluates a LET only when it is used, so ask for the result: a call can trap.
-      output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      output += "IF \(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
       try takeMemory()
       try after()
       bind(instruction, "\(answer).r")
@@ -3508,7 +3508,7 @@ final class SilTranslator {
         "LET \(answer) == \(expression)Assert(FALSE, \"tla-swift can't model this indirect call\") IN\n  "
       let isTry = instruction.name == "try_apply"
       let failed = isTry ? "\(answer).k = \"skip\"" : "\(answer).k # \"ret\""
-      output += "IF \(failed) THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      output += "IF \(failed) THEN SilTrap(\(answer).r) ELSE\n  "
       if usesGlobals { write(Place(root: "g"), "\(answer).g") }
       if usesHeap { write(Place(root: "h"), "\(answer).h") }
       for index in writes ?? [] { write(try place(arguments[index]), "\(answer).c\(index)") }
@@ -3579,7 +3579,7 @@ final class SilTranslator {
       let answer = "call\(versions)"
       output +=
         "LET \(answer) == \(owner.operatorName(symbol))(\(values.joined(separator: ", "))) IN\n  "
-      output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      output += "IF \(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
       if usesGlobals { write(Place(root: "g"), "\(answer).g") }
       if usesHeap { write(Place(root: "h"), "\(answer).h") }
       return "\(answer).r"
@@ -3603,7 +3603,7 @@ final class SilTranslator {
       let answer = "call\(versions)"
       output +=
         "LET \(answer) == \(owner.operatorName(symbol))(\(values.joined(separator: ", "))) IN\n  "
-      output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      output += "IF \(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
       if usesGlobals { write(Place(root: "g"), "\(answer).g") }
       if usesHeap { write(Place(root: "h"), "\(answer).h") }
       return "\(answer).c\(result)"
@@ -3620,7 +3620,7 @@ final class SilTranslator {
       }
       let result = normalValue ?? "\(answer).r"
       output +=
-        "IF \(answer).k \\notin {\"ret\", \"throw\"} THEN SilTrap(\"a call that is not allowed\") ELSE IF \(answer).k = \"ret\" THEN \(jump(normal, takes(normal) ? [result] : [])) ELSE \(jump(failure, takes(failure) ? ["\(answer).r"] : []))"
+        "IF \(answer).k \\notin {\"ret\", \"throw\"} THEN SilTrap(\(answer).r) ELSE IF \(answer).k = \"ret\" THEN \(jump(normal, takes(normal) ? [result] : [])) ELSE \(jump(failure, takes(failure) ? ["\(answer).r"] : []))"
     }
 
     func overlaps(_ first: Place, _ second: Place) -> Bool {
@@ -3984,7 +3984,7 @@ final class SilTranslator {
         step = """
           LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
               IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(captures.after)] ELSE
-              IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
+              IF silCall.k # "ret" THEN SilTrap(silCall.r) ELSE
               LET silOne == \(one) IN
               
           """
@@ -4010,7 +4010,7 @@ final class SilTranslator {
       let isTry = instruction.name == "try_apply"
       if !isTry {
         output +=
-          "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+          "IF \(answer).k # \"ret\" THEN SilTrap(\(answer).r) ELSE\n  "
       }
       for item in captures.memory { write(item.place, "\(answer).\(item.field)") }
       if let sourcePlace { write(sourcePlace, "\(answer).r") }
@@ -4268,7 +4268,7 @@ final class SilTranslator {
         """
         \(name)\(all.isEmpty ? "" : "(\(all.joined(separator: ", ")))") ==
           LET silCall == \(owner.operatorName(target, called))\(list) IN
-          IF silCall.k = "skip" THEN SilTrap("a call that is not allowed") ELSE
+          IF silCall.k = "skip" THEN SilTrap(silCall.r) ELSE
           IF silCall.k = "ret"\(captures.isUnchanged) THEN \(one)
           ELSE Assert(FALSE, "tla-swift can't model a closure that throws or has side effects in this call")
         """)
