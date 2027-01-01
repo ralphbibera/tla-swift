@@ -251,7 +251,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(
       trap: "$1 < 0", message: "Can't construct Array with count < 0",
       result: "[silI \\in 1..$1 |-> $0]")
-  case "@$sSa12arrayLiteralSayxGxd_tcfC": return SilEffect(result: "$0")
+  case "@$sSa12arrayLiteralSayxGxd_tcfC", "@$sSayxGSTsST12makeIterator0B0QzyFTW",
+    "@$ss15ContiguousArrayVyxGSTsST12makeIterator0D0QzyFTW":
+    return SilEffect(result: "$0")
   case "@$sSa10startIndexSivg": return SilEffect(result: "0")
   case "@$sSa8endIndexSivg": return SilEffect(result: "Len($0)")
   case "@$sSa9_getCountSiyF", "@$ss12_ArrayBufferV5countSivg",

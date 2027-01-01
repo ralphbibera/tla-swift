@@ -199,6 +199,21 @@ extension SilModule {
       return classOf(named: silThunkTarget(target) ?? target.name) == owner
     }
     guard found.count > 1 else { return found.first }
+    // One method can stand under the names of several that it overrides, the nearest one first.
+    let names = Set(
+      found.compactMap { table[$0].flatMap { functions[$0] } }.map {
+        silThunkTarget($0) ?? $0.name
+      })
+    let owners = Set(found.compactMap(receiverClass))
+    let isOneMethod =
+      names.count == 1 && owners.count == found.count
+      && Set(found.map { $0.dropFirst((receiverClass($0) ?? "").count) }.map { types(String($0)) })
+        .count == 1
+    if isOneMethod {
+      return superclasses(owner).lazy.compactMap { name in
+        found.first { self.receiverClass($0) == name }
+      }.first
+    }
     func types(_ key: String) -> String? {
       let plain = key.replacingOccurrences(of: silSecondEntry, with: "")
       return plain.range(of: ") -> ").map { String(plain[$0.upperBound...]) }

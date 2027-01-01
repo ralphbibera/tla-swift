@@ -186,7 +186,7 @@ final class SilTranslator {
   /// A function is translated once for each set of closures, key paths and concrete types it is called with.
   private struct Version {
     indirect enum Capture {
-      case address, value
+      case address, box, value
       case keyPath([KeyPathPart])
       case closure(Closure)
     }
@@ -936,6 +936,10 @@ final class SilTranslator {
                 switch capture {
                 case .keyPath(let parts): return .keyPath(parts)
                 case .closure(let closure): return open(closure, inside)
+                case .box:
+                  captures.append("c\(inside)")
+                  returned.append("c\(inside)")
+                  return .box(Place(root: "c\(inside)"))
                 case .address:
                   captures.append("c\(inside)")
                   returned.append("c\(inside)")
@@ -2953,6 +2957,11 @@ final class SilTranslator {
         bind(instruction, "0")
         return
       }
+      if let constant = silLibraryConstants[base], let id = instruction.results.first {
+        current["c\(id)"] = constant
+        symbols[id] = .address(Place(root: "c\(id)"))
+        return
+      }
       if let drain = silDrains[base], typeArguments(text).indices.contains(drain.type) {
         try takeElements(drain, &arguments, text)
       }
@@ -3290,6 +3299,14 @@ final class SilTranslator {
             captured: try captured.enumerated().map { position, item -> Version.Capture in
               let inside = "\(path)k\(position)"
               switch item {
+              case .box(let place):
+                let isShared = given.contains {
+                  if case .address(let other) = $0.symbol { return other.root == place.root }
+                  return false
+                }
+                if isShared { throw fail("capturing a box and an alias is not translated yet") }
+                given.append(("c\(inside)", .address(place)))
+                return .box
               case .address:
                 given.append(("c\(inside)", item))
                 return .address
@@ -3545,7 +3562,7 @@ final class SilTranslator {
       guard case .function(let symbol) = try comparison(operation, "Comparable", type) else {
         throw fail("comparing two values of \(type) is not translated yet")
       }
-      if let template = silLibrary[symbol] {
+      if let template = silLibrary[symbol] ?? silFloatLibrary[symbol] {
         return { first, second in
           template.replacingOccurrences(of: "$0", with: first)
             .replacingOccurrences(of: "$1", with: second)
@@ -3563,7 +3580,7 @@ final class SilTranslator {
     }
 
     func callComparison(_ symbol: String, _ first: String, _ second: String) throws -> String {
-      if let template = silLibrary[symbol] {
+      if let template = silLibrary[symbol] ?? silFloatLibrary[symbol] {
         return template.replacingOccurrences(of: "$0", with: first).replacingOccurrences(
           of: "$1", with: second)
       }
