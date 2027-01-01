@@ -38,7 +38,7 @@ A state can be a class that inherits from other classes, or that has subclasses.
 The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, checked and unsafe continuations, and `AsyncStream` and `AsyncThrowingStream`. Each of these can let other calls run, also when nothing has to wait. [Overlapping calls](/state-and-actions#overlapping-calls) has the rule. These cases are not covered or are refused:
 
 - Code outside an actor can run in parallel with itself between two `await`s. The checker runs that code as one step, so it misses races on single reads and writes. A `NOT COVERED` line names the functions.
-- Two actors, or an actor and the main actor, can use one object or one global variable at the same time, such as a class that is `@unchecked Sendable` or a `nonisolated(unsafe)` variable. The checker runs each of them as one step there too, and misses races between them. The same `NOT COVERED` line names the functions.
+- Two actors, or an actor and the main actor, can use one object or one global variable at the same time, such as a class that is `@unchecked Sendable` or a `nonisolated(unsafe)` variable. The checker runs each of them as one step there too, and misses races between them. The same `NOT COVERED` line names the functions. Memory that two actors share through an unsafe pointer is missed too, and no line says so.
 - A synchronous class that uses `NSLock` is checked one call at a time. A `NOT COVERED` line says that lost updates between overlapping calls are missed. In a program with async calls, the line says that threads can overlap between two `await`s. Taking an `NSLock` that is already held stops the check, because it blocks the thread. Other locks are refused.
 - A cancelled `Task.sleep` can throw or still end normally, because the two can race. Only `async let` and group children inherit cancellation. Code outside that cancels a task while it calls your function isn't tried, and `isCancelled` of a stored task is refused.
 - A cancellation that arrives between two checks with no `await` between them is missed. A `NOT COVERED` line names the functions, such as a loop that checks `Task.isCancelled` each time.
@@ -188,6 +188,10 @@ tla Unsupported.swift
 ```text
 TlaError: tla-swift can't check this: no function that changes the state can be called: step(): the library function StringProtocol.capitalized.getter is not described in TLA+ yet
 ```
+
+## Specifications
+
+A model that stands apart from the code is written in TLA+ (see [Checking TLA+](/checking-tla)) or as a second Swift program that `@refines` compares with the code (see [Separate models](/separate-models)). tla-ts can also read a whole TLA+ specification written in its host language, with operators for actions, unbounded quantifiers and values that only the check tracks. tla-swift has no such form for Swift yet.
 
 ## Unknown tags
 
