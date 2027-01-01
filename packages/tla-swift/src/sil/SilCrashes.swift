@@ -396,6 +396,32 @@ func canCrash(
     }
 }
 
+/// Whether a function can crash in code that the check doesn't call elsewhere. Code that can't be
+/// translated counts, except for output.
+func canCrashUnseen(_ function: SilFunction, in module: SilModule, tried: [SilFunction]) -> Bool {
+  let called = Set(tried.filter { !$0.isLibrary }.map(\.symbol))
+  let unseen = findReachable([function.symbol], in: module).filter { !called.contains($0.symbol) }
+  let stops = unseen.filter { !$0.isForeign }.flatMap(\.blocks).flatMap(\.instructions).contains {
+    $0.name == "cond_fail" || $0.name == "unreachable"
+  }
+  if stops { return true }
+  let probe = SilTranslator(module, isDeferring: true, probed: function.symbol)
+  _ = probe.operatorName(function.symbol)
+  do { try probe.translateReachable() } catch { return true }
+  let others = Set(unseen.map { SilTranslator.identifier($0.name) })
+  let seen = Set(tried.filter { !$0.isLibrary }.map { SilTranslator.identifier($0.name) })
+    .subtracting(others)
+  return probe.definitions.contains { definition in
+    let head = definition.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+    let name = head.drop { $0 != "_" }.dropFirst()
+    if seen.contains(where: { name == $0 || name.hasPrefix("\($0)_") }) { return false }
+    let text = definition.replacingOccurrences(of: silUnexpectedCase, with: "")
+      .replacing(#/(\w+)\.k # "ret" THEN SilTrap\(\1\.r\)/#, with: "")
+    return text.contains("SilTrap(")
+      || text.contains("Assert(") && !text.contains("the library function print<")
+  }
+}
+
 /// Whether one of the operators can use itself.
 func hasCycle(_ definitions: [String]) -> Bool {
   func words(_ text: String) -> [String] {

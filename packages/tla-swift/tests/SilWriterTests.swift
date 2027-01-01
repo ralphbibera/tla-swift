@@ -544,6 +544,12 @@ final class SilWriterTests: XCTestCase {
       func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
       """
     XCTAssertFalse(try silNotes(quiet).contains { $0.contains(".deinit") })
+    // Without a rule, a function that changes nothing makes it.
+    let plain = """
+      struct Token: ~Copyable { var list: [Int] = []; deinit { _ = list[0] } }
+      func use() { _ = Token() }
+      """
+    XCTAssertTrue(try silNotes(plain).contains { $0.contains("what Token.deinit does") })
   }
 
   func testADeinitThatWritesThroughAMethodIsNamed() throws {

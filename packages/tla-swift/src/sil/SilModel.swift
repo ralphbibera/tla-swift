@@ -3868,10 +3868,19 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: initialization that registers a memory pressure source")
   }
-  let deinits =
+  var deinits =
     writtenDeinits(
       findReachable((called + globals.map(\.function)).map(\.symbol), in: module), in: module
     ).filter { name in !other.deinits.contains { $0.name == name } } + other.deinits.map(\.name)
+  // What only reads the state can still make an object, and a crash in its deinit counts.
+  let tried = findReachable(
+    (called + read + safeReaders.map(\.function)).map(\.symbol), in: module)
+  deinits += writtenDeinits(tried, in: module).filter { name in
+    !deinits.contains(name)
+      && module.functions.values.contains {
+        $0.name == name && canCrashUnseen($0, in: module, tried: tried)
+      }
+  }
   if !deinits.isEmpty {
     notes.append(
       "NOT COVERED by this result: what \(deinits.joined(separator: ", ")) does, because the checker never runs a deinit"
