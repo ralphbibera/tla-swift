@@ -138,6 +138,12 @@ let silLibraryStructs:
       ),
     ]
 
+/// The stored fields of library types that the model may leave out. The last ones are those of a set
+/// or dictionary, and of the buffer of a slice.
+let silLibraryFields = Set(
+  silLibraryStructs.flatMap { $0.fields.map(\.name) }.filter { $0.hasPrefix("_") }
+    + ["_variant", "startIndex", "endIndexAndFlags", "subscriptBaseAddress"])
+
 extension SilNominals {
   /// Whether a value of the type can lead to an object. True when that isn't known.
   func canHoldObjects(_ type: String, within: Set<String> = []) -> Bool {

@@ -112,4 +112,22 @@ final class SilSequenceTests: XCTestCase {
     XCTAssertEqual(
       try count("back[back.endIndex]").failure?.message.contains("Index out of range"), true)
   }
+
+  func testNamesAFieldThatTheModelLeavesOut() throws {
+    let module = """
+      ---- MODULE Program ----
+      VARIABLE x
+      Init == x = <<1>>
+      Next == x' = x._base
+      ====
+      """
+    let options = CheckOptions(source: .text(module), config: .text("INIT Init\nNEXT Next\n"))
+    let result = try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
+    let message = result.failure?.message ?? "no failure"
+    XCTAssertTrue(
+      message.contains(
+        "tla-swift can't model what a call reached: code of the library uses _base, a stored field that the model leaves out"
+      ), message)
+    XCTAssertEqual(result.failure?.exitCode, 14)
+  }
 }

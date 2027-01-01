@@ -366,7 +366,7 @@ func checkSilSearch(
   var current = model
   var overflow: (any Error)?
   func search() throws -> CheckResult {
-    do { return try searchOnce() } catch
+    do { return try nameMismatch(in: try searchOnce()) } catch
       where isStackOverflow(error) || error is TlaStackOverflowError
     {
       // Outside of a state this is an error, not a result.
@@ -465,6 +465,34 @@ func checkSilSearch(
       SilModel(
         module: current.module, config: config, notes: current.notes, modules: current.modules))
   }
+}
+
+/// Code that the compiler puts in a program can read a value as Swift lays it out, where the model has
+/// it in another form. The evaluator then finds a value of the wrong kind, and this names the limit.
+private func nameMismatch(in result: CheckResult) throws -> CheckResult {
+  let signs = [
+    "Attempted to ", "The argument of ", "A non-boolean expression ",
+    "Evaluating an expression of the form ",
+  ]
+  guard var failure = result.failure,
+    !failure.message.contains("argument of Assert evaluated to FALSE"),
+    let found = signs.lazy.compactMap({ failure.message.range(of: $0) }).first
+  else { return result }
+  let detail = failure.message[found.lowerBound...].prefix { !$0.isNewline }
+  let field = detail.firstMatch(of: #/(?:field|argument) ["'](\w+)["']/#)?.1
+  var reason = "the code uses a value in a form that the model doesn't have"
+  // The case and the value of an enum have these names.
+  if let field, !["t", "v"].contains(field) {
+    reason = "code of the library uses \(field), a stored field that the model leaves out"
+  }
+  let shown = detail.replacingOccurrences(of: "\"", with: "'")
+  let refusal = try createRefusal("\(silReachedMessage)\(reason) (\(shown))").message
+  failure.message = refusal
+  failure.toolMessage = refusal
+  failure.exitCode = ExitStatus.assertViolation
+  var result = result
+  result.failure = failure
+  return result
 }
 
 private let silEndlessMessage = "its calls nest too deeply, as in a recursion without an end"

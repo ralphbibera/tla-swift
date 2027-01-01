@@ -103,6 +103,12 @@ final class SilTranslator {
       }
     }
 
+    /// Whether it is a field that a struct of the library has in Swift, but may not have here.
+    var isLibraryField: Bool {
+      if case .field(let name) = self { return silLibraryFields.contains(name) }
+      return false
+    }
+
     var variable: String? {
       switch self {
       case .index(let name), .pointer(let name): return name.hasPrefix("v") ? name : nil
@@ -1312,7 +1318,13 @@ final class SilTranslator {
         text = "Assert(FALSE, \"tla-swift can't model a change inside an indirect case\")"
       } else if !place.steps.isEmpty {
         let path = place.steps.map(\.path).joined()
-        text = "[\(current[place.root] ?? place.root) EXCEPT !\(path) = \(value)]"
+        let root = current[place.root] ?? place.root
+        text = "[\(root) EXCEPT !\(path) = \(value)]"
+        // EXCEPT leaves a value without the field as it was. Reading the field stops the check.
+        if let last = place.steps.lastIndex(where: \.isLibraryField) {
+          let field = root + place.steps[...last].map(\.path).joined()
+          text = "IF SilIsRead(\(field)) THEN \(text) ELSE \(text)"
+        }
       }
       versions += 1
       let name = "\(place.root)_\(versions)"
