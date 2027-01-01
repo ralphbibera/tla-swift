@@ -99,6 +99,30 @@ private func makeRecorder(_ programs: [LazyProgram]) -> String {
   return text + "default: break\n}\n"
 }
 
+/// Constants that hold an object of a generic class, of one inside of a generic type or of a
+/// subclass, and the places in those objects.
+private func makeHolders(_ id: Int) -> (text: String, places: [String]) {
+  let text = """
+    class Base\(id) { var n = 0 }
+    final class Gen\(id)<T>: Base\(id) {}
+    final class Ref\(id)<T> { var value: T; init(_ value: T) { self.value = value } }
+    struct Outer\(id)<T> { final class Inner { var n = 0 } }
+    struct Keep\(id) { let ref = Ref\(id)(0) }
+    nonisolated(unsafe) private let gen\(id) = Gen\(id)<Int>()
+    nonisolated(unsafe) private let ref\(id) = Ref\(id)(0)
+    nonisolated(unsafe) private let inner\(id) = Outer\(id)<String>.Inner()
+    nonisolated(unsafe) private let maybe\(id): Gen\(id)<Bool>? = Gen\(id)<Bool>()
+    nonisolated(unsafe) private let list\(id) = [Ref\(id)(0)]
+    nonisolated(unsafe) private let keep\(id) = Keep\(id)()
+
+    """
+  let places = [
+    "gen\(id).n", "ref\(id).value", "inner\(id).n", "maybe\(id)!.n", "list\(id)[0].value",
+    "keep\(id).ref.value",
+  ]
+  return (text, places)
+}
+
 /// A value that two or three variables or objects decide together.
 private func relate(_ id: Int, _ random: inout SeededRandom) -> String {
   var names = ["a\(id)", "b\(id)", "c\(id)"]
@@ -129,6 +153,10 @@ private func makeProgram(id: Int) -> LazyProgram {
     nonisolated(unsafe) private var right\(id) = Box\(id)(0)
 
     """
+  // Constants whose objects change, of classes that the compiler names with their arguments.
+  let holders = makeHolders(id)
+  text += holders.text
+  let places = [random.choice(holders.places), random.choice(holders.places)]
   let count = random.integer(in: 2...4)
   // Each can use the others, so some need each other.
   var uses: [String] = []
@@ -141,6 +169,7 @@ private func makeProgram(id: Int) -> LazyProgram {
     let name = "late\(id)_\(index)"
     switch random.choice([
       "number", "next", "divide", "list", "pair", "optional", "box", "relate", "relate", "itself",
+      "object", "object",
     ])
     {
     case "next":
@@ -164,6 +193,11 @@ private func makeProgram(id: Int) -> LazyProgram {
       uses.append("\(name).n")
     case "relate":
       kinds.append((name, "Int", { relate(id, &$0) }))
+      uses.append(name)
+    case "object":
+      let place = random.choice(places)
+      let form = random.choice(["\(place)", "\(place) * 2 + 1", "6 / (\(place) + 1)"])
+      kinds.append((name, "Int", { _ in form }))
       uses.append(name)
     case "itself":
       // Only some of them get to the call.
@@ -199,6 +233,7 @@ private func makeProgram(id: Int) -> LazyProgram {
     "if \(a) < 4 { \(a) += 1 }", "c\(id) = \(random.choice([a, b, "1 - c\(id)"]))",
     random.choice(["left\(id) = right\(id)", "left\(id).n = \(a)", "right\(id) = Box\(id)(\(b))"]),
   ]
+  for place in Set(places).sorted() { bodies.append("\(place) = \(a)") }
   for _ in 0..<random.integer(in: 2...4) {
     let use = random.choice(uses)
     bodies.append(
@@ -214,6 +249,6 @@ private func makeProgram(id: Int) -> LazyProgram {
   let names = bodies.indices.map { "step\(id)_\($0)" }
   for (name, body) in zip(names, bodies) { text += "func \(name)() { \(body) }\n" }
   text += "/// @always\nfunc small\(id)() -> Bool { \(a) < 100 }\n"
-  let calls = (0..<random.integer(in: 3...6)).map { _ in random.integer(in: 0...bodies.count - 1) }
+  let calls = (0..<random.integer(in: 5...9)).map { _ in random.integer(in: 0...bodies.count - 1) }
   return LazyProgram(id: id, source: text, functions: names, calls: calls)
 }
