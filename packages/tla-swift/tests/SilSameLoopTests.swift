@@ -62,6 +62,14 @@ final class SilSameLoopTests: XCTestCase {
     for (left, right) in [
       ("sum", "sumReduced"), ("sum", "sumFrom1"), ("find", "findFirst"), ("check", "checkFirst"),
       ("double", "doubleEach"), ("pairs", "pairsTurned"), ("lastOn", "lastOnAgain"),
+    ] {
+      XCTAssertEqual(try compare(left, right), 0, "\(left) \(right)")
+    }
+  }
+
+  func testLoopsOverTextAndInARowThatDoTheSame() throws {
+    try requireSolver()
+    for (left, right) in [
       ("count", "countAgain"), ("join", "joinReduced"), ("greet", "greetAgain"),
       ("atMost", "notAfter"), ("kept", "keptInOneLoop"), ("keptInOneLoop", "kept"),
     ] {

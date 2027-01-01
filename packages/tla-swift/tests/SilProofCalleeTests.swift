@@ -147,21 +147,27 @@ final class SilProofCalleeTests: XCTestCase {
   }
 
   /// Every call of `score` has 1024 paths, and two of them have too many to follow.
-  func testContractInPlaceOfLongCode() async throws {
-    try requireSolver()
+  private func longCode(most: Int) -> String {
     let steps = (1...10).map { "if n != \($0) { s += \($0) }" }.joined(separator: "; ")
-    let source = """
+    return """
       func score(_ n: Int) -> Int { var s = 0; \(steps); return s }
       /// @contract score
       func scores(_ n: Int, _ result: Int) -> Bool { result >= 0 && result <= 55 }
       func both(_ a: Int, _ b: Int) -> Int { score(a) + score(b) }
       /// @contract both
-      func bothScore(_ a: Int, _ b: Int, _ result: Int) -> Bool { result <= 110 }
+      func bothScore(_ a: Int, _ b: Int, _ result: Int) -> Bool { result <= \(most) }
       """
-    let isProved = try await isTestProved(source)
+  }
+
+  func testContractInPlaceOfLongCode() async throws {
+    try requireSolver()
+    let isProved = try await isTestProved(longCode(most: 110))
     XCTAssertTrue(isProved)
-    let isWrongProved = try await isTestProved(
-      source.replacingOccurrences(of: "result <= 110", with: "result <= 109"))
-    XCTAssertFalse(isWrongProved)
+  }
+
+  func testWrongContractInPlaceOfLongCode() async throws {
+    try requireSolver()
+    let isProved = try await isTestProved(longCode(most: 109))
+    XCTAssertFalse(isProved)
   }
 }
