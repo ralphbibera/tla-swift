@@ -2086,14 +2086,13 @@ func makeSilModel(
       return reason.hasPrefix(function.name) ? reason : "\(function.name) uses \(reason)"
     } catch { return "\(error)" }
   }
-  let offeredHere: [SilFunction] =
-    (candidateActions + other.actions + candidateReaders).map(\.function) + other.makers
-    + (other.leftOut + uncalledReaders).map(\.function) + starts + tagged
-    + contracts.map(\.target)
-    + settableSetters
-    + callableFunctions(module).filter {
-      proofOnly.contains(shortName($0)) || leftOutSymbols.contains($0.symbol)
-    }
+  var offeredHere = candidateActions.map(\.function) + other.actions.map(\.function)
+  offeredHere += candidateReaders.map(\.function) + other.makers
+  offeredHere += other.leftOut.map(\.function) + uncalledReaders.map(\.function)
+  offeredHere += starts + tagged + contracts.map(\.target) + settableSetters
+  offeredHere += callableFunctions(module).filter {
+    proofOnly.contains(shortName($0)) || leftOutSymbols.contains($0.symbol)
+  }
   let considered = Set((offeredHere.map(\.name) + calledByRules).map(silPlainName))
   var safeReaders: [SilAction] = []
   try candidateReaders.removeAll { reader in
