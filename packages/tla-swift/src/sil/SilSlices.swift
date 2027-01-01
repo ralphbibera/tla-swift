@@ -30,7 +30,25 @@ func silSliceEffect(_ symbol: String, type: String, source: String) -> SilEffect
   }
   let (s, b) = parts(type, 1) ?? ("$1", "0")
   let end = "(\(b) + Len(\(s)))"
+  func add(_ source: String, _ argument: Int, to target: Int) -> String? {
+    guard isArrayType(type) || type.hasPrefix("ArraySlice<") else { return nil }
+    return silElements(source).map {
+      let more = $0.replacingOccurrences(of: "$0", with: "$\(argument)")
+      return isArrayType(type)
+        ? "($\(target) \\o \(more))" : "[$\(target) EXCEPT !.s = @ \\o \(more)]"
+    }
+  }
   switch symbol {
+  case "@$sSmsE1poiyxx_qd__tSmRd__7ElementQyd__ABRtzlFZ",
+    "@$sSmsE1poiyxx_qd__tSTRd__7ElementQyd__ABRtzlFZ":
+    return add(source, 1, to: 0).map { SilEffect(result: $0) }
+  case "@$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ":
+    return add(source, 1, to: 0).map { SilEffect(writes: [0: $0]) }
+  case "@$ss10ArraySliceV6append10contentsOfyqd__n_t7ElementQyd__RszSTRd__lF":
+    return silElements(source).map { SilEffect(writes: [1: "[$1 EXCEPT !.s = @ \\o \($0)]"]) }
+  case "@$ss10ArraySliceV15reserveCapacityyySiF": return SilEffect()
+  case "@$ss10ArraySliceV6appendyyxnF":
+    return SilEffect(writes: [1: "[$1 EXCEPT !.s = Append(@, $0)]"])
   case "@$ss10ArraySliceV12arrayLiteralAByxGxd_tcfC":
     return SilEffect(result: "[s |-> $0, b |-> 0]")
   case "@$ss10ArraySliceVAByxGycfC": return SilEffect(result: "[s |-> <<>>, b |-> 0]")

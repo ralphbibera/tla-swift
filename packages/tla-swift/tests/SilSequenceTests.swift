@@ -140,6 +140,35 @@ final class SilSequenceTests: XCTestCase {
     try assertHolds("Array(all.reversed().prefix(2)) == [2, 1]")
   }
 
+  func testJoinsSlices() throws {
+    for (value, expected) in [
+      ("all[at...] + all[..<at]", "[1, 2, 3]"), ("all[at...] + [7]", "[1, 2, 7]"),
+      ("[7] + all[at...]", "[7, 1, 2]"), ("all[at...] + all.reversed()", "[1, 2, 2, 1, 3]"),
+      ("all + all[2...] + [9]", "[3, 1, 2, 2, 9]"),
+    ] {
+      let source = """
+        var all = [3, 1, 2]
+        func turn() { let at = 1; all = Array(\(value)) }
+        func grow() {
+          var part = all[1...]
+          part += all[..<1]
+          part.append(8)
+          part.append(contentsOf: all[..<1])
+          all = part.startIndex == 1 ? Array(part) : []
+        }
+        /// @always
+        func isUnturned() -> Bool { all != \(expected) }
+        /// @always
+        func isSmall() -> Bool { all != [1, 2, 3, 8, 3] }
+        """
+      let result = try check(source)
+      XCTAssertEqual(result.violation?.name, "isUnturned", result.failure?.message ?? value)
+      let grown = try check(
+        source.replacingOccurrences(of: "func turn()", with: "private func turn()"))
+      XCTAssertEqual(grown.violation?.name, "isSmall", grown.failure?.message ?? value)
+    }
+  }
+
   func testNamesAFieldThatTheModelLeavesOut() throws {
     let module = """
       ---- MODULE Program ----

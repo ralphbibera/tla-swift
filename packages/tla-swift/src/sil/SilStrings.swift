@@ -312,9 +312,9 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     return SilEffect(writes: [1: "($1 \\o $0)"])
   case "@$sSS6append10contentsOfyx_tSTRzSJ7ElementRtzlF":
     return silJoined(type, 0).map { SilEffect(writes: [1: "($1 \\o \($0))"]) }
-  case "@$sSmsE1poiyxx_qd__tSmRd__7ElementQyd__ABRtzlFZ",
-    "@$sSmsE1poiyxx_qd__tSTRd__7ElementQyd__ABRtzlFZ"
-  where isSilText(type):
+  // A where clause is only for the last pattern of a case, so both have one.
+  case "@$sSmsE1poiyxx_qd__tSmRd__7ElementQyd__ABRtzlFZ" where isSilText(type),
+    "@$sSmsE1poiyxx_qd__tSTRd__7ElementQyd__ABRtzlFZ" where isSilText(type):
     return silJoined(source, 1).map { SilEffect(result: "($0 \\o \($0))") }
   case "@$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ" where isSilText(type):
     return silJoined(source, 1).map { SilEffect(writes: [0: "($0 \\o \($0))"]) }
