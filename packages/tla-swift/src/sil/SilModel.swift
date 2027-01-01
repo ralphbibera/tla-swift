@@ -2691,17 +2691,19 @@ func makeSilModel(
   for (action, sets) in zip(actions, domains) {
     let names = sets.indices.map { "p\($0 + 1)" }
     let function = action.function
-    let base =
-      function.name.hasSuffix(".setter")
-      ? "set_" + SilTranslator.identifier(String(function.name.dropLast(7)))
-      : function.name.hasSuffix(".getter")
-        ? SilTranslator.identifier(String(function.name.dropLast(7)))
-        : (action.holder.map { $0.replacingOccurrences(of: ".", with: "_") + "_" } ?? "")
-          + (action.isOverride(in: module) ? classPrefix(function) : "")
-          + shortName(function)
-          + (silGenericTypes(function.name).map {
-            "_" + $0.filter { $0.isLetter || $0.isNumber || $0 == "_" }
-          } ?? "")
+    let base: String
+    if function.name.hasSuffix(".setter") {
+      base = "set_" + SilTranslator.identifier(String(function.name.dropLast(7)))
+    } else if function.name.hasSuffix(".getter") {
+      base = SilTranslator.identifier(String(function.name.dropLast(7)))
+    } else {
+      let holder = action.holder.map { $0.replacingOccurrences(of: ".", with: "_") + "_" } ?? ""
+      let owner = action.isOverride(in: module) ? classPrefix(function) : ""
+      let types = silGenericTypes(function.name).map { types in
+        "_" + types.filter { $0.isLetter || $0.isNumber || $0 == "_" }
+      }
+      base = "\(holder)\(owner)\(shortName(function))\(types ?? "")"
+    }
     var name = base
     var copy = 1
     while !usedNames.insert(name).inserted {
