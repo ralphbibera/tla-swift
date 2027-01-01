@@ -34,6 +34,7 @@ func compareLazyGlobals(checker: [String], count: Int, start: Int, jobs: Int) th
   }
   let problems = results.flatMap(\.problems)
   for problem in problems.prefix(5) { print(problem) }
+  for problem in problems.dropFirst(5) { print(problem.prefix { $0 != "\n" }) }
   let crashes = results.filter(\.didCrash).count
   let late = results.filter(\.isLate).count
   print(
@@ -98,15 +99,34 @@ private func makeRecorder(_ programs: [LazyProgram]) -> String {
   return text + "default: break\n}\n"
 }
 
+/// A value that two or three variables or objects decide together.
+private func relate(_ id: Int, _ random: inout SeededRandom) -> String {
+  var names = ["a\(id)", "b\(id)", "c\(id)"]
+  let first = names.remove(at: random.integer(in: 0...2))
+  let second = names.remove(at: random.integer(in: 0...1))
+  let (x, y, z) = (first, second, names[0])
+  return random.choice([
+    "\(x) == \(y) ? 1 : 0", "\(x) != \(y) ? 1 : 0", "Set([\(x), \(y), \(z)]).count",
+    "[\(x): 1][\(y)] ?? 0", "[\(x), \(z)].contains(\(y)) ? 1 : 0", "\(x) ^ \(y)",
+    "(\(x), \(y)) == (\(y), \(z)) ? 1 : 0", "max(\(x), \(y)) - min(\(x), \(y))",
+    "\(x) < \(y) ? 1 : 0",
+    "left\(id) === right\(id) ? 1 : 0", "left\(id).n == right\(id).n ? 1 : 0",
+    "left\(id).n == \(x) ? 1 : 0",
+  ])
+}
+
 private func makeProgram(id: Int) -> LazyProgram {
   var random = SeededRandom(seed: id * 7919 + 13)
   let (a, b) = ("a\(id)", "b\(id)")
   var text = """
     nonisolated(unsafe) private(set) var \(a) = \(random.integer(in: 0...1))
     nonisolated(unsafe) private(set) var \(b) = 0
+    nonisolated(unsafe) private var c\(id) = \(random.integer(in: 0...1))
     private func next\(id)() -> Int { \(a) += 1; return \(a) }
     struct Pair\(id) { var x: Int; var y: Int }
     final class Box\(id) { var n: Int; init(_ n: Int) { self.n = n } }
+    nonisolated(unsafe) private var left\(id) = Box\(id)(0)
+    nonisolated(unsafe) private var right\(id) = Box\(id)(0)
 
     """
   let count = random.integer(in: 2...4)
@@ -119,7 +139,9 @@ private func makeProgram(id: Int) -> LazyProgram {
   }
   for index in 0..<count {
     let name = "late\(id)_\(index)"
-    switch random.choice(["number", "number", "next", "divide", "list", "pair", "optional", "box"])
+    switch random.choice([
+      "number", "next", "divide", "list", "pair", "optional", "box", "relate", "relate", "itself",
+    ])
     {
     case "next":
       kinds.append((name, "Int", { _ in "next\(id)()" }))
@@ -140,6 +162,20 @@ private func makeProgram(id: Int) -> LazyProgram {
     case "box":
       kinds.append((name, "Box\(id)", { "Box\(id)(\(number(&$0, in: name)))" }))
       uses.append("\(name).n")
+    case "relate":
+      kinds.append((name, "Int", { relate(id, &$0) }))
+      uses.append(name)
+    case "itself":
+      // Only some of them get to the call.
+      text += "private func peek\(name)() -> Int { \(name) }\n"
+      kinds.append(
+        (
+          name, "Int",
+          { random in
+            "\(random.choice(["true", "\(a) < 2", "false"])) ? peek\(name)() + 1 : \(b)"
+          }
+        ))
+      uses.append(name)
     default:
       kinds.append((name, "Int", { "\(number(&$0, in: name)) * 2 + 1" }))
       uses.append(name)
@@ -159,7 +195,10 @@ private func makeProgram(id: Int) -> LazyProgram {
       text += "nonisolated(unsafe) private \(declared)\n"
     }
   }
-  var bodies = ["if \(a) < 4 { \(a) += 1 }"]
+  var bodies = [
+    "if \(a) < 4 { \(a) += 1 }", "c\(id) = \(random.choice([a, b, "1 - c\(id)"]))",
+    random.choice(["left\(id) = right\(id)", "left\(id).n = \(a)", "right\(id) = Box\(id)(\(b))"]),
+  ]
   for _ in 0..<random.integer(in: 2...4) {
     let use = random.choice(uses)
     bodies.append(
