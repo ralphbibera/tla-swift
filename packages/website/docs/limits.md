@@ -81,6 +81,14 @@ The checker models text made of printable ASCII, tabs and ordinary line breaks. 
 
 `sin`, `pow` and the like come from the system where you check, and can differ in the last digit elsewhere. Only TLA⁺ checkers from this package can run a module that uses floating-point numbers.
 
+## Sequences of your own
+
+`Array(_:)`, `+=`, `append(contentsOf:)`, `Set(_:)`, `formUnion(_:)`, `union(_:)` and `sorted()` take every element of a struct or class that conforms to `Sequence`. A collection needs `Int` indices that count up by one. These are refused:
+
+- a type that writes its own `underestimatedCount`, or a collection that writes its own `count` or `makeIterator()`
+- `AnyIterator` and `AnySequence`, and a generic collection
+- an iterator that reads the variable that its elements are added to, because Swift stops there
+
 ## Sets and dictionaries
 
 Swift picks the order of a set or dictionary anew in every run. A loop, `map`, `forEach`, `first` or `Array(_:)` over one is checked in every order of up to 3 elements, and in 6 of the orders of more. The trace shows the order as `SilOrder`, and a `NOT COVERED` line names the orders that were not tried. Such a loop is refused in async code, in rules about the future, in contracts and with `-checkDeadlock`.

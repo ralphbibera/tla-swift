@@ -2918,6 +2918,9 @@ final class SilTranslator {
         bind(instruction, "0")
         return
       }
+      if let drain = silDrains[base], typeArguments(text).indices.contains(drain.type) {
+        try takeElements(drain, &arguments, text)
+      }
       if let call = SilMutexCall(base) {
         try useMutex(call, arguments, instruction)
         return
@@ -4539,6 +4542,166 @@ final class SilTranslator {
       output += "LET \(name) == \(index) + 1 IN\n  "
       symbols[instruction.results[0]] = .address(array.adding(.index(name)))
       symbols[instruction.results[1]] = .constant("0")
+    }
+
+    /// Runs the iterator of a sequence of the program to its end, and gives the call an array of the
+    /// elements instead.
+    private func takeElements(
+      _ drain: (argument: Int, type: Int), _ arguments: inout [Int], _ text: String
+    ) throws {
+      var types = typeArguments(text)
+      let type = types[drain.type]
+      let isOfLibrary = silLibraryStructs.contains { $0.name == silWithoutArguments(type) }
+      guard let nominal = owner.module.nominals[type], !nominal.isForeign, !isOfLibrary else {
+        return
+      }
+      let index = drain.argument + (text.contains("-> @out ") ? 1 : 0)
+      let refusal = "the elements of \(type) are not translated yet"
+      guard arguments.indices.contains(index),
+        owner.module.declared("underestimatedCount.getter", of: type) == nil
+      else { throw fail(refusal) }
+      let used = owner.module.sequenceFunctions.reduce(into: Set<String>()) {
+        $0.formUnion(owner.globalsUsed($1))
+        $0.formUnion(owner.objectFieldsUsed($1))
+      }
+      for (position, argument) in arguments.enumerated() where position != index {
+        guard case .address(let place) = try symbol(argument),
+          place.steps.contains(where: { step in
+            if case .field(let name) = step { return used.contains(name) }
+            return false
+          })
+        else { continue }
+        throw fail("the elements of \(type) come from code that uses what they are added to")
+      }
+      let source = try value(arguments[index])
+      versions += 1
+      let items = "items\(versions)"
+      let base = String(silWithoutArguments(type))
+      let isCollection = owner.module.dispatch.conformances[base]?.contains {
+        $0.hasSuffix("Collection")
+      }
+      let element: String
+      if isCollection == true {
+        element = try indexElements(type, source, items, refusal)
+      } else {
+        element = try iterate(type, source, items, refusal)
+      }
+      made += 1
+      symbols[made] = .value(items)
+      arguments[index] = made
+      types[drain.type] = "Array<\(element)>"
+      copiedTypes = types
+    }
+
+    /// The elements of a collection with numbers as indices, whose count follows from them.
+    private func indexElements(
+      _ type: String, _ source: String, _ items: String, _ refusal: String
+    ) throws -> String {
+      let module = owner.module
+      guard !type.contains("<"), module.nominals[type]?.kind != .object,
+        ["count.getter", "makeIterator()", "distance(from:to:)", "formIndex(after:)"].allSatisfy({
+          module.declared($0, of: type) == nil
+        }),
+        let start = module.declared("startIndex.getter", of: type), returnedType(start) == "Int",
+        let end = module.declared("endIndex.getter", of: type),
+        let item = module.declared("subscript.getter", of: type)
+      else { throw fail(refusal) }
+      func read(_ function: SilFunction, _ types: [String]) throws -> ([String]) -> String {
+        made += 1
+        symbols[made] = .closure(function.symbol, [.value(source)])
+        return try pureCall(made, taking: types, returning: returnedType(function))
+      }
+      let after = try module.declared("index(after:)", of: type).map { try read($0, ["Int"]) }
+      let bounds = "\(try read(start, [])([])), \(try read(end, [])([]))"
+      let next = after.map { $0(["silA"]) } ?? "silA + 1"
+      let one = try read(item, ["Int"])(["silA"])
+      output +=
+        "LET \(items) == SilIndexed(\(bounds), LAMBDA silA : \(next), LAMBDA silA : \(one)) IN\n  "
+      return returnedType(item)
+    }
+
+    private func iterate(
+      _ type: String, _ source: String, _ items: String, _ refusal: String
+    ) throws -> String {
+      let module = owner.module
+      /// A call of a method, with the names of the memory that it takes.
+      func call(
+        _ function: SilFunction, _ type: String
+      ) throws -> (name: String, memory: [String]) {
+        var called = Version()
+        let arguments = type.split(separator: ".").flatMap { silArguments(String($0)) }
+        let names = SilTranslator.genericNames(function.type)
+        guard !function.isAsync, !owner.usesTasks(function.symbol, called),
+          names.count == arguments.count
+        else { throw fail(refusal) }
+        for (name, type) in zip(names, arguments) { called.types[name] = type }
+        let memory =
+          (owner.usesGlobals(function.symbol, called) ? ["g"] : [])
+          + (owner.usesHeap(function.symbol, called) ? ["h"] : [])
+        return (owner.operatorName(function.symbol, called), memory)
+      }
+      let stop =
+        "Assert(FALSE, \"tla-swift can't model a sequence whose iterator refuses a call\")"
+      var (iterator, state) = (type, source)
+      if let start = module.declared("makeIterator()", of: type) {
+        let (name, memory) = try call(start, type)
+        let first =
+          resultTypes(start).first?.hasPrefix("@out ") == true
+          ? [owner.initialValue(returnedType(start))] : []
+        let given = first + [source] + memory.map { current[$0] ?? $0 }
+        output += "LET \(items)_start == \(name)(\(given.joined(separator: ", "))) IN\n  "
+        output += "IF \(items)_start.k # \"ret\" THEN \(stop) ELSE\n  "
+        for root in memory { write(Place(root: root), "\(items)_start.\(root)") }
+        iterator = canonicalType(returnedType(start))
+        for (name, type) in zip(
+          SilTranslator.genericNames(start.type), silArguments(type))
+        { iterator = silReplaceNames(iterator, [name: type]) }
+        state = returnedValue(start, "\(items)_start")
+      }
+      if iterator.hasPrefix("IndexingIterator<Array<"),
+        let element = silArguments(iterator).first.map(silArguments)?.first
+      {
+        // The iterator of an array is the elements that are left.
+        output += "LET \(items) == \(state) IN\n  "
+        return element
+      }
+      guard let nominal = module.nominals[iterator], !nominal.isForeign,
+        let next = module.declared("next()", of: iterator), let entry = next.blocks.first,
+        let own = entry.parameters.last,
+        nominal.kind != .object || module.subclasses(iterator).count == 1
+      else { throw fail(refusal) }
+      let isShared = !own.type.hasPrefix("*")
+      let (name, memory) = try call(next, iterator)
+      let address =
+        resultTypes(next).first?.hasPrefix("@out ") == true
+        ? [owner.initialValue("Optional<Int>")] : []
+      versions += 1
+      let loop = "\(prefix)_elements\(versions)"
+      let given = (address + ["iterator"] + memory).joined(separator: ", ")
+      let later =
+        [isShared ? "iterator" : "silCall.c\(own.id)", "Append(items, silOne.v)"]
+        + memory.map { "silCall.\($0)" }
+      let end = (["items |-> items"] + memory.map { "\($0) |-> silCall.\($0)" })
+        .joined(separator: ", ")
+      owner.add(
+        loop, 2 + memory.count,
+        """
+        \(loop)(\((["iterator", "items"] + memory).joined(separator: ", "))) ==
+          LET silCall == \(name)(\(given)) IN
+          IF silCall.k # "ret" THEN \(stop) ELSE
+          LET silOne == \(returnedValue(next, "silCall")) IN
+          IF silOne.t = "none" THEN [\(end)] ELSE \(loop)(\(later.joined(separator: ", ")))
+        """)
+      let first = ([state, "<<>>"] + memory.map { current[$0] ?? $0 }).joined(separator: ", ")
+      output += "LET \(items)_all == \(loop)(\(first)) IN\n  "
+      for root in memory { write(Place(root: root), "\(items)_all.\(root)") }
+      output += "LET \(items) == \(items)_all.items IN\n  "
+      var element = returnedType(next)
+      for (name, type) in zip(
+        SilTranslator.genericNames(next.type),
+        iterator.split(separator: ".").flatMap { silArguments(String($0)) })
+      { element = silReplaceNames(element, [name: type]) }
+      return silArguments(element).first ?? ""
     }
 
     /// The closure that holds the lock can't wait, so only a call inside it can find it taken.

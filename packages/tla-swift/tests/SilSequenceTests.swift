@@ -1,0 +1,81 @@
+import Foundation
+import XCTest
+
+@testable import TLA
+
+/// Arrays and sets that take their elements from a sequence of the program.
+final class SilSequenceTests: XCTestCase {
+  private func check(_ source: String) throws -> CheckResult {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let model = try compileSil([file.path], calls: 3)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { model.modules[$0] }
+    return try checkSilSearch(
+      options, model: model, check: parallelCheck,
+      bounded: { _ in })
+  }
+
+  private let pages = """
+    struct Pages: Sequence, IteratorProtocol {
+      var left: Int
+      mutating func next() -> Int? {
+        guard left > END else { return nil }
+        left -= 1
+        return left
+      }
+    }
+    struct Book {
+      private(set) var read: [Int] = []
+      mutating func turn(_ all: Bool) { if read.count < 4 { read += Pages(left: all ? 2 : 1) } }
+      mutating func restart() { read = Array(Pages(left: 2)) }
+    }
+    /// @always
+    func valid(_ book: Book) -> Bool { book.read.allSatisfy { $0 >= 0 } }
+    """
+
+  func testTakesEveryElement() throws {
+    XCTAssertEqual(
+      try check(pages.replacingOccurrences(of: "END", with: "0")).status, .success)
+    XCTAssertEqual(
+      try check(pages.replacingOccurrences(of: "END", with: "-1")).violation?.name, "valid")
+  }
+
+  func testAnIteratorThatIsAnObjectIsUsedUp() throws {
+    let source = """
+      final class Queue: Sequence, IteratorProtocol {
+        private var left = 2
+        func next() -> Int? { if left == 0 { return nil }; left -= 1; return left }
+      }
+      var count = 0
+      func step() { let queue = Queue(); count = Array(queue).count * 10 + Array(queue).count }
+      /// @always
+      func valid() -> Bool { count != 20 }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "valid")
+  }
+
+  func testRefusesSequencesThatSwiftTreatsInOtherWays() throws {
+    func assertRefused(_ type: String, _ reason: String, line: UInt = #line) throws {
+      let source =
+        type
+        + "\nvar count = 0\nfunc step() { count = Array(Items()).count }\n/// @always\nfunc valid() -> Bool { count < 99 }"
+      do {
+        let message = try check(source).failure?.message ?? "no failure"
+        XCTAssertTrue(message.contains(reason), message, line: line)
+      } catch let error as SilError {
+        XCTAssertTrue(error.description.contains(reason), error.description, line: line)
+      }
+    }
+    try assertRefused(
+      "struct Items: Sequence, IteratorProtocol { var underestimatedCount: Int { 5 }; func next() -> Int? { nil } }",
+      "the elements of Items are not translated yet")
+    try assertRefused(
+      "struct Items: Collection { var startIndex: Int { 0 }; var endIndex: Int { 4 }; func index(after i: Int) -> Int { i + 2 }; subscript(i: Int) -> Int { i } }",
+      "index(after:) doesn't count up")
+    try assertRefused(
+      "struct Items: Sequence, IteratorProtocol { func next() -> Int? { 1 } }", "StackOverflow")
+  }
+}

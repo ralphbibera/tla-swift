@@ -161,6 +161,7 @@ struct SilModule {
   var imports: [String] = []
   /// What compares and hashes the values of the program in a collection, if some are objects.
   var objectKeys: [String] = []
+  var sequenceFunctions: [String] = []
   /// Whether the program starts a task anywhere. If not, there is none to cancel.
   private(set) var startsTasks = false
   /// Generic functions that the compiler copied for certain types.
@@ -721,5 +722,6 @@ func parseSil(_ text: String) throws -> SilModule {
   module.nameObservedStorage(accessedProperties, storage: observedStorage)
   module.inheritFields()
   module.findObjectKeys()
+  module.findSequenceFunctions()
   return module
 }

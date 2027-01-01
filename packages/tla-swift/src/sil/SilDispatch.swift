@@ -109,6 +109,9 @@ extension SilModule {
       if instruction.name == "function_ref" {
         let symbol = String(instruction.text.prefix { $0 != " " })
         found.append(symbol)
+        if !sequenceFunctions.isEmpty, silDrains[libraryName(symbol)] != nil {
+          found += sequenceFunctions
+        }
         if !objectKeys.isEmpty, comparesKeys(libraryName(symbol)) { found += objectKeys }
       } else if let method = silLookedUpMethod(instruction) {
         found += possibleImplementations(method)

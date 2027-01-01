@@ -5,7 +5,8 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silSortingModule, silUnorderedModule, silKeyModule, silFoundationModule, silValueModule,
+  silSortingModule, silUnorderedModule, silKeyModule, silSequenceModule, silFoundationModule,
+  silValueModule,
   silCallbackModule, silObjectModule, "\n====\n",
 ].joined(separator: "\n")
 

@@ -141,7 +141,8 @@ func silTestedIterator(_ symbol: String, type: String) -> SilEffect? {
   case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
     let end = type == "Range<Int>" ? "$0.upperBound" : "($0.upperBound + 1)"
     return SilEffect(result: "[at |-> $0.lowerBound, end |-> \(end)]")
-  case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
+  case "@$ss16IndexingIteratorV4next7ElementQzSgyF",
+    "@$ss16IndexingIteratorVyxGStsSt4next7ElementQzSgyFTW":
     return SilEffect(
       result: "(IF $0.at >= $0.end THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0.at])",
       writes: [0: "(IF $0.at >= $0.end THEN $0 ELSE [$0 EXCEPT !.at = @ + 1])"])
@@ -241,7 +242,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "SilIndexOf($1, $0, TRUE)")
   case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
     return silElements(type).map { SilEffect(result: $0) }
-  case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
+  case "@$ss16IndexingIteratorV4next7ElementQzSgyF",
+    "@$ss16IndexingIteratorVyxGStsSt4next7ElementQzSgyFTW":
     return silElements(type) != nil ? sequenceNextEffect : nil
   case "@$sSa9repeating5countSayxGx_SitcfC":
     return SilEffect(
