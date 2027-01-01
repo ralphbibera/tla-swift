@@ -2655,7 +2655,11 @@ func makeSilModel(
   var refinementNotes: [String] = []
   var firstGlobals =
     globals.isEmpty
-    ? "<<>>" : "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
+    ? "<<>>"
+    : "["
+      + zip(globals, globalTypes).map { global, type in
+        "\(global.field) |-> \(isSilMutex(type) ? translator.initialValue(type) : "0")"
+      }.joined(separator: ", ") + "]"
   var firstHeap = "<<>>"
   var firstValues = ""
   var choices: [String] = []
@@ -3329,9 +3333,13 @@ func makeSilModel(
   func ask(_ rule: SilFunction, _ arguments: [String]) throws -> String {
     let answer = try call(rule, arguments)
     guard let type = changers[rule.symbol] else { return "\(answer).r" }
-    let message = "a rule may only read the state, and \(rule.name) changes a \(type)"
+    let changed = module.nominals[type] == nil ? type : "a \(type)"
+    let message = "a rule may only read the state, and \(rule.name) changes \(changed)"
+    var changes: [String] = []
+    if hasHeap { changes.append("(\"h\" \\in DOMAIN said /\\ SubSeq(said.h, 1, Len(H)) # H)") }
+    if hasGlobals { changes.append("(\"g\" \\in DOMAIN said /\\ said.g # G)") }
     return
-      "(LET said == \(answer) IN IF \"h\" \\in DOMAIN said /\\ SubSeq(said.h, 1, Len(H)) # H THEN Assert(FALSE, \"\(message)\") ELSE said.r)"
+      "(LET said == \(answer) IN IF \(changes.joined(separator: " \\/ ")) THEN Assert(FALSE, \"\(message)\") ELSE said.r)"
   }
   for rule in rules {
     let name = shortName(rule)
@@ -3630,6 +3638,11 @@ func makeSilModel(
       isScheduled
         ? "NOT COVERED by this result: what goes wrong when threads overlap between two awaits, such as a lost update outside a lock"
         : "NOT COVERED by this result: what goes wrong when calls overlap, such as a lost update. The checker runs one call at a time, so lock and unlock have no effect"
+    )
+  }
+  if translator.triesLocks {
+    notes.append(
+      "NOT COVERED by this result: withLockIfAvailable that finds the Mutex taken by another thread"
     )
   }
   let parallel = module.parallelFunctions(

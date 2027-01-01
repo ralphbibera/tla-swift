@@ -360,7 +360,9 @@ extension SilProofCoverage {
 
   /// A property of an object that the function itself writes. A lazy property that keeps its first
   /// value is the same for every reader.
-  func writtenField(of nominal: SilNominal, _ function: SilFunction) -> String? {
+  func writtenField(
+    of nominal: SilNominal, _ function: SilFunction, besides open: [String] = []
+  ) -> String? {
     let instructions = function.blocks.flatMap(\.instructions)
     let uses = findUses(instructions)
     for instruction in instructions where instruction.name == "ref_element_addr" {
@@ -370,7 +372,7 @@ extension SilProofCoverage {
         !isOnlyRead(instruction, uses)
       else { continue }
       let field = path[path.index(after: dot)...]
-      if !field.hasPrefix("lazy_storage_") { return String(field) }
+      if !field.hasPrefix("lazy_storage_"), !open.contains(String(field)) { return String(field) }
     }
     return nil
   }

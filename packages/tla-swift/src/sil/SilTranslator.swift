@@ -235,6 +235,7 @@ final class SilTranslator {
   var rules: Set<String> = []
   let module: SilModule
   private(set) var usesLocks = false
+  private(set) var triesLocks = false
   private(set) var usesWeak = false
   private(set) var sleeps = false
   private(set) var readsCancellation = false
@@ -704,6 +705,9 @@ final class SilTranslator {
     }
     if type.hasSuffix(".Continuation.BufferingPolicy") { return "[t |-> \"unset\", v |-> 0]" }
     if silFloatTypes.contains(type) { return "\"0.0\"" }
+    if isSilMutex(type) {
+      return "[handle |-> 0, value |-> \(initialValue(silArguments(type).first ?? ""))]"
+    }
     guard let nominal = module.nominals[type] else { return "0" }
     switch nominal.kind {
     case .enumeration: return "[t |-> \"unset\", v |-> 0]"
@@ -2233,6 +2237,12 @@ final class SilTranslator {
         symbols[id] = .address(Place(root: "h", steps: [.pointer("v\(id)")]))
       case "address_to_pointer":
         let address = try symbol(ids[0])
+        if case .address(let place) = address, case .field("handle") = place.steps.last,
+          function.usesMutex
+        {
+          symbols[id] = address
+          return
+        }
         if case .address(let place) = address, let pointer = pointer(to: place) {
           symbols[id] = .value(pointer)
         } else {
@@ -2263,6 +2273,14 @@ final class SilTranslator {
         symbols[id] = try symbol(ids[0])
       case "struct_element_addr", "ref_element_addr":
         var field = lastField(text)
+        if text.contains("#_MutexHandle.") {
+          symbols[id] = try symbol(ids[0])
+          return
+        }
+        if text.contains("#Mutex.handle") || text.contains("#Mutex.value") {
+          symbols[id] = .address(try place(ids[0]).adding(.field(field)))
+          return
+        }
         if instruction.name == "ref_element_addr", let owner = silBetween(text, "#", ".\(field)") {
           field = self.owner.module.nominals[owner]?.renamedFields[field] ?? field
         }
@@ -2500,6 +2518,16 @@ final class SilTranslator {
           })?.operands.first
         {
           symbols[id] = try symbol(pointer)
+          return
+        }
+        if type == "_Atomic32BitStorage" {
+          symbols[id] = try symbol(ids[0])
+          return
+        }
+        if type.hasPrefix("UnsafeMutablePointer<"), case .address = try symbol(ids[0]),
+          function.usesMutex
+        {
+          symbols[id] = try symbol(ids[0])
           return
         }
         if isSilPointerType(type) {
@@ -2890,6 +2918,17 @@ final class SilTranslator {
         bind(instruction, "0")
         return
       }
+      if let call = SilMutexCall(base) {
+        try useMutex(call, arguments, instruction)
+        return
+      }
+      if base.hasPrefix("@$sSp"), base.contains("E10initialize2toyxn_tF"), arguments.count == 2,
+        case .address(let target) = try self.symbol(arguments[1])
+      {
+        write(target, try value(arguments[0]))
+        bind(instruction, "0")
+        return
+      }
       if base == silMainActorSymbol {
         symbols[instruction.results.first ?? -1] = .constant(SilPlace.main)
         return
@@ -3276,12 +3315,12 @@ final class SilTranslator {
       let resultAddresses = entry.parameters.count - parameterTypes.count
       for (index, argument) in arguments.enumerated() {
         // A closure can read what its caller only reads.
-        let isReadOnly =
+        let isOnlyRead =
           parameterTypes.indices.contains(index - resultAddresses)
-          && parameterTypes[index - resultAddresses].contains("@in_guaranteed")
-        let closures = inside.filter { !isReadOnly || owner.canChangeState($0) }
+          && isReadOnly(parameterTypes[index - resultAddresses])
+        let closures = inside.filter { !isOnlyRead || owner.canChangeState($0) }
         guard case .address(let place) = try self.symbol(argument), place.root == "g",
-          case .field(let name) = place.steps.first,
+          !isGuarded(place), case .field(let name) = place.steps.first,
           used.contains(name)
             || closures.contains(where: { owner.globalsUsed($0).contains(name) })
         else { continue }
@@ -3296,8 +3335,10 @@ final class SilTranslator {
         } : []
       for (index, argument) in arguments.enumerated() where index >= resultAddresses {
         guard index < entry.parameters.count,
-          parameterTypes[index - resultAddresses].contains("@inout"),
+          parameterTypes[index - resultAddresses].contains("@inout")
+            || isSilMutex(removeAttributes(parameterTypes[index - resultAddresses]).type),
           case .address(let place) = try self.symbol(argument), place.root == "h",
+          !isGuarded(place),
           place.steps.count > 1, case .field(let name) = place.steps[1], usedFields.contains(name)
         else { continue }
         throw fail(
@@ -3312,10 +3353,9 @@ final class SilTranslator {
         for box in boxes { write(box.place, "\(answer).\(box.field)") }
         for (index, argument) in arguments.enumerated() where index < entry.parameters.count {
           guard entry.parameters[index].type.hasPrefix("*") else { continue }
-          let isReadOnly =
-            index >= resultAddresses
-            && parameterTypes[index - resultAddresses].contains("@in_guaranteed")
-          if !isReadOnly { write(try place(argument), "\(answer).c\(entry.parameters[index].id)") }
+          let isOnlyRead =
+            index >= resultAddresses && isReadOnly(parameterTypes[index - resultAddresses])
+          if !isOnlyRead { write(try place(argument), "\(answer).c\(entry.parameters[index].id)") }
         }
         for item in given {
           if case .address(let place) = item.symbol { write(place, "\(answer).\(item.name)") }
@@ -4501,6 +4541,64 @@ final class SilTranslator {
       symbols[instruction.results[1]] = .constant("0")
     }
 
+    /// The closure that holds the lock can't wait, so only a call inside it can find it taken.
+    private func useMutex(
+      _ call: SilMutexCall, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      owner.usesLocks = true
+      let id = instruction.results.first ?? -1
+      symbols[id] = .constant(call == .thread ? "1" : "0")
+      func stop(_ condition: String) {
+        output +=
+          "IF \(condition) THEN SilTrap(\"a Mutex is locked inside its own withLock\") ELSE\n  "
+      }
+      switch call {
+      case .thread: break
+      case .lockTaken: stop("TRUE")
+      case .unlockOther: throw fail("a Mutex that is unlocked by hand is not translated yet")
+      case .tryTaken: bind(instruction, tryTaken)
+      case .lock, .unlock, .tryLock:
+        guard let argument = arguments.first else { throw fail(instruction.text) }
+        let handle = try place(argument)
+        guard case .field("handle") = handle.steps.last else {
+          throw fail("os_unfair_lock is not translated yet")
+        }
+        if call == .lock { stop("\(read(handle)) # 0") }
+        if call == .tryLock {
+          owner.triesLocks = true
+          bind(instruction, "(IF \(read(handle)) = 0 THEN TRUE ELSE \(tryTaken))")
+        }
+        write(handle, call == .unlock ? "0" : "1")
+      }
+    }
+
+    /// Whether the callee changes nothing at the address. Only its type says that of a Mutex.
+    private func isReadOnly(_ parameter: String) -> Bool {
+      parameter.contains("@in_guaranteed") && !isSilMutex(removeAttributes(parameter).type)
+    }
+
+    /// Whether the place is the value in a Mutex, which nothing else can use before the call ends.
+    private func isGuarded(_ place: Place) -> Bool {
+      guard function.usesMutex, case .field("value") = place.steps.last else { return false }
+      return true
+    }
+
+    private var tryTaken: String {
+      "Assert(FALSE, \"tla-swift can't model withLockIfAvailable inside a withLock of the same Mutex, which differs between systems\")"
+    }
+
+    /// Takes or frees the lock of a Mutex if it is as expected.
+    private func exchange(_ ids: [Int], _ instruction: SilInstruction) throws {
+      let handle = try place(ids[0])
+      guard case .field("handle") = handle.steps.last else {
+        throw fail("the SIL builtin cmpxchg is not translated yet")
+      }
+      let (expected, desired) = (try value(ids[1]), try value(ids[2]))
+      let isSame = "\(read(handle)) = \(expected)"
+      bind(instruction, "<<\(read(handle)), \(isSame)>>")
+      write(handle, "(IF \(isSame) THEN \(desired) ELSE \(read(handle)))")
+    }
+
     func translateBuiltin(_ instruction: SilInstruction) throws {
       guard let name = silBetween(instruction.text, "\"", "\"") else {
         throw fail(instruction.text)
@@ -4510,6 +4608,29 @@ final class SilTranslator {
       let operation = parts[0]
       func width(_ text: String) -> Int? {
         text == "Word" ? 64 : Int(text.replacingOccurrences(of: "Int", with: ""))
+      }
+      if name == "addressOfRawLayout" {
+        symbols[instruction.results[0]] = .address(try place(ids[0]))
+        return
+      }
+      if name == "prepareInitialization" {
+        symbols[instruction.results[0]] = .constant("0")
+        return
+      }
+      if name == "zeroInitializer", instruction.text.hasSuffix("$os_unfair_lock_s") {
+        symbols[instruction.results[0]] = .constant("0")
+        return
+      }
+      if name == "zeroInitializer",
+        instruction.text.contains("<Atomic<UInt32>>")
+          || instruction.text.contains("<_Cell<")
+      {
+        symbols[instruction.results[0]] = .constant("0")
+        return
+      }
+      if name.hasPrefix("cmpxchg_"), ids.count == 3 {
+        try exchange(ids, instruction)
+        return
       }
       if name == "startAsyncLetWithLocalBuffer", ids.count == 3 {
         try spawn(ids[1], instruction)

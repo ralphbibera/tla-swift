@@ -334,7 +334,10 @@ private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool 
   }
   if name.hasSuffix(".modify") || name.hasSuffix(".read") {
     let property = name[..<(name.lastIndex(of: ".") ?? name.startIndex)]
-    return module.functions.values.contains { $0.name == property + ".setter" }
+    let parts = property.split(separator: ".")
+    let (type, field) = (parts.dropLast().joined(separator: "."), parts.last ?? "")
+    let isMutex = module.nominals[type]?.fields.contains { $0.name == field && isSilMutex($0.type) }
+    return isMutex == true || module.functions.values.contains { $0.name == property + ".setter" }
   }
   return !name.contains(".__allocating_init")
     && initializedType(name).flatMap { module.nominals[$0] }?.kind == .object
@@ -566,9 +569,12 @@ func findWrite(of rule: SilFunction, in module: SilModule) -> SilRuleWrite {
   let globals = module.globals.filter {
     used.contains($0.symbol) && $0.symbol.hasPrefix("@$s") && !$0.type.hasPrefix("Builtin.")
   }
+  // What a rule does to the value in a Mutex only shows when it runs.
+  var possible: String?
   for global in globals where !global.isConstant {
     if bodies.contains(where: { coverage.writesGlobal([global.symbol], $0) }) {
-      return .certain(global.name)
+      guard isSilMutex(global.type) else { return .certain(global.name) }
+      possible = possible ?? global.name
     }
   }
   let given = silParameters(rule)
@@ -576,12 +582,15 @@ func findWrite(of rule: SilFunction, in module: SilModule) -> SilRuleWrite {
   let holdsObjects = (given.map(\.type) + globals.map(\.type)).contains {
     module.nominals.canHoldObjects($0)
   }
-  var possible: String?
   for (type, nominal) in module.nominals.declared
   where nominal.kind == .object && !nominal.isForeign {
     for body in bodies
     where !isInit(body, of: type, in: module) && body.name != type + ".deinit" {
-      guard let field = coverage.writtenField(of: nominal, body) else { continue }
+      let guarded = nominal.fields.filter { isSilMutex($0.type) }.map(\.name)
+      guard let field = coverage.writtenField(of: nominal, body, besides: guarded) else {
+        if coverage.writtenField(of: nominal, body) != nil { possible = possible ?? type }
+        continue
+      }
       if !made.contains(type) { return .certain("\(type).\(field)") }
       if holdsObjects { possible = possible ?? type }
     }

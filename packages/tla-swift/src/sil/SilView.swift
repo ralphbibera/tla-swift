@@ -204,6 +204,11 @@ struct SilView {
     case .boolean, .string: return .plain(value)
     default: break
     }
+    if isSilMutex(type), let guarded = silArguments(type).first,
+      let inside = try readField(value, "value")
+    {
+      return try part(inside, guarded)
+    }
     if type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
       switch try readCase(value) {
       case ("none", nil)?: return .missing

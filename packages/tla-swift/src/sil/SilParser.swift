@@ -530,7 +530,7 @@ func parseSil(_ text: String) throws -> SilModule {
       let hasInitializer = type.hasSuffix(" = {")
       if hasInitializer { type = String(type.dropLast(4)) }
       global = SilGlobal(symbol: symbol, name: comment, type: type)
-      global?.isConstant = line.contains(" [let] ")
+      global?.isConstant = line.contains(" [let] ") && !isSilMutex(type)
       global?.isPrivate = line.hasPrefix("sil_global private ")
       if !hasInitializer, let finished = global {
         module.globals.append(finished)

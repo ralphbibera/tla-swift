@@ -136,7 +136,7 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
   ]
   let locks = [
     "NSRecursiveLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
-    "pthread_mutex", "Mutex",
+    "pthread_mutex",
   ]
   let unsupported = tasks + (isConcurrent ? locks : [])
   for function in functions where !function.isLibrary {
@@ -145,7 +145,11 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
       instruction.name)
     {
       let text = instruction.text
-      if let feature = unsupported.first(where: text.contains) {
+      let isMutex = SilMutexCall(String(text.prefix { $0 != " " })) != nil && function.usesMutex
+      if isMutex { continue }
+      if let feature = unsupported.first(where: text.contains),
+        feature != "os_unfair_lock" || !function.usesMutex
+      {
         throw SilError(description: "\(function.name): \(feature) is not translated yet")
       }
     }
