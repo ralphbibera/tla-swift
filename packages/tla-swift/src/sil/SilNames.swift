@@ -116,8 +116,11 @@ extension SilModule {
     else {
       return .units
     }
+    // An index is a number of bytes, and in the composed form another one.
     let readsBytes = own.contains { function in
-      function.lines.contains { $0.contains("UTF8View") }
+      function.lines.contains { line in
+        line.contains("UTF8View") || line.contains("String.Index") || line.contains("SS5IndexV")
+      }
     }
     return readsBytes ? .charactersAndBytes : .characters
   }

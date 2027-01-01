@@ -1,5 +1,5 @@
 /// A String and a Substring are TLA+ strings, a Character is a string of length one, and a
-/// String.Index is the number of characters before it. Characters are counted only in text where
+/// String.Index is the number of bytes before it. Characters are counted only in text where
 /// each of them is one ASCII code, and other text stops the check.
 let silStringModule = #"""
   SilText(s) ==
@@ -110,6 +110,21 @@ let silUnicodeTextModule = #"""
   SilNotInTlc == Assert(FALSE, "only tla-swift can evaluate this operator")
   SilTextLess(a, b) == SilNotInTlc
   SilTextBytes(s) == SilNotInTlc
+  SilTextSize(s) == SilNotInTlc
+  SilTextCount(s, index) == SilNotInTlc
+  SilTextIndex(s, count) == SilNotInTlc
+  SilTextAlign(s, index) == SilNotInTlc
+  SilTextPart(s, from, to) == SilNotInTlc
+  SilTextAfter(s, index) == SilTextIndex(s, SilTextCount(s, index) + 1)
+  SilTextAt(s, index) == SubSeq(SilTextPart(s, index, SilTextSize(s)), 1, 1)
+  SilTextReplace(s, from, to, new) ==
+    SilTextPart(s, 0, from) \o new \o SilTextPart(s, to, SilTextSize(s))
+  SilTextLeaves(s, index, distance) ==
+    LET place == SilTextCount(s, index) + distance IN place < 0 \/ place > Len(s)
+  SilTextStops(s, index, distance, limit) ==
+    LET place == SilTextCount(s, index) + distance
+    IN IF distance < 0 THEN limit <= index /\ (place < 0 \/ SilTextIndex(s, place) < limit)
+       ELSE index <= limit /\ limit <= SilTextSize(s) /\ place > SilTextCount(s, limit)
   SilTextCase(s, upper) == SilNotInTlc
   SilTextIs(c, name) == SilNotInTlc
   SilTextNumber(c) == SilNotInTlc
@@ -159,21 +174,9 @@ private let outOfBounds = "String index is out of bounds"
 
 /// What a function of a String does in a program with text outside ASCII, where that differs.
 func silUnicodeEffect(_ symbol: String, type: String, source: String) -> SilEffect? {
-  // A String.Index counts Characters, so one into the bytes fits only where each is one byte.
-  func bytes(_ argument: Int) -> SilEffect? {
-    guard var effect = silEffect(symbol, type: type, source: source) else { return nil }
-    effect.refuse = "~SilCanCountString($\(argument)) \\/ (\(effect.refuse ?? "FALSE"))"
-    effect.refusal =
-      "tla-swift can't model an index into the bytes of a String outside ASCII or with a CRLF pair"
-    return effect
-  }
+  if let effect = silUnicodeIndexEffect(symbol, type: type, source: source) { return effect }
   switch symbol {
-  case "@$sSS8UTF8ViewV5countSivg": return SilEffect(result: "Len(SilTextBytes($0))")
-  case "@$sSS8UTF8ViewV8endIndexSS0D0Vvg": return bytes(0)
-  case "@$sSS8UTF8ViewV5index5afterSS5IndexVAF_tF", "@$sSS8UTF8ViewV5index6beforeSS5IndexVAF_tF",
-    "@$sSS8UTF8ViewVys5UInt8VSS5IndexVcig", "@$sSS8UTF8ViewVySsAAVSnySS5IndexVGcig":
-    return bytes(1)
-  case "@$sSS8UTF8ViewV5index_8offsetBySS5IndexVAF_SitF": return bytes(2)
+  case "@$sSS8UTF8ViewV5countSivg": return SilEffect(result: "SilTextSize($0)")
   case "@$sSJ16wholeNumberValueSiSgvg":
     return SilEffect(
       result: "(IF SilTextNumber($0) < 0 THEN SilNone ELSE \(some("SilTextNumber($0)")))")
@@ -448,9 +451,11 @@ private func silStringIndexEffect(_ symbol: String, type: String, source: String
       trap: "$0 > Len($2) \\/ (IF $1 < 0 THEN $1 < -$0 ELSE $1 > Len($2) - $0)", outOfBounds)
   case "@$sSS5index_8offsetBy07limitedC0SS5IndexVSgAE_SiAEtF":
     let isOutside = "(IF $1 < 0 THEN $1 < -$0 ELSE $1 > Len($3) - $0)"
+    // A limit after the end stops nothing, so a step over the end crashes.
+    let stops = "(\(isLimited) /\\ ($2 <= Len($3) \\/ $1 < 0))"
     return countable(
-      [3], "(IF \(isLimited) THEN SilNone ELSE \(some("($0 + $1)")))",
-      trap: "$0 > Len($3) \\/ $2 > Len($3) \\/ (~\(isLimited) /\\ \(isOutside))", outOfBounds)
+      [3], "(IF \(stops) THEN SilNone ELSE \(some("($0 + $1)")))",
+      trap: "$0 > Len($3) \\/ (~\(stops) /\\ \(isOutside))", outOfBounds)
   case "@$sSS8distance4from2toSiSS5IndexV_AEtF":
     return countable([2], "($1 - $0)", trap: "$0 > Len($2) \\/ $1 > Len($2)", outOfBounds)
   case "@$sSS8decoding2asSSx_q_mtcSlRzs16_UnicodeEncodingR_8CodeUnitQy_7ElementRtzr0_lufC"
@@ -508,6 +513,111 @@ private func silStringIndexEffect(_ symbol: String, type: String, source: String
       writes: [1: "(SubSeq($1, 1, $0) \\o SubSeq($1, $0 + 2, Len($1)))"])
   default: return nil
   }
+}
+
+/// The same where a Character can be more than one byte. Swift goes back to the start of a Character
+/// before it moves an index, and only to the start of a scalar before it reads there.
+private func silUnicodeIndexEffect(_ symbol: String, type: String, source: String) -> SilEffect? {
+  func make(
+    _ result: String, trap: String? = nil, writes: [Int: String] = [:]
+  ) -> SilEffect {
+    SilEffect(trap: trap, message: outOfBounds, result: result, writes: writes)
+  }
+  func part(_ from: String, _ to: String, trap: String) -> SilEffect {
+    make("SilTextPart($1, \(from), \(to))", trap: trap)
+  }
+  switch symbol {
+  case "@$sSS8endIndexSS0B0Vvg", "@$sSS8UTF8ViewV8endIndexSS0D0Vvg":
+    return make("SilTextSize($0)")
+  case "@$sSS8UTF8ViewV5index5afterSS5IndexVAF_tF":
+    return SilEffect(refuse: "$0 >= SilTextSize($1)", refusal: outsideBytes, result: "($0 + 1)")
+  case "@$sSS8UTF8ViewV5index6beforeSS5IndexVAF_tF":
+    return SilEffect(
+      refuse: "$0 <= 0 \\/ $0 > SilTextSize($1)", refusal: outsideBytes, result: "($0 - 1)")
+  case "@$sSS8UTF8ViewV5index_8offsetBySS5IndexVAF_SitF":
+    return SilEffect(
+      refuse: "$0 + $1 < 0 \\/ $0 + $1 > SilTextSize($2)", refusal: outsideBytes,
+      result: "($0 + $1)")
+  case "@$sSS8UTF8ViewVys5UInt8VSS5IndexVcig":
+    return make("SilTextBytes($1)[$0 + 1]", trap: "$0 < 0 \\/ $0 >= SilTextSize($1)")
+  case "@$sSS8UTF8ViewVySsAAVSnySS5IndexVGcig":
+    let bounds = ["$0.lowerBound", "$0.upperBound"]
+    var effect = part(bounds[0], bounds[1], trap: "$0.upperBound > SilTextSize($1)")
+    effect.refuse = bounds.map { "SilTextAlign($1, \($0)) # \($0)" }.joined(separator: " \\/ ")
+    effect.refusal =
+      "tla-swift can't model a part of utf8 that starts or ends inside a character"
+    return effect
+  case "@$sSS5index5afterSS5IndexVAD_tF":
+    return make("SilTextAfter($1, $0)", trap: "$0 >= SilTextSize($1)")
+  case "@$sSS5index6beforeSS5IndexVAD_tF":
+    return make(
+      "SilTextIndex($1, SilTextCount($1, $0) - 1)",
+      trap: "$0 > SilTextSize($1) \\/ SilTextCount($1, $0) = 0")
+  case "@$sSS5index_8offsetBySS5IndexVAD_SitF":
+    return make(
+      "SilTextIndex($2, SilTextCount($2, $0) + $1)",
+      trap: "$0 > SilTextSize($2) \\/ SilTextLeaves($2, $0, $1)")
+  case "@$sSS5index_8offsetBy07limitedC0SS5IndexVSgAE_SiAEtF":
+    let stops = "SilTextStops($3, $0, $1, $2)"
+    let moved = some("SilTextIndex($3, SilTextCount($3, $0) + $1)")
+    return make(
+      "(IF \(stops) THEN SilNone ELSE \(moved))",
+      trap: "$0 > SilTextSize($3) \\/ (~\(stops) /\\ SilTextLeaves($3, $0, $1))")
+  case "@$sSS8distance4from2toSiSS5IndexV_AEtF":
+    return make(
+      "(SilTextCount($2, $1) - SilTextCount($2, $0))",
+      trap: "$0 > SilTextSize($2) \\/ $1 > SilTextSize($2)")
+  case "@$sSSySJSS5IndexVcig":
+    return make("SilTextAt($1, $0)", trap: "$0 >= SilTextSize($1)")
+  case "@$sSSySsSnySS5IndexVGcig":
+    return part("$0.lowerBound", "$0.upperBound", trap: "$0.upperBound > SilTextSize($1)")
+  case "@$sSlsEy11SubSequenceQzqd__cSXRd__5BoundQyd__5IndexRtzluig" where type == "String":
+    let after = "SilTextAfter($1, $0.upperBound)"
+    switch source {
+    case "PartialRangeFrom<String.Index>":
+      return part("$0.lowerBound", "SilTextSize($1)", trap: "$0.lowerBound > SilTextSize($1)")
+    case "PartialRangeUpTo<String.Index>":
+      return part("0", "$0.upperBound", trap: "$0.upperBound > SilTextSize($1)")
+    case "PartialRangeThrough<String.Index>":
+      return part("0", after, trap: "$0.upperBound >= SilTextSize($1)")
+    case "ClosedRange<String.Index>":
+      return part("$0.lowerBound", after, trap: "$0.upperBound >= SilTextSize($1)")
+    default: return nil
+    }
+  case "@$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF" where type == "String":
+    return make(findCharacter(isLast: false))
+  case "@$sSKsSQ7ElementRpzrlE9lastIndex2of0C0QzSgAB_tF" where type == "String":
+    return make(findCharacter(isLast: true))
+  case "@$sSS6insert_2atySJ_SS5IndexVtF":
+    return make(
+      "0", trap: "$1 > SilTextSize($2)", writes: [2: "SilTextReplace($2, $1, $1, $0)"])
+  case "@$sSS6insert10contentsOf2atyx_SS5IndexVtSlRzSJ7ElementRtzlF":
+    return silJoined(type, 0).map {
+      make("0", trap: "$1 > SilTextSize($2)", writes: [2: "SilTextReplace($2, $1, $1, \($0))"])
+    }
+  case "@$sSS14removeSubrangeyySnySS5IndexVGF":
+    return make(
+      "0", trap: "$0.upperBound > SilTextSize($1)",
+      writes: [1: "SilTextReplace($1, $0.lowerBound, $0.upperBound, \"\")"])
+  case "@$sSS15replaceSubrange_4withySnySS5IndexVG_xtSlRzSJ7ElementRtzlF":
+    return silJoined(type, 1).map {
+      make(
+        "0", trap: "$0.upperBound > SilTextSize($2)",
+        writes: [2: "SilTextReplace($2, $0.lowerBound, $0.upperBound, \($0))"])
+    }
+  case "@$sSS6remove2atSJSS5IndexV_tF":
+    let end = "SilTextAlign($1, $0) + SilTextSize(SilTextAt($1, $0))"
+    return make(
+      "SilTextAt($1, $0)", trap: "$0 >= SilTextSize($1)",
+      writes: [1: "SilTextReplace($1, $0, \(end), \"\")"])
+  default: return nil
+  }
+}
+
+private func findCharacter(isLast: Bool) -> String {
+  let found = "SilIndexOf(SilCharacters($1), $0, \(isLast ? "TRUE" : "FALSE"))"
+  let index = some("SilTextIndex($1, silFound.v)")
+  return "(LET silFound == \(found) IN IF silFound.t = \"none\" THEN SilNone ELSE \(index))"
 }
 
 /// Whether moving an index stops at its limit. A limit on the other side has no effect.

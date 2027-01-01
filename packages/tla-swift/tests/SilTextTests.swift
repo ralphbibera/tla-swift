@@ -63,6 +63,44 @@ final class SilTextTests: XCTestCase {
       try failure(#""e\u{301}".utf8.count == 3"#).contains("can't model the bytes of a String"))
   }
 
+  func testByteIndexes() throws {
+    let start = """
+      func at(_ text: String, _ byte: Int) -> String.Index {
+        text.utf8.index(text.utf8.startIndex, offsetBy: byte)
+      }
+      /// @always
+      func holds(_ n: Bool) -> Bool {
+        let s = "a\\r\\nb", e = "xé👍y"
+
+      """
+    for rule in [
+      // Each Character starts at a byte, and an index compares by it.
+      "s.index(s.startIndex, offsetBy: 2) == at(s, 3) && s.endIndex == at(s, 4)",
+      "\"é\".endIndex != \"a\".endIndex && e.firstIndex(of: \"y\") == at(e, 7)",
+      "s.utf8[at(s, 2)] == 10 && e.utf8[at(e, 1)] == 195",
+      // Inside a Character, moving goes from its start, and reading starts at the index.
+      "s.index(after: at(s, 2)) == at(s, 3) && s.index(before: at(s, 2)) == at(s, 0)",
+      "s[at(s, 2)] == \"\\n\" && s[at(s, 1)] == \"\\r\\n\" && e[at(e, 2)] == \"é\"",
+      "String(s[..<at(s, 2)]) == \"a\\r\" && String(s[at(s, 2)...]) == \"\\nb\"",
+      "String(e[at(e, 2)..<at(e, 5)]) == \"é\"",
+      "s.distance(from: at(s, 2), to: s.endIndex) == 2",
+      "s.index(at(s, 0), offsetBy: 2, limitedBy: at(s, 2)) == nil",
+      "s.index(at(s, 2), offsetBy: -1, limitedBy: at(s, 1)) == nil",
+      "s.index(at(s, 3), offsetBy: -1, limitedBy: at(s, 2)) == nil",
+    ] {
+      let result = try check(start + "  return \(rule)\n}")
+      XCTAssertEqual(result.status, .success, "\(rule) \(result.failure?.message ?? "")")
+    }
+    for (rule, reason) in [
+      ("String(e.utf8[at(e, 2)..<at(e, 3)]) == nil", "inside a character"),
+      ("s[at(s, 4)] == \"b\"", "String index is out of bounds"),
+      ("\"e\\u{301}\".endIndex == at(s, 3)", "isn't in Unicode's composed form"),
+    ] {
+      let said = try check(start + "  return \(rule)\n}").failure?.message ?? "none"
+      XCTAssertTrue(said.contains(reason), "\(rule): \(said)")
+    }
+  }
+
   func testRefusals() throws {
     for (rule, reason) in [
       // Swift 6.0 and Swift 6.4 divide these differently.

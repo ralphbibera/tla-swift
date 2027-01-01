@@ -75,6 +75,56 @@ enum SwiftText {
     return ends
   }
 
+  /// A String.Index is the number of bytes before it. This counts the Characters before one, and
+  /// goes back to the start of a Character that the index is in.
+  static func countCharacters(_ string: TlaString, before index: Int) throws -> Int {
+    if isPlain(string.units) { return min(max(index, 0), string.length) }
+    let ends = try byteEnds(string)
+    var low = 0
+    var high = ends.count
+    while low < high {
+      let middle = (low + high) / 2
+      if ends[middle] <= index { low = middle + 1 } else { high = middle }
+    }
+    return low
+  }
+
+  /// The index after the first `count` Characters.
+  static func findIndex(_ string: TlaString, after count: Int) throws -> Int {
+    if isPlain(string.units) { return count }
+    return count == 0 ? 0 : try byteEnds(string)[count - 1]
+  }
+
+  private static func byteEnds(_ string: TlaString) throws -> [Int] {
+    var bytes = 0
+    var start = 0
+    return try ends(string).map { end in
+      bytes += String(decoding: string.units[start..<end], as: UTF16.self).utf8.count
+      start = end
+      return bytes
+    }
+  }
+
+  /// The index, or the start of the scalar that it is in.
+  static func alignToScalar(_ string: TlaString, _ index: Int) -> Int {
+    let bytes = string.text.utf8
+    guard index > 0, index < bytes.count else { return index }
+    var place = bytes.index(bytes.startIndex, offsetBy: index)
+    var aligned = index
+    while bytes[place] & 0xC0 == 0x80 {
+      place = bytes.index(before: place)
+      aligned -= 1
+    }
+    return aligned
+  }
+
+  /// A part of the text, which can start or end in a Character, as in the middle of CRLF.
+  static func slice(_ string: TlaString, _ from: Int, _ to: Int) -> TlaString {
+    let bytes = Array(string.text.utf8)
+    let part = bytes[alignToScalar(string, from)..<alignToScalar(string, to)]
+    return TlaString.get(String(decoding: part, as: UTF8.self))
+  }
+
   /// A scalar that versions of Swift treat differently where it is.
   private static func findUnstable(_ scalars: [Unicode.Scalar]) -> Unicode.Scalar? {
     func isIn(_ ranges: [ClosedRange<UInt32>], _ scalar: Unicode.Scalar) -> Bool {
@@ -188,6 +238,13 @@ private final class SwiftTextCache: @unchecked Sendable {
   }
 }
 
+private func readIndex(_ args: ValueArray, _ name: String) throws -> (TlaString, Int) {
+  guard case .string(let text) = args[0], case .number(let index) = args[1] else {
+    throw TlaEvaluationError("\(name) takes a string and a number")
+  }
+  return (text, index)
+}
+
 // Immutable after initialization.
 nonisolated(unsafe) let swiftTextOperators: [Builtin] = [
   defineOperator("SilTextLess", 2) { args in
@@ -203,6 +260,31 @@ nonisolated(unsafe) let swiftTextOperators: [Builtin] = [
     // The model holds a UInt8 in its signed form.
     let bytes = text.text.utf8.map { Value.number(Int(Int8(bitPattern: $0))) }
     return .object(createTuple(ValueArray(bytes)))
+  },
+  defineOperator("SilTextSize", 1) { args in
+    guard case .string(let text) = args[0] else {
+      throw TlaEvaluationError("SilTextSize takes a string")
+    }
+    return .number(text.text.utf8.count)
+  },
+  defineOperator("SilTextCount", 2) { args in
+    let (text, index) = try readIndex(args, "SilTextCount")
+    return .number(try SwiftText.countCharacters(text, before: index))
+  },
+  defineOperator("SilTextIndex", 2) { args in
+    let (text, count) = try readIndex(args, "SilTextIndex")
+    return .number(try SwiftText.findIndex(text, after: count))
+  },
+  defineOperator("SilTextAlign", 2) { args in
+    let (text, index) = try readIndex(args, "SilTextAlign")
+    return .number(SwiftText.alignToScalar(text, index))
+  },
+  defineOperator("SilTextPart", 3) { args in
+    let (text, from) = try readIndex(args, "SilTextPart")
+    guard case .number(let to) = args[2] else {
+      throw TlaEvaluationError("SilTextPart takes a string and two numbers")
+    }
+    return .string(rankString(SwiftText.slice(text, from, to)))
   },
   defineOperator("SilTextCase", 2) { args in
     guard case .string(let text) = args[0], case .boolean(let isUpper) = args[1] else {
