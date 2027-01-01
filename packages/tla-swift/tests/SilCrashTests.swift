@@ -110,56 +110,64 @@ final class SilCrashTests: XCTestCase {
 
   /// What the checker can't follow is no crash of the program, and doesn't end as one.
   func testRefusalIsNoCrash() throws {
-    let source = """
-      import Foundation
-      final class Counter {
-        private var n = 0
-        private let pressure: DispatchSourceMemoryPressure
-        init() {
-          pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning], queue: .main)
-          pressure.activate()
-        }
-        func add() { n = min(n + 1, 3) }
-      }
-      """
-    let own = try XCTUnwrap(check(compile(source)).result.failure)
-    XCTAssertTrue(own.message.contains("tla-swift can't"), own.message)
-    XCTAssertTrue(own.message.contains("memory pressure"), own.message)
-    XCTAssertFalse(own.message.contains("traps"), own.message)
-    XCTAssertEqual(own.exitCode, ExitStatus.error)
-    for user in [
-      source + "\nnonisolated(unsafe) var n = 0\nfunc go() { let c = Counter(); c.add(); n = 1 }\n"
-        + "/// @always\nfunc ok() -> Bool { n < 2 }",
-      "/// @neverThrows\nfunc name(_ on: Bool) throws -> String { \"\\u{212A}\" }",
-    ] {
-      let result = try check(compile(user)).result
-      XCTAssertEqual(result.status, .error)
-      XCTAssertEqual(result.failure?.exitCode, ExitStatus.error)
-      let said = result.crashMessage ?? "none"
-      XCTAssertTrue(said.contains("\"tla-swift can't model") && !said.contains("traps"), said)
-    }
-    let cache = """
-      import Foundation
-      final class Cache {
-        private var n = 0
-        private var source: DispatchSourceMemoryPressure?
-        init(observes: Bool) {
-          if observes { source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning]) }
-        }
-        func add() { n += 1; precondition(n < 3) }
-      }
-      """
-    let optional = try check(compile(cache))
-    XCTAssertTrue(optional.notes.contains("NOT COVERED by this result: initialization that"))
-    XCTAssertEqual(
-      try findCrash(cache), "\"Swift traps: Precondition failed in Cache.add()\"")
-    let strict = cache.replacingOccurrences(
-      of: "{\n    if", with: "{\n    precondition(observes); if")
-    XCTAssertEqual(
-      try findCrash(strict)?.hasPrefix("\"Swift traps: Precondition failed in Cache.init("), true)
+    let text = "/// @neverThrows\nfunc name(_ on: Bool) throws -> String { \"\\u{212A}\" }"
+    try assertRefused(text)
     let crash = try check(compile("func half(_ n: Int) -> Int { 6 / n }")).result
     XCTAssertEqual(crash.status, .assumptionViolation)
   }
+
+  private func assertRefused(_ source: String) throws {
+    let result = try check(compile(source)).result
+    XCTAssertEqual(result.status, .error)
+    XCTAssertEqual(result.failure?.exitCode, ExitStatus.error)
+    let said = result.crashMessage ?? "none"
+    XCTAssertTrue(said.contains("\"tla-swift can't model") && !said.contains("traps"), said)
+  }
+
+  #if canImport(Darwin)
+    func testAMemoryPressureHandlerIsNoCrash() throws {
+      let source = """
+        import Foundation
+        final class Counter {
+          private var n = 0
+          private let pressure: DispatchSourceMemoryPressure
+          init() {
+            pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning], queue: .main)
+            pressure.activate()
+          }
+          func add() { n = min(n + 1, 3) }
+        }
+        """
+      let own = try XCTUnwrap(check(compile(source)).result.failure)
+      XCTAssertTrue(own.message.contains("tla-swift can't"), own.message)
+      XCTAssertTrue(own.message.contains("memory pressure"), own.message)
+      XCTAssertFalse(own.message.contains("traps"), own.message)
+      XCTAssertEqual(own.exitCode, ExitStatus.error)
+      try assertRefused(
+        source
+          + "\nnonisolated(unsafe) var n = 0\nfunc go() { let c = Counter(); c.add(); n = 1 }\n"
+          + "/// @always\nfunc ok() -> Bool { n < 2 }")
+      let cache = """
+        import Foundation
+        final class Cache {
+          private var n = 0
+          private var source: DispatchSourceMemoryPressure?
+          init(observes: Bool) {
+            if observes { source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning]) }
+          }
+          func add() { n += 1; precondition(n < 3) }
+        }
+        """
+      let optional = try check(compile(cache))
+      XCTAssertTrue(optional.notes.contains("NOT COVERED by this result: initialization that"))
+      XCTAssertEqual(
+        try findCrash(cache), "\"Swift traps: Precondition failed in Cache.add()\"")
+      let strict = cache.replacingOccurrences(
+        of: "{\n    if", with: "{\n    precondition(observes); if")
+      XCTAssertEqual(
+        try findCrash(strict)?.hasPrefix("\"Swift traps: Precondition failed in Cache.init("), true)
+    }
+  #endif
 
   /// The library calls these with a new hasher, which is no state of the program.
   func testHashIsCalledWithANewHasher() throws {
