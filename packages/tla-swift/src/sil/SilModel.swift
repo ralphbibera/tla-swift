@@ -3822,6 +3822,11 @@ func makeSilModel(
       "NOT COVERED by this result: weak references that become nil, because the heap retains objects"
     )
   }
+  if translator.asksWhetherShared || readTranslator.asksWhetherShared {
+    notes.append(
+      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced returns true, because the checker takes each object as shared"
+    )
+  }
   if usesOrder {
     notes.append(
       "NOT COVERED by this result: some orders of a set or dictionary with more than 3 elements, and of several with different elements"

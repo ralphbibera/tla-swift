@@ -260,6 +260,7 @@ final class SilTranslator {
   /// The fields of the global variables that the translated code reads or writes.
   fileprivate(set) var addressedGlobals: Set<String> = []
   private(set) var usesWeak = false
+  private(set) var asksWhetherShared = false
   private(set) var sleeps = false
   private(set) var readsCancellation = false
   private(set) var usesUnmanaged = false
@@ -2740,6 +2741,9 @@ final class SilTranslator {
       case "builtin": try translateBuiltin(instruction)
       case "is_unique", "begin_cow_mutation":
         // Whether an object is shared isn't tracked, and copying it is always allowed.
+        if instruction.name == "is_unique", !isLibraryStorage(ids[0]) {
+          owner.asksWhetherShared = true
+        }
         symbols[instruction.results[0]] = .constant("FALSE")
         if instruction.results.count > 1 { symbols[instruction.results[1]] = try symbol(ids[0]) }
       case "end_cow_mutation", "unchecked_addr_cast": symbols[id] = try symbol(ids[0])
@@ -3300,6 +3304,7 @@ final class SilTranslator {
       if let effect = owner.effect(
         base, type: types.first ?? "", source: types.dropFirst().first ?? "")
       {
+        if base == silIsUniquelyReferenced { owner.asksWhetherShared = true }
         try apply(effect, arguments, instruction)
         return
       }
@@ -4983,6 +4988,13 @@ final class SilTranslator {
       }
       bind(instruction, "<<\(read(handle)), \(isSame)>>")
       write(handle, "(IF \(isSame) THEN \(desired) ELSE \(read(handle)))")
+    }
+
+    /// Whether the address is that of the storage of a library collection, which asks for it itself.
+    private func isLibraryStorage(_ id: Int) -> Bool {
+      function.blocks.flatMap(\.instructions).contains {
+        $0.results == [id] && $0.text.contains("$*Builtin.NativeObject")
+      }
     }
 
     func translateBuiltin(_ instruction: SilInstruction) throws {

@@ -147,4 +147,27 @@ final class SilNoteTests: XCTestCase {
       """
     XCTAssertEqual(try check(prose).violation?.name, "fine")
   }
+
+  func testWhetherAnObjectIsSharedIsNotCovered() throws {
+    let source = """
+      final class Storage { var n = 0 }
+      var storage = Storage()
+      var counts = ["a": 1]
+      private(set) var got = 0
+      func use() { CODE }
+      /// @always
+      func isZero() -> Bool { got == 0 }
+      """
+    let line =
+      "NOT COVERED by this result: what the code does when isKnownUniquelyReferenced returns true, because the checker takes each object as shared"
+    let asking = try compile(
+      source.replacingOccurrences(
+        of: "CODE", with: "got = isKnownUniquelyReferenced(&storage) ? 1 : 0")
+    ).notes
+    XCTAssertTrue(asking.contains(line), "\(asking)")
+    // A dictionary asks for its own storage, and does the same with each answer.
+    let plain = try compile(source.replacingOccurrences(of: "CODE", with: "counts[\"b\"] = 2"))
+      .notes
+    XCTAssertFalse(plain.contains(line), "\(plain)")
+  }
 }

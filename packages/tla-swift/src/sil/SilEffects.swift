@@ -171,6 +171,8 @@ func silTestedIterator(_ symbol: String, type: String) -> SilEffect? {
   }
 }
 
+let silIsUniquelyReferenced = "@$ss27isKnownUniquelyReferencedySbxzRlzClF"
+
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   if let effect = silPointerEffect(symbol) { return effect }
@@ -196,7 +198,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$ss6HasherV5_hash4seed_S2i_s6UInt64VtFZ", "@$ss6HasherV5_hash4seed_S2i_SutFZ":
     return SilEffect(result: "$1")
   // Whether an object is shared isn't tracked, and copying it is always allowed.
-  case "@$ss27isKnownUniquelyReferencedySbxzRlzClF": return SilEffect(result: "FALSE")
+  case silIsUniquelyReferenced: return SilEffect(result: "FALSE")
   case "@$sS2ayxGycfC": return SilEffect(result: "<<>>")
   case "@$sS2hyxGycfC", "@$sSh15minimumCapacityShyxGSi_tcfC": return SilEffect(result: "{}")
   case "@$sS2Dyxq_GycfC", "@$sSD15minimumCapacitySDyxq_GSi_tcfC":
