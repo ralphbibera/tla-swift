@@ -16,6 +16,7 @@ let usage = """
                            [--count N] [--start ID]
     compare-text           compare random text outside ASCII with what compiled Swift does
                            [--tla CMD] [--count N] [--seed N] [--jobs N] [--keep DIR]
+                           [--only indexes]
     compare-typed          compare the typed engine with the general engine
                            [--tla CMD] [--count N] [--seed N] [--start INDEX] [--jobs N]
     format                 format the Swift files, or only check them with --check
@@ -68,12 +69,14 @@ do {
     exit(isEqual ? 0 : 1)
   case "compare-text":
     let options = try ScriptOptions(
-      arguments, allowed: ["--tla", "--count", "--seed", "--jobs", "--keep"])
+      arguments, allowed: ["--tla", "--count", "--seed", "--jobs", "--keep", "--only"])
+    let part = options["--only"]
+    guard part == nil || part == "indexes" else { throw ScriptError(usage) }
     let isEqual = try compareText(
       checker: try splitCommandLine(options["--tla"] ?? debugChecker.path),
       count: try options.integer("--count") ?? 400,
       seed: try options.integer("--seed") ?? 20_270_101, jobs: try options.integer("--jobs") ?? 3,
-      keptDirectory: options.file("--keep"))
+      onlyIndexes: part != nil, keptDirectory: options.file("--keep"))
     exit(isEqual ? 0 : 1)
   case "compare-typed":
     let options = try ScriptOptions(

@@ -39,9 +39,7 @@ private let operations = [
   "a.filter { $0 != c }", "a.map { String($0) }", "[a, b].sorted()", "max(a, b)", "min(a, b)",
   "Int(a) ?? -1", "Double(a) == nil", "Int(a, radix: 16) ?? -1",
   "String(repeating: a, count: 2).count",
-  "\"\\(a)|\\(b)\"", "a.index(a.startIndex, offsetBy: 1, limitedBy: a.endIndex) == nil",
-  "a.firstIndex(of: c).map { a.distance(from: a.startIndex, to: $0) } ?? -1",
-  "a.firstIndex(of: c).map { String(a[..<$0]) } ?? \"none\"", "inserting(a, c)", "popping(a)",
+  "\"\\(a)|\\(b)\"", "popping(a)",
   "appending(a, c)", "a.reduce(0) { $0 + ($1 == c ? 1 : 2) }", "picking(a, b)",
 ]
 
@@ -52,6 +50,79 @@ private let byteOperations = [
   "a.count", "a == b", "a.utf8.contains(195)",
 ]
 
+/// I and K are bytes of the text, J is a byte after I or the end, and D moves I inside the text. An
+/// index can be inside a Character, as in the middle of CRLF.
+private let indexOperations = [
+  "Int(a.utf8[at(a, I)])", "String(a[at(a, I)])", "String(a[at(a, I)..<at(a, J)])",
+  "String(a[..<at(a, J)])", "String(a[at(a, I)...])", "String(a[...at(a, K)])",
+  "String(a[min(at(a, I), at(a, K))...max(at(a, I), at(a, K))])",
+  "byte(a, a.index(after: at(a, I)))", "byte(a, a.index(before: a.endIndex))",
+  "byte(a, a.index(at(a, I), offsetBy: D))", "a.distance(from: at(a, I), to: at(a, K))",
+  "a.index(at(a, I), offsetBy: D, limitedBy: at(a, K)).map { byte(a, $0) } ?? -1",
+  "a.index(at(a, I), offsetBy: 9, limitedBy: a.endIndex) == nil",
+  "a.index(at(a, I), offsetBy: -9, limitedBy: a.startIndex) == nil",
+  "at(a, I) == at(b, K)", "at(a, I) < at(b, K)", "a.endIndex == b.endIndex",
+  "a.firstIndex(of: c).map { byte(a, $0) } ?? -1", "a.lastIndex(of: c).map { byte(a, $0) } ?? -1",
+  "a.firstIndex(of: c).map { String(a[..<$0]) } ?? \"none\"",
+  "inserting(a, c, I)", "inserting(a, b, I)", "removing(a, I)", "cutting(a, I, J)",
+  "replacing(a, I, J, b)", "linesOf(a)", "byte(a, a.utf8.index(before: at(a, J)))",
+  "String(a.utf8[at(a, S)..<at(a, T)]) ?? \"none\"",
+]
+
+private let indexHelpers = """
+  func at(_ text: String, _ byte: Int) -> String.Index {
+    text.utf8.index(text.utf8.startIndex, offsetBy: byte)
+  }
+  func byte(_ text: String, _ index: String.Index) -> Int {
+    var place = text.utf8.startIndex
+    var count = 0
+    while place < index {
+      place = text.utf8.index(after: place)
+      count += 1
+    }
+    return count
+  }
+  func inserting(_ text: String, _ one: Character, _ byte: Int) -> String {
+    var made = text
+    made.insert(one, at: at(made, byte))
+    return made
+  }
+  func inserting(_ text: String, _ other: String, _ byte: Int) -> String {
+    var made = text
+    made.insert(contentsOf: other, at: at(made, byte))
+    return made
+  }
+  func removing(_ text: String, _ byte: Int) -> [String] {
+    var made = text
+    let one = made.remove(at: at(made, byte))
+    return [made, String(one)]
+  }
+  func cutting(_ text: String, _ from: Int, _ to: Int) -> String {
+    var made = text
+    made.removeSubrange(at(made, from)..<at(made, to))
+    return made
+  }
+  func replacing(_ text: String, _ from: Int, _ to: Int, _ other: String) -> String {
+    var made = text
+    made.replaceSubrange(at(made, from)..<at(made, to), with: other)
+    return made
+  }
+  func linesOf(_ text: String) -> [String] {
+    var lines: [String] = []
+    var start = text.utf8.startIndex
+    var place = start
+    while place != text.utf8.endIndex {
+      if text.utf8[place] == 10 {
+        lines.append(String(text[start..<place]))
+        start = text.utf8.index(after: place)
+      }
+      place = text.utf8.index(after: place)
+    }
+    return lines + [String(text[start...])]
+  }
+
+  """
+
 /// These need Foundation, which other operations then would take their functions from.
 private let formatOperations = [
   "String(format: \"%@|%@\", a, b)", "String(format: \"\\u{E9}%d%%\\u{20AC} %@\", a.count, b)",
@@ -60,12 +131,6 @@ private let formatOperations = [
 ]
 
 private let helpers = """
-  func inserting(_ text: String, _ one: Character) -> String {
-    var made = text
-    made.insert(one, at: made.startIndex)
-    made.insert(one, at: made.endIndex)
-    return made
-  }
   func popping(_ text: String) -> [String] {
     var made = text
     let last = made.popLast()
@@ -113,15 +178,16 @@ private func quote(_ text: String) -> String {
     }.joined() + "\""
 }
 
-private func makeCases(count: Int, seed: Int) -> [TextCase] {
+private func makeCases(count: Int, seed: Int, onlyIndexes: Bool) -> [TextCase] {
   var random = SeededRandom(seed: seed)
   func text(_ most: Int) -> String {
     (0..<random.integer(in: 0...most)).map { _ in random.choice(pieces) }.joined()
   }
   return (0..<count).map { id in
     // Every sixth program of ten cases reads bytes.
-    let readsBytes = id / 10 % 6 == 5
-    let isFormat = id / 10 % 6 == 4
+    let readsBytes = !onlyIndexes && id / 10 % 6 == 5
+    let isFormat = !onlyIndexes && id / 10 % 6 == 4
+    let isIndexed = onlyIndexes || id / 10 % 6 == 3
     var left = text(5)
     var right = random.fraction() < 0.3 ? String(left.reversed()) : text(3)
     if random.fraction() < 0.2 { right = left.decomposedStringWithCanonicalMapping }
@@ -132,12 +198,50 @@ private func makeCases(count: Int, seed: Int) -> [TextCase] {
       right = right.precomposedStringWithCanonicalMapping
       character = character.precomposedStringWithCanonicalMapping
     }
+    if isIndexed {
+      // Text as a parser reads it, or any text.
+      if random.fraction() < 0.5 {
+        left = (0..<random.integer(in: 1...7)).map { _ in random.choice(lineParts) }.joined()
+      }
+      left = (left.isEmpty ? "\r\n" : left).precomposedStringWithCanonicalMapping
+      right = right.precomposedStringWithCanonicalMapping
+      character = String(left.randomCharacter(&random))
+    }
+    var picked = isFormat ? formatOperations : byteOperations
+    if isIndexed {
+      picked = (0..<12).map { _ in placeBytes(random.choice(indexOperations), left, right, &random)
+      }
+    } else if !isFormat, !readsBytes {
+      picked = (0..<12).map { _ in random.choice(operations) }
+    }
     return TextCase(
-      id: id, left: left, right: right, character: character,
-      operations: readsBytes
-        ? byteOperations
-        : isFormat ? formatOperations : (0..<12).map { _ in random.choice(operations) })
+      id: id, left: left, right: right, character: character, operations: picked)
   }
+}
+
+private let lineParts = ["a", "b", ":", " ", "\r\n", "\r\n", "\n", "\r", "\u{E9}", "\u{1F44D}"]
+
+private func placeBytes(
+  _ operation: String, _ left: String, _ right: String, _ random: inout SeededRandom
+) -> String {
+  let size = left.utf8.count
+  let first = random.integer(in: 0...(size - 1))
+  let last = random.integer(in: first...size)
+  let most = operation.contains("(b, K)") ? right.utf8.count : size - 1
+  let bytes = Array(left.utf8)
+  func findScalar(_ byte: Int) -> Int {
+    var start = byte
+    while start < size, bytes[start] & 0xC0 == 0x80 { start -= 1 }
+    return start
+  }
+  let index = left.utf8.index(left.startIndex, offsetBy: first)
+  let before = left.distance(from: left.startIndex, to: index)
+  let move = random.integer(in: -before...(left.count - before))
+  let places = [
+    "I": first, "J": max(last, 1), "K": random.integer(in: 0...most), "D": move,
+    "S": findScalar(first), "T": findScalar(last),
+  ]
+  return operation.replacing(#/\b[IJKDST]\b/#) { places[String($0.output)].map(String.init) ?? "" }
 }
 
 extension String {
@@ -146,8 +250,12 @@ extension String {
   }
 }
 
-private func imports(_ cases: [TextCase]) -> String {
-  cases.contains { $0.operations.contains { $0.contains("format:") } } ? "import Foundation\n" : ""
+/// What the operations use. An index in a program changes how all of its text is read.
+private func makeStart(_ cases: [TextCase]) -> String {
+  let used = cases.flatMap(\.operations).joined()
+  let start = used.contains("format:") ? "import Foundation\n" : ""
+  let usesIndexes = ["at(a,", "ndex", "linesOf("].contains { used.contains($0) }
+  return start + helpers + (usesIndexes ? indexHelpers : "")
 }
 
 /// Swift that prints each result as a literal.
@@ -156,7 +264,7 @@ private func makeHarness(_ cases: [TextCase]) -> String {
     let shows = item.operations.map { "  show(\($0))" }.joined(separator: "\n")
     return "func case\(item.id)() {\n  \(item.declarations)\n  _ = (b, c)\n\(shows)\n}\n"
   }
-  return imports(cases) + helpers + """
+  return makeStart(cases) + """
     func quote(_ text: String) -> String {
       "\\"" + text.unicodeScalars.map { "\\\\u{" + String($0.value, radix: 16) + "}" }.joined() + "\\""
     }
@@ -171,7 +279,7 @@ private func makeHarness(_ cases: [TextCase]) -> String {
 
 /// A rule for each case, which holds when the model gives the same results.
 private func makeRules(_ cases: [(item: TextCase, results: [String])]) -> String {
-  imports(cases.map(\.item)) + helpers
+  makeStart(cases.map(\.item))
     + cases.map { item, results in
       let checks = zip(item.operations, results).map { operation, result in
         let type = result.hasPrefix("[") ? (result.contains("\"") ? "[String]" : "[Int]") : ""
@@ -199,12 +307,12 @@ private func emptyType(_ operation: String) -> String {
 /// Text that versions of Swift divide differently.
 private let refusals = [
   "tla-swift can't count the Characters", "tla-swift can't model the String",
-  "String(format:) with U+FEFF",
+  "String(format:) with U+FEFF", "tla-swift can't model the bytes of a String that isn't",
 ]
 
 /// Compares `count` cases of random text with Swift that is compiled for this machine.
 func compareText(
-  checker: [String], count: Int, seed: Int, jobs: Int, keptDirectory: URL?
+  checker: [String], count: Int, seed: Int, jobs: Int, onlyIndexes: Bool, keptDirectory: URL?
 ) throws -> Bool {
   let files = FileManager.default
   let directory =
@@ -212,7 +320,7 @@ func compareText(
     ?? files.temporaryDirectory.appendingPathComponent("tla-text-\(UUID().uuidString)")
   try files.createDirectory(at: directory, withIntermediateDirectories: true)
   defer { if keptDirectory == nil { try? files.removeItem(at: directory) } }
-  let cases = makeCases(count: count, seed: seed)
+  let cases = makeCases(count: count, seed: seed, onlyIndexes: onlyIndexes)
   let batches = stride(from: 0, to: count, by: 10).map { Array(cases[$0..<min($0 + 10, count)]) }
   let reports = try runInParallel(batches, jobs: jobs) { batch -> [String] in
     let folder = directory.appendingPathComponent("\(batch[0].id)")
