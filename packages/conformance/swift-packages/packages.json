@@ -105,7 +105,7 @@
     "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
     "file": "Sources/NIOHTTP1/HTTPServerRequestMethodQueue.swift",
     "calls": 2,
-    "result": "partial"
+    "result": "covered"
   },
   {
     "name": "nio-priority-queue",
