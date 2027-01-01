@@ -38,6 +38,7 @@ These options change how the check runs:
 | `-tool` | Emit TLC tool messages, framed with `@!@!@STARTMSG` and `@!@!@ENDMSG` |
 | `-deadlock` | Disable deadlock checking. Overrides the configuration |
 | `-checkDeadlock` | Report a state that no call can change in a Swift file. Without it, a Swift check doesn't look for one. Async calls are refused |
+| `-strictThrows` | Fail when a call throws an error, with status 14, or 10 in a function without state. `/// @neverThrows` [does this for one function](/invariants#errors-that-a-function-throws) |
 | `-continue` | Continue after an invariant violation instead of stopping. A Swift check of global variables that passes 10,000 states reports the violations within the call bound only |
 | `-nowarning` | Suppress warnings |
 | `-inv <expr>` | Check an extra runtime invariant expression (supported on both `.tla` and `.swift` inputs) |

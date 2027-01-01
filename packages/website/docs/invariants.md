@@ -107,6 +107,43 @@ An index that is out of range counts as a crash even if no caller passes it. If 
 
 An error that a function throws is not a crash. The output names the functions that can throw, in a line that starts with `an error that these throw`.
 
+Put `/// @neverThrows` above a function or an `init` that must not throw for any value and in any state.
+
+Save this as `Parse.swift`.
+
+```swift
+enum ParseError: Error { case empty }
+
+/// @neverThrows
+func parse(_ text: String) throws -> Int {
+  if text.isEmpty { throw ParseError.empty }
+  return 10 / text.count
+}
+```
+
+```shell
+tla Parse.swift
+```
+
+```text
+rules: none, so only a crash or a forbidden error fails this check. To add one, put /// @always above a function that returns Bool
+an error that these throw fails the check: parse(_:)
+called with each value tried to find a crash: parse(_:)
+Error: Evaluating assumption line 70, col 8 to line 70, col 16 of module Program failed.
+The first argument of Assert evaluated to FALSE; the second argument was:
+"Swift throws ParseError.empty in parse("")"
+```
+
+The command exits with status 10, or 14 when the function belongs to a state. An `async` function that belongs to a state is checked too, and an error that it throws after an `await` counts. `-strictThrows` holds every function that the check calls to this rule.
+
+- An error that the function catches itself, or turns into `nil` with `try?`, isn't thrown. `try!` crashes.
+- A contract that allows the error doesn't allow it here.
+- A `rethrows` function throws only what the closure of its caller makes it throw. `-strictThrows` leaves it out and names it, and the tag on it is refused.
+- When a function that is only `throws` passes on the error of a closure, that counts, because the check also tries closures that throw.
+- Swift drops the error of a `Task { }` when nothing reads the value of the task. The check doesn't find that, and a `NOT COVERED` line says so.
+- The check refuses the tag on a function that it doesn't call, that can't throw, or that shares its name with another one that throws.
+- A [proof](/proving) doesn't cover the tag, and says so.
+
 ### Add a rule
 
 A Boolean return type alone doesn't make a function a rule. This check passes, but only because nothing crashes.

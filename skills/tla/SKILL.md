@@ -57,6 +57,7 @@ tla Checkout.swift CheckoutRules.swift
 | `@refines Abstract.swift` | The function returns the state of a simpler program, and each call must be one of its steps or change nothing there. Pass only the detailed file. A `.tla` file works too |
 | `@linearizable` | Above an actor or a class: overlapping calls must give the results and the final state of some order without overlap. Correct code can fail it, such as a `load` that returns early while another one runs |
 | `@public` | Call only public functions |
+| `@neverThrows` | On a function or an init: an error that it throws fails the check. `-strictThrows` does this for all |
 | `@skipsCrashes` | Ignore calls that crash |
 
 ## Say what one call does
