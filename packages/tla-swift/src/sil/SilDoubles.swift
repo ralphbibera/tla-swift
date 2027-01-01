@@ -55,7 +55,7 @@ let silDoubleOperators: [Builtin] = [
   defineOperator("SilFloatWhole", 1) { arguments in
     let value = try readDouble(arguments, 0)
     guard let whole = Int(exactly: value.rounded(.towardZero)) else {
-      throw TlaModuleError("tla-swift can't model \(value) as an Int")
+      throw try createRefusal("tla-swift can't model \(value) as an Int")
     }
     return .number(whole)
   },
@@ -105,7 +105,7 @@ let silDoubleOperators: [Builtin] = [
     case "isInfinite": return .boolean(rect.isInfinite)
     case "standardized": return try makeRect(rect.standardized)
     case "integral": return try makeRect(rect.integral)
-    default: throw TlaModuleError("tla-swift has no CGRect operation \(operation)")
+    default: throw try createRefusal("tla-swift has no CGRect operation \(operation)")
     }
   },
   defineOperator("SilRectTwo", 3) { arguments in
@@ -117,7 +117,7 @@ let silDoubleOperators: [Builtin] = [
     case "intersects": return .boolean(first.intersects(second))
     case "contains": return .boolean(first.contains(second))
     case "same": return .boolean(first == second)
-    default: throw TlaModuleError("tla-swift has no CGRect operation \(operation)")
+    default: throw try createRefusal("tla-swift has no CGRect operation \(operation)")
     }
   },
   defineOperator("SilRectBy", 4) { arguments in
@@ -128,7 +128,7 @@ let silDoubleOperators: [Builtin] = [
     case "inset": return try makeRect(rect.insetBy(dx: x, dy: y))
     case "offset": return try makeRect(rect.offsetBy(dx: x, dy: y))
     case "contains": return .boolean(rect.contains(CGPoint(x: x, y: y)))
-    default: throw TlaModuleError("tla-swift has no CGRect operation \(operation)")
+    default: throw try createRefusal("tla-swift has no CGRect operation \(operation)")
     }
   },
 ]
@@ -232,7 +232,7 @@ private func compute(_ operation: String, _ value: Double) throws -> Double {
   case "log1p": return log1p(value)
   case "expm1": return expm1(value)
   case "cbrt": return cbrt(value)
-  default: throw TlaModuleError("tla-swift has no floating-point operation \(operation)")
+  default: throw try createRefusal("tla-swift has no floating-point operation \(operation)")
   }
 }
 
@@ -246,7 +246,7 @@ private func compute(_ operation: String, _ value: Float) throws -> Float {
   case "round": return value.rounded()
   case "even": return value.rounded(.toNearestOrEven)
   case "sqrt": return value.squareRoot()
-  default: throw TlaModuleError("tla-swift has no Float operation \(operation)")
+  default: throw try createRefusal("tla-swift has no Float operation \(operation)")
   }
 }
 
@@ -261,7 +261,7 @@ private func compute(_ operation: String, _ first: Double, _ second: Double) thr
   case "pow": return pow(first, second)
   case "hypot": return hypot(first, second)
   case "atan2": return atan2(first, second)
-  default: throw TlaModuleError("tla-swift has no floating-point operation \(operation)")
+  default: throw try createRefusal("tla-swift has no floating-point operation \(operation)")
   }
 }
 
@@ -273,6 +273,6 @@ private func compute(_ operation: String, _ first: Float, _ second: Float) throw
   case "div": return first / second
   case "fmod": return first.truncatingRemainder(dividingBy: second)
   case "remainder": return first.remainder(dividingBy: second)
-  default: throw TlaModuleError("tla-swift has no Float operation \(operation)")
+  default: throw try createRefusal("tla-swift has no Float operation \(operation)")
   }
 }

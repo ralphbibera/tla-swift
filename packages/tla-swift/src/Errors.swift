@@ -264,11 +264,26 @@ final class TlaNullPointerError: TlaEvaluationError, @unchecked Sendable {}
 
 final class TlaAssertionError: TlaModuleError, @unchecked Sendable {
   let isStringMessage: Bool
+  /// What a refusal says, without the words of `Assert`.
+  final var refusal: String?
 
   init(_ message: String, _ isStringMessage: Bool) {
     self.isStringMessage = isStringMessage
     super.init(message, ExitStatus.assertViolation)
   }
+}
+
+func createAssertion(_ message: Value) throws -> TlaAssertionError {
+  TlaAssertionError(
+    "The first argument of Assert evaluated to FALSE; the second argument was:\n\(prettyPrint(try formatValue(message)))",
+    message.isString)
+}
+
+/// Stops a check for a reason that it names, as the `Assert` of a translated program does.
+func createRefusal(_ reason: String) throws -> TlaAssertionError {
+  let error = try createAssertion(.string(TlaString.get(reason)))
+  error.refusal = reason
+  return error
 }
 
 final class TlaFeatureUnsupportedError: TlaEvaluationError, @unchecked Sendable {

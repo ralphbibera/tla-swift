@@ -288,7 +288,7 @@ extension SilView {
     }
     if type == "String" || type == "Character" {
       guard let text = text(observed), type == "String" || text.count == 1 else { throw wrong }
-      return silTlaText(try SwiftText.normalize(text, keepsBytes: textMode == .charactersAndBytes))
+      return try silComposedText(text, keepsBytes: textMode == .charactersAndBytes)
     }
     if type.hasPrefix("Array<") || type.hasPrefix("ArraySlice<")
       || type.hasPrefix("ContiguousArray<"), let element = silArguments(type).first

@@ -245,9 +245,7 @@ func createTlcOperators(_ print: @escaping (String) throws -> Void, _ runtime: C
     defineOperator("Assert", 2) { args in
       if try getValue(args, 0, "Assert") !== .boolean(true) {
         let message = try getValue(args, 1, "Assert")
-        throw TlaAssertionError(
-          "The first argument of Assert evaluated to FALSE; the second argument was:\n\(prettyPrint(try formatValue(message)))",
-          message.isString)
+        throw try createAssertion(message)
       }
       return .boolean(true)
     },

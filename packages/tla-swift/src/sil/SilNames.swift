@@ -96,6 +96,15 @@ func silTlaText(_ text: String) -> String {
   return quoted + "\""
 }
 
+/// The same for text of the program, in the form that the checker keeps it in.
+func silComposedText(_ text: String, keepsBytes: Bool) throws -> String {
+  do {
+    return silTlaText(try SwiftText.normalize(text, keepsBytes: keepsBytes))
+  } catch let error as TlaAssertionError {
+    throw SilError(description: try error.refusal ?? error.message)
+  }
+}
+
 extension SilModule {
   /// How the checker has to read the text of the program, where `others` come from tags and traces.
   func findTextMode(_ others: [String]) -> SwiftTextMode {

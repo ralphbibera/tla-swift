@@ -13,6 +13,38 @@ enum SwiftTextMode {
 // Set before a search starts and only read while it runs.
 nonisolated(unsafe) var swiftTextMode = SwiftTextMode.units
 
+/// A String.Index, which Swift compares by its place alone. One that a String made also says that it
+/// starts a Character, and how long that is. Swift then uses this on any other text too.
+struct SwiftTextIndex {
+  /// The number of bytes before it.
+  let place: Int
+  let isCharacterAligned: Bool
+  let width: Int?
+
+  /// Swift has six bits for the length.
+  init(place: Int, width: Int?) {
+    self.place = place
+    isCharacterAligned = true
+    self.width = width.flatMap { $0 < 64 ? $0 : nil }
+  }
+
+  init(place: Int) {
+    self.place = place
+    isCharacterAligned = false
+    width = nil
+  }
+
+  /// The model holds the index as one number: 128 times its place, and 1 and the length.
+  init(code: Int) {
+    let mark = code & 127
+    place = code >> 7
+    isCharacterAligned = mark > 0
+    width = mark > 1 ? mark - 1 : nil
+  }
+
+  var code: Int { place << 7 | (isCharacterAligned ? 1 + (width ?? 0) : 0) }
+}
+
 /// Text as Swift sees it. TLA+ compares strings by their units, so text is kept in its canonical
 /// composed form, in which Swift's equal strings are the same.
 enum SwiftText {
@@ -30,7 +62,7 @@ enum SwiftText {
       // Later versions of Unicode can give a scalar that has no meaning yet another form.
       guard let age = scalar.properties.age, age.major < 15 || (age.major == 15 && age.minor == 0)
       else {
-        throw TlaEvaluationError(
+        throw try createRefusal(
           "tla-swift can't model \(describe(scalar)) in a String, because Swift 6.0 doesn't know it yet"
         )
       }
@@ -39,18 +71,18 @@ enum SwiftText {
     let normal = text.decomposedStringWithCanonicalMapping.precomposedStringWithCanonicalMapping
     // Foundation on macOS composes a tag letter and an accent, as in U+E0067 U+0301, and Swift doesn't.
     guard normal == text else {
-      throw TlaEvaluationError(
+      throw try createRefusal(
         "tla-swift can't model the String \(text.unicodeScalars.map(describe).joined(separator: " ")), because its composed form isn't equal to it"
       )
     }
     for scalar in text.unicodeScalars + Array(normal.unicodeScalars)
     where unequalScalars.contains(scalar.value) {
-      throw TlaEvaluationError(
+      throw try createRefusal(
         "tla-swift can't model \(describe(scalar)) in a String, because it equals another character that Swift treats differently"
       )
     }
     if keepsBytes, !normal.unicodeScalars.elementsEqual(text.unicodeScalars) {
-      throw TlaEvaluationError(
+      throw try createRefusal(
         "tla-swift can't model the bytes of a String that isn't in Unicode's composed form")
     }
     return normal
@@ -62,7 +94,7 @@ enum SwiftText {
   static func ends(_ string: TlaString) throws -> [Int] {
     if let known = cache.get(string) { return known }
     if let scalar = findUnstable(Array(string.text.unicodeScalars)) {
-      throw TlaEvaluationError(
+      throw try createRefusal(
         "tla-swift can't count the Characters of a String with \(describe(scalar)), because versions of Swift divide it differently"
       )
     }
@@ -75,24 +107,44 @@ enum SwiftText {
     return ends
   }
 
-  /// A String.Index is the number of bytes before it. This counts the Characters before one, and
-  /// goes back to the start of a Character that the index is in.
-  static func countCharacters(_ string: TlaString, before index: Int) throws -> Int {
-    if isPlain(string.units) { return min(max(index, 0), string.length) }
+  /// The Characters before an index, which goes back to the start of the Character that it is in.
+  static func countCharacters(_ string: TlaString, before index: SwiftTextIndex) throws -> Int {
+    let place = index.place
+    if isPlain(string.units) {
+      if place < string.length, index.width ?? 1 != 1 { throw try refuseIndex() }
+      return min(max(place, 0), string.length)
+    }
     let ends = try byteEnds(string)
     var low = 0
     var high = ends.count
     while low < high {
       let middle = (low + high) / 2
-      if ends[middle] <= index { low = middle + 1 } else { high = middle }
+      if ends[middle] <= place { low = middle + 1 } else { high = middle }
+    }
+    if index.isCharacterAligned, place <= ends.last ?? 0 {
+      let start = low == 0 ? 0 : ends[low - 1]
+      let width = low < ends.count ? ends[low] - start : nil
+      guard place == start, width == nil || index.width == nil || index.width == width else {
+        throw try refuseIndex()
+      }
     }
     return low
   }
 
-  /// The index after the first `count` Characters.
-  static func findIndex(_ string: TlaString, after count: Int) throws -> Int {
-    if isPlain(string.units) { return count }
-    return count == 0 ? 0 : try byteEnds(string)[count - 1]
+  /// The index after the first `count` Characters, as Swift gets by going over them.
+  static func findIndex(_ string: TlaString, after count: Int) throws -> SwiftTextIndex {
+    if isPlain(string.units) {
+      return SwiftTextIndex(place: count, width: count < string.length ? 1 : nil)
+    }
+    let ends = try byteEnds(string)
+    let place = count == 0 ? 0 : ends[count - 1]
+    return SwiftTextIndex(place: place, width: count < ends.count ? ends[count] - place : nil)
+  }
+
+  private static func refuseIndex() throws -> TlaError {
+    try createRefusal(
+      "tla-swift can't model an index that comes from other text, because it isn't the start of a Character of this text or the Character there has another length"
+    )
   }
 
   private static func byteEnds(_ string: TlaString) throws -> [Int] {
@@ -118,11 +170,29 @@ enum SwiftText {
     return aligned
   }
 
+  /// Where reading starts. Swift doesn't check an index that a String has made.
+  private static func startOfReading(_ string: TlaString, _ index: SwiftTextIndex) throws -> Int {
+    let aligned = alignToScalar(string, index.place)
+    if index.isCharacterAligned, aligned != index.place { throw try refuseIndex() }
+    return aligned
+  }
+
   /// A part of the text, which can start or end in a Character, as in the middle of CRLF.
-  static func slice(_ string: TlaString, _ from: Int, _ to: Int) -> TlaString {
+  static func slice(
+    _ string: TlaString, _ from: SwiftTextIndex, _ to: SwiftTextIndex
+  ) throws -> TlaString {
     let bytes = Array(string.text.utf8)
-    let part = bytes[alignToScalar(string, from)..<alignToScalar(string, to)]
+    let part = try bytes[startOfReading(string, from)..<startOfReading(string, to)]
     return TlaString.get(String(decoding: part, as: UTF8.self))
+  }
+
+  /// The Character that starts at the index, also where that is in the middle of CRLF.
+  static func readCharacter(_ string: TlaString, _ index: SwiftTextIndex) throws -> TlaString {
+    let rest = try slice(string, index, SwiftTextIndex(place: string.text.utf8.count))
+    let character = isPlain(rest.units) ? 1 : try ends(rest)[0]
+    let read = TlaString.get(Array(rest.units[0..<character]))
+    if let width = index.width, width != read.text.utf8.count { throw try refuseIndex() }
+    return read
   }
 
   /// A scalar that versions of Swift treat differently where it is.
@@ -167,7 +237,7 @@ enum SwiftText {
   private static func requireKnownProperties(_ string: TlaString) throws {
     for scalar in string.text.unicodeScalars where scalar.value >= 0x80 {
       if swiftTextPropertyScalars.contains(where: { $0.contains(scalar.value) }) {
-        throw TlaEvaluationError(
+        throw try createRefusal(
           "tla-swift can't model the case and properties of \(describe(scalar)), because versions of Swift differ"
         )
       }
@@ -269,22 +339,29 @@ nonisolated(unsafe) let swiftTextOperators: [Builtin] = [
   },
   defineOperator("SilTextCount", 2) { args in
     let (text, index) = try readIndex(args, "SilTextCount")
-    return .number(try SwiftText.countCharacters(text, before: index))
+    return .number(try SwiftText.countCharacters(text, before: SwiftTextIndex(code: index)))
   },
   defineOperator("SilTextIndex", 2) { args in
     let (text, count) = try readIndex(args, "SilTextIndex")
-    return .number(try SwiftText.findIndex(text, after: count))
+    return .number(try SwiftText.findIndex(text, after: count).code)
   },
   defineOperator("SilTextAlign", 2) { args in
-    let (text, index) = try readIndex(args, "SilTextAlign")
-    return .number(SwiftText.alignToScalar(text, index))
+    let (text, place) = try readIndex(args, "SilTextAlign")
+    return .number(SwiftText.alignToScalar(text, place))
+  },
+  defineOperator("SilTextAt", 2) { args in
+    let (text, index) = try readIndex(args, "SilTextAt")
+    return .string(
+      rankString(try SwiftText.readCharacter(text, SwiftTextIndex(code: index))))
   },
   defineOperator("SilTextPart", 3) { args in
     let (text, from) = try readIndex(args, "SilTextPart")
     guard case .number(let to) = args[2] else {
       throw TlaEvaluationError("SilTextPart takes a string and two numbers")
     }
-    return .string(rankString(SwiftText.slice(text, from, to)))
+    return .string(
+      rankString(
+        try SwiftText.slice(text, SwiftTextIndex(code: from), SwiftTextIndex(code: to))))
   },
   defineOperator("SilTextCase", 2) { args in
     guard case .string(let text) = args[0], case .boolean(let isUpper) = args[1] else {

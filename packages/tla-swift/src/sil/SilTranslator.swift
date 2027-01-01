@@ -1096,11 +1096,11 @@ final class SilTranslator {
       }
       do {
         let keepsBytes = owner.module.textMode == .charactersAndBytes
-        let made = silTlaText(try SwiftText.normalize(text, keepsBytes: keepsBytes))
+        let made = try silComposedText(text, keepsBytes: keepsBytes)
         owner.literals.insert(made)
         return made
-      } catch let error as TlaEvaluationError {
-        return "Assert(FALSE, \(silTlaText(try error.message)))"
+      } catch let error as SilError {
+        return "Assert(FALSE, \(silTlaText(error.description)))"
       }
     }
 
@@ -3539,6 +3539,9 @@ final class SilTranslator {
         return .function("@equal")
       }
       if silFloatTypes.contains(type) { return .function("@float\(operation)") }
+      if type == "String.Index", owner.module.textMode != .units {
+        return .function("@index\(operation)")
+      }
       if SilTranslator.isScalar(type) || ["String", "String.Index", "UUID"].contains(type) {
         if operation == "==" { return .function("@equal") }
         guard type != "UUID" else { throw fail("the order of two UUIDs is not translated yet") }
@@ -4038,7 +4041,10 @@ final class SilTranslator {
       for item in captures.memory { write(item.place, "\(answer).\(item.field)") }
       if let sourcePlace { write(sourcePlace, "\(answer).r") }
       let returnsAddress = text.components(separatedBy: " -> ").last?.contains("@out ") == true
-      let made = loop.cut.map { cut($0, source, all, type, "\(answer).r") } ?? "\(answer).r"
+      var made = loop.cut.map { cut($0, source, all, type, "\(answer).r") } ?? "\(answer).r"
+      let isTextIndex =
+        loop.early.contains("silAt") && type == "String" && owner.module.textMode != .units
+      if isTextIndex { made = "SilTextFound(\(source), \(answer).r)" }
       if returnsAddress { write(try place(arguments[0]), made) }
       if !returnsAddress, closureIndex > 0, !loop.takesAnswer {
         write(try place(arguments[0]), made)
@@ -4046,7 +4052,9 @@ final class SilTranslator {
       let result = returnsAddress || sourcePlace != nil ? "0" : made
       if isTry {
         try branch(
-          on: answer, normalValue: sourcePlace == nil && loop.cut == nil ? nil : result, instruction
+          on: answer,
+          normalValue: sourcePlace == nil && loop.cut == nil && !isTextIndex ? nil : result,
+          instruction
         )
       } else {
         bind(instruction, result)
@@ -5018,7 +5026,8 @@ final class SilTranslator {
       if name == "lshr_Int64", case .indexBits(let index) = try symbol(ids[0]),
         try value(ids[1]) == "14"
       {
-        bind(instruction, "(\(index) * 4)")
+        let isMarked = owner.module.textMode != .units
+        bind(instruction, isMarked ? "(SilTextPlace(\(index)) * 4)" : "(\(index) * 4)")
         return
       }
       if name.contains("FPIEEE") {

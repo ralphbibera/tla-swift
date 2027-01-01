@@ -217,6 +217,9 @@ struct SilView {
       if let nominal = nominals[type], nominal.kind == .object {
         return try showObject(Int(number), type, heap, within: within)
       }
+      if type == "String.Index", textMode != .units {
+        return .plain(.number(SwiftTextIndex(code: Int(number)).place))
+      }
       if number < 0, type.hasPrefix("UInt"), let width = integerBitWidth(type) {
         return .unsigned(
           width == 64

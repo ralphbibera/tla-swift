@@ -101,6 +101,134 @@ final class SilTextTests: XCTestCase {
     }
   }
 
+  /// Swift goes to the start of a Character only with an index that no String has made.
+  func testIndexOfOtherText() throws {
+    let start = """
+      private func step(_ text: String, _ count: Int) -> String.Index {
+        text.index(text.startIndex, offsetBy: count)
+      }
+      /// @always
+      func holds(_ n: Bool) -> Bool {
+        let a = "abc", b = "xéy", c = "x\\r\\ny", d = "ab\\nc"
+
+      """
+    for rule in [
+      "d[step(a, 2)] == \"\\n\" && a[a.utf8.index(after: a.utf8.startIndex)] == \"b\"",
+      "b[a.utf8.index(after: a.utf8.startIndex)] == \"é\"",
+      "String(c[step(a, 2)...]) == \"\\ny\" && String(b[..<step(a, 1)]) == \"x\"",
+      "c[\"ab\".endIndex] == \"\\n\" && b.utf8[step(a, 2)] == 169",
+      "b.firstIndex(where: { $0 == \"y\" }) == step(b, 2)",
+      "String(b[b.lastIndex(where: { $0 == \"é\" })!...]) == \"éy\"",
+    ] {
+      let result = try check(start + "  return \(rule)\n}")
+      XCTAssertEqual(result.status, .success, "\(rule) \(result.failure?.message ?? "")")
+    }
+    let list = try check(
+      start + "  return [step(a, 1)] == [a.utf8.index(after: a.utf8.startIndex)]\n}")
+    XCTAssertEqual(
+      list.failure?.message.contains("can't model a collection that compares a String.Index"), true)
+    for rule in [
+      "b[step(a, 1)] == \"é\"", "b[step(a, 2)] == \"é\"", "c[step(a, 1)] == \"\\r\\n\"",
+      "String(b[step(a, 2)...]) == \"éy\"", "b.index(after: step(a, 2)) == step(b, 2)",
+      "c.distance(from: step(a, 2), to: c.endIndex) == 2", "a[step(b, 1)] == \"b\"",
+    ] {
+      let result = try check(start + "  return \(rule)\n}")
+      let said = result.failure?.message ?? "none"
+      XCTAssertTrue(said.contains("can't model an index that comes from other text"), said)
+      XCTAssertEqual(result.failure?.exitCode, ExitStatus.assertViolation)
+    }
+  }
+
+  /// A refusal says why, and isn't an error of TLC or Java.
+  func testRefusalsAreNamed() throws {
+    for (rule, reason) in [
+      (#"Character("€").isCurrencySymbol"#, "Character.isCurrencySymbol"),
+      (#"Character("∑").isMathSymbol"#, "Character.isMathSymbol"),
+      (#""\u{212A}" == "K""#, "was:\n\"tla-swift can't model U+212A in a String"),
+      (#"("e" + "\u{301}").utf8.count == 3"#, "isn't in Unicode's composed form"),
+      (#"("\u{915}\u{94D}" + "\u{B95}").count == 1"#, "can't count the Characters"),
+      (#"("\u{212}" + "\u{1C8A}").count == 1"#, "can't model U+1C8A"),
+    ] {
+      let failure = try check("/// @always\nfunc holds(_ n: Bool) -> Bool { \(rule) }").failure
+      let said = failure?.message ?? "none"
+      XCTAssertTrue(said.contains(reason) && said.contains("tla-swift can't"), said)
+      XCTAssertFalse(said.contains("Java") || said.contains("unexpected"), said)
+      XCTAssertEqual(failure?.exitCode, ExitStatus.assertViolation, rule)
+    }
+  }
+
+  func testIndexesFarOutside() throws {
+    for text in ["abc", "é\\r\\n"] {
+      let start = "/// @always\nfunc holds(_ n: Bool) -> Bool { let s = \"\(text)\"; return "
+      let far = try check(
+        start + "s.index(s.startIndex, offsetBy: .max, limitedBy: s.endIndex) == nil }")
+      XCTAssertEqual(far.status, .success)
+      let crash = try check(start + "s.index(s.endIndex, offsetBy: .max) == s.endIndex }")
+      XCTAssertTrue(crash.failure?.message.contains("String index is out of bounds") == true)
+      let bytes = try check(start + "s.utf8.index(s.endIndex, offsetBy: .max) == s.endIndex }")
+      XCTAssertTrue(bytes.failure?.message.contains("outside the bytes of a String") == true)
+    }
+  }
+
+  func testTracesNameActionsAsWritten() throws {
+    let source = """
+      enum Farbe { case grün, 待機 }
+      struct Kiste {
+        private(set) var farbe = Farbe.grün
+        private(set) var größe = 0
+        mutating func öffne(größe f: Farbe) { farbe = f; größe += 1 }
+        mutating func schließe() { größe = 0 }
+      }
+      /// @always
+      func klein(_ k: Kiste) -> Bool { k.größe < 9 }
+      """
+    func run(_ step: String) throws -> TraceVerdict {
+      let steps = "{\"farbe\":{\"grün\":{}},\"größe\":0}\n\(step)"
+      return try validateTrace(
+        options(try compile(source, trace: steps)), parseObservedTrace(steps, "trace")
+      ).verdict
+    }
+    let after = #""state":{"farbe":{"待機":{}},"größe":1}}"#
+    for action in [
+      #""action":"öffne(größe:)""#, #""action":"öffne""#, #""action":"öffne(größe: .待機)""#,
+      #""action":"öffne","args":["待機"]"#, #""action":"öffne","args":[{"待機":{}}]"#,
+    ] {
+      let verdict = try run("{\(action),\(after)")
+      guard case .allowed(2) = verdict else { return XCTFail("\(action): \(verdict)") }
+    }
+    guard
+      case .mismatch(let wrong, _, _, _) = try run("{\"action\":\"öffne(größe: .grün)\",\(after)")
+    else { return XCTFail("another argument") }
+    XCTAssertTrue(wrong.contains("öffne(\"grün\") reaches farbe = \"grün\""), wrong)
+    XCTAssertThrowsError(try run("{\"action\":\"öffner\",\(after)")) { error in
+      let said = (error as? TlaTraceError)?.message ?? "\(error)"
+      XCTAssertTrue(said.contains("Its actions are öffne, schließe."), said)
+    }
+  }
+
+  func testTracesNameOverrides() throws {
+    let source = """
+      class Animal {
+        fileprivate(set) var energy = 2
+        func eat(_ amount: Int) { energy += 1 }
+      }
+      class Bird: Animal { override func eat(_ amount: Int) { energy += 5 } }
+      /// @always
+      func alive(_ a: Animal) -> Bool { a.energy < 7 }
+      """
+    let result = try check(source)
+    XCTAssertEqual(
+      result.violation?.trace.last?.label?.hasPrefix("Bird.eat("), true,
+      result.violation?.trace.last?.label ?? "none")
+    for name in ["eat(_:)", "Bird.eat(_:)", "Bird.eat"] {
+      let steps = "{\"energy\":2}\n{\"action\":\"\(name)\",\"state\":{\"energy\":9}}"
+      let model = try compile(source, trace: steps)
+      let verdict = try validateTrace(options(model), parseObservedTrace(steps, "trace")).verdict
+      guard case .mismatch(let said, _, _, _) = verdict else { return XCTFail("\(verdict)") }
+      XCTAssertTrue(said.contains("eat(") && !said.contains("Bird_eat"), said)
+    }
+  }
+
   func testRefusals() throws {
     for (rule, reason) in [
       // Swift 6.0 and Swift 6.4 divide these differently.

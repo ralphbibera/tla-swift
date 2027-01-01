@@ -59,10 +59,10 @@ enum SilBound {
         let values = try JSONDecoder().decode([String].self, from: Data("[\(body)]".utf8))
         let texts = try values.map { value in
           do {
-            return silTlaText(try SwiftText.normalize(value, keepsBytes: true))
-          } catch let error as TlaEvaluationError {
+            return try silComposedText(value, keepsBytes: true)
+          } catch let error as SilError {
             throw SilError(
-              description: "@values holds text that the checker can't try: \(try error.message)")
+              description: "@values holds text that the checker can't try: \(error.description)")
           }
         }
         self = .strings("{" + texts.joined(separator: ", ") + "}")

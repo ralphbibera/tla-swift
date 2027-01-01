@@ -174,6 +174,11 @@ extension String {
 let silLibrary: [String: String] = [
   "@equal": "($0 = $1)",
   "@signed<": "($0 < $1)",
+  "@index==": silIndexEqual,
+  "@index<": silIndexLess,
+  "@index>": "(SilTextPlace($0) > SilTextPlace($1))",
+  "@index<=": "(SilTextPlace($0) <= SilTextPlace($1))",
+  "@index>=": "(SilTextPlace($0) >= SilTextPlace($1))",
   "@signed>": "($1 < $0)",
   "@signed<=": "(~($1 < $0))",
   "@signed>=": "(~($0 < $1))",
