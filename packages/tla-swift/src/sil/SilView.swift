@@ -176,7 +176,7 @@ struct SilView {
     let values = "(\(shown.joined(separator: ", ")))"
     // The label of an async call goes on after the name, as in `buy (call 1) starts`.
     guard let mark = label.firstIndex(of: " ") else { return label + values }
-    return label[..<mark] + values + label[mark...]
+    return "\(label[..<mark])\(values)\(label[mark...])"
   }
 
   // MARK: Values
