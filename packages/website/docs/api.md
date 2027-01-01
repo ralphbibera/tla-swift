@@ -125,11 +125,16 @@ try Data("struct Counter { private(set) var n = 0; mutating func up() { n += 1 }
 try Data("/// @always\nfunc low(_ counter: Counter) -> Bool { counter.n < 3 }".utf8).write(to: rules)
 let result = TLA.check(try TLA.compile(files: [app.path, rules.path]))
 print(result.status.rawValue, result.violation?.name ?? "", result.violation?.trace.count ?? 0)
+for note in result.notes { print(note) }
 try FileManager.default.removeItem(at: folder)
 ```
 
 ```text
 invariant-violation low 4
+not called, because no rule is about what they use: default argument 0 of Counter.init(n:)
+NOT COVERED by this result: code in the module that calls Counter.init(n:)
+tla-swift calls 2 of the 3 functions that can make or change Counter: the lines above say why it calls none of the others
+search: every order of up to 6 calls
 ```
 
 `compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for Swift compilation or translation failures and other engine errors. It does not throw for semantic errors the checker finds later.
@@ -175,6 +180,7 @@ The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift
 | `queuedStates` | The number of states left on the queue |
 | `depth` | The depth of the search |
 | `initialStates` | An `InitialStates?` value (`generated` and `distinct`), when computed |
+| `notes` | For Swift code, each line that `tla` prints about what the result leaves out or takes for granted (`[String]`) |
 
 `CheckStatus` is one of these strings:
 
@@ -189,7 +195,13 @@ The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift
 - `deadlock`
 - `error`
 
-When `trace` is set, a successful check establishes that at least one behavior matches the observed steps. It makes no claim about unobserved behavior. For Swift models, use the generated state variables or record action names. A `TraceMismatch` includes the zero-based `step`, the `reason` (`initial-state`, `transition` or `action`), the observed `state` as display strings, optional `action`, diagnostic `message` and matching `trace` prefix. Malformed input returns `.error`. An invariant failure on a matching path returns `.invariantViolation`.
+Show `notes` with the result, because `success` holds only with them. They name code that the check didn't cover (`NOT COVERED`), the values that it tried, limits such as `search: every order of up to 6 calls`, and searches that started again with fewer functions or values. They come in the order of the command. If a file has rules about several states, `check` checks each of them and returns the first failure, with the notes of all. An empty list means that `tla` prints no such line. It is always empty for a TLA+ module.
+
+A Swift file without a rule compiles too. `check` then looks only for crashes, and a note that starts with `rules: none` says so. If the file also has no function that code outside can call, `compile` throws `.general`, and the message starts with `no rule to check, and no crash to look for`.
+
+If you pass your own `config` for a Swift file, the notes still describe the configuration that `compile` generates.
+
+When `trace` is set, a successful check establishes that at least one behavior matches the observed steps. It makes no claim about unobserved behavior. For Swift models, use the generated state variables or record action names. A trace follows a Swift file as [`--trace`](/cli#check-a-recorded-execution) does: `notes` names the rules that it leaves out, and a file without a state, or with rules about several, returns `.error`. A `TraceMismatch` includes the zero-based `step`, the `reason` (`initial-state`, `transition` or `action`), the observed `state` as display strings, optional `action`, diagnostic `message` and matching `trace` prefix. Malformed input returns `.error`. An invariant failure on a matching path returns `.invariantViolation`.
 
 A `Violation` has a `name`, a `trace`, a `loopStart`, and an optional `message`. Each `TraceStep` of the trace has these fields:
 
