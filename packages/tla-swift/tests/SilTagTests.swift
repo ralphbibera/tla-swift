@@ -15,7 +15,7 @@ final class SilTagTests: XCTestCase {
     options.allowsWideIntegers = true
     options.isContinued = isContinued
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-    return try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
+    return try checkSilSearch(options, model: model, check: parallelCheck, bounded: { _ in })
   }
 
   func testFairnessAndStuttering() throws {
@@ -239,7 +239,7 @@ final class SilTagTests: XCTestCase {
     options.onProgress = { if case .violation = $0 { reported += 1 } }
     var isBounded = false
     let result = try checkSilSearch(
-      options, check: parallelCheck, bounded: { _ in isBounded = true })
+      options, model: model, check: parallelCheck, bounded: { _ in isBounded = true })
     XCTAssertTrue(isBounded)
     XCTAssertEqual(result.status, .invariantViolation)
     XCTAssertEqual(reported, 4)

@@ -15,7 +15,7 @@ func compileSil(
     paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked,
     trace: trace)
   guard models.count == 1 else {
-    let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
+    let titles = models.compactMap(\.title).joined(separator: " and ")
     throw SilError(description: "\(titles) need a check of their own")
   }
   return models[0]
@@ -81,13 +81,14 @@ func compileSilGroups(
     build = extended
   }
   func makeModel(
-    _ module: SilModule, _ tags: SilTags, isPart: Bool, driver: SilDriver? = nil
+    _ module: SilModule, _ tags: SilTags, isPart: Bool, driver: SilDriver? = nil,
+    subject: SilSubject? = nil
   ) throws -> SilModel {
     func make(_ rung: SilRung, isDeferring: Bool) throws -> SilModel {
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
         rung: rung, isDeferring: isDeferring, isPart: isPart, trace: isPart ? nil : trace,
-        abstractPrograms: abstractPrograms)
+        abstractPrograms: abstractPrograms, subject: subject)
       if model.canNarrow, trace == nil,
         let next = model.isScheduled && rung == .all ? .few : rung.next
       {
@@ -101,7 +102,14 @@ func compileSilGroups(
     return try make(.all, isDeferring: true)
   }
   var program: SilModule
-  do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {
+  let givenText = Set(build.sources) == Set(paths) ? nil : texts.joined(separator: "\n")
+  func emitGiven(_ build: SilBuild) throws -> SilModule {
+    var module = try emitSil(build, in: directory)
+    module.givenText = givenText
+    module.sourceText = texts.joined(separator: "\n")
+    return module
+  }
+  do { program = try emitGiven(build) } catch let error as SilCompileError {
     throw error.asSilError
   }
   /// Compiles the program again together with code that makes the compiler write what was missing.
@@ -111,7 +119,7 @@ func compileSilGroups(
     var extended = SilBuild(
       module: build.module, sources: build.sources + [file.path], flags: build.flags)
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
-    return try emitSil(extended, in: directory)
+    return try emitGiven(extended)
   }
   // Without a call, the compiler can write only the memberwise init of an abstract state, and then
   // every value would be a first one.
@@ -124,9 +132,12 @@ func compileSilGroups(
     } catch is SilCompileError { continue }
   }
   let compiled = program
-  func makeModel(_ tags: SilTags, isPart: Bool) throws -> SilModel {
+  func makeModel(
+    _ tags: SilTags, isPart: Bool, subject: SilSubject? = nil
+  ) throws -> SilModel {
     var program = compiled
-    if tags.initial.isEmpty, let state = stateType(program, rules: tags.stateRules),
+    let state = subject == nil ? stateType(program, rules: tags.stateRules) : subject?.type
+    if tags.initial.isEmpty, let state,
       var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
     {
       let file = "TlaSwiftDriver.swift"
@@ -134,16 +145,15 @@ func compileSilGroups(
         do {
           return try makeModel(
             try emit(adding: driver.source + abstractInits, name: file), tags, isPart: isPart,
-            driver: driver)
+            driver: driver, subject: subject)
         } catch let error as SilCompileError {
           guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
         }
       }
     }
     var generic = SilGenericCalls(
-      program,
-      state: stateType(program, rules: tags.stateRules).map { String($0.prefix { $0 != "<" }) },
-      isPublicOnly: tags.isPublicOnly)
+      program, state: state.map { String($0.prefix { $0 != "<" }) }, isPublicOnly: tags.isPublicOnly
+    )
     while !generic.isEmpty {
       do {
         program = try emit(adding: generic.source + abstractInits, name: SilGenericCalls.file)
@@ -152,7 +162,7 @@ func compileSilGroups(
     }
     program = generic.name(in: program)
     do {
-      return try makeModel(program, tags, isPart: isPart)
+      return try makeModel(program, tags, isPart: isPart, subject: subject)
     } catch let missing as SilMissingInit {
       let module: SilModule
       do {
@@ -164,24 +174,109 @@ func compileSilGroups(
         throw SilError(description: "\(missing.type) has no init that takes no arguments")
       }
       do {
-        return try makeModel(generic.name(in: module), tags, isPart: isPart)
+        return try makeModel(generic.name(in: module), tags, isPart: isPart, subject: subject)
       } catch is SilMissingInit {
         throw SilError(description: "found no init for \(missing.type)")
       }
     }
   }
-  let groups = groupRules(program, tags)
-  guard groups.count > 1 else { return [try makeModel(tags, isPart: false)] }
-  let models = try groups.map { group in
-    var model = try makeModel(tags.only(group), isPart: true)
-    model.group = group
-    return model
+  guard tags.rules.isEmpty, tags.linearizable == nil, tags.initial.isEmpty else {
+    return try nameUncalled(checkGroups(), SilSubjects(program, isPublicOnly: tags.isPublicOnly))
   }
-  let unused = models.dropFirst().reduce(models[0].unusedTags) { $0.intersection($1.unusedTags) }
-  if let name = unused.min() {
-    throw SilError(description: "the tagged \(name) must identify one action or init of the state")
+  for name in tags.bounds.keys.sorted() {
+    let tagged = callableFunctions(program).filter {
+      (silInitKey($0.name) ?? SilTranslator.identifier($0.name)) == name
+    }
+    guard tagged.count == 1 else {
+      throw SilError(
+        description: "the tagged \(name) must be one function that code outside can call")
+    }
   }
+  let subjects = SilSubjects(program, isPublicOnly: tags.isPublicOnly, findsOtherCode: true)
+  return try combineSubjects(subjects) {
+    try makeModel(tags, isPart: subjects.all.count > 1, subject: $0)
+  }
+
+  func checkGroups() throws -> [SilModel] {
+    let groups = groupRules(program, tags)
+    guard groups.count > 1 else { return [try makeModel(tags, isPart: false)] }
+    let models = try groups.map { group in
+      var part = tags.only(group)
+      part.hasGlobalCheck = group.state != .globals && groups.contains { $0.state == .globals }
+      var model = try makeModel(part, isPart: true)
+      model.group = group
+      return model
+    }
+    let unused = models.dropFirst().reduce(models[0].unusedTags) {
+      $0.intersection($1.unusedTags)
+    }
+    if let name = unused.min() {
+      throw SilError(
+        description: "the tagged \(name) must identify one action or init of the state")
+    }
+    return models
+  }
+}
+
+/// Says which loop invariants none of the checks of a file tests.
+private func nameUntestedLoops(_ models: [SilModel]) -> [SilModel] {
+  guard models.count > 1 else { return models }
+  let untested = models.dropFirst().reduce(models[0].untestedLoops) {
+    $0.intersection($1.untestedLoops)
+  }
+  var models = models
+  models[0].fileNotes += describeUntestedLoops(untested)
   return models
+}
+
+/// Says which functions no rule is about, because the checks of the rules don't call them.
+private func nameUncalled(_ models: [SilModel], _ subjects: SilSubjects) -> [SilModel] {
+  var models = nameUntestedLoops(models)
+  let considered = models.reduce(into: Set<String>()) { $0.formUnion($1.considered) }
+  let states = Set(models.compactMap(\.state).map(silWithoutArguments))
+  var names = (subjects.globals + subjects.plain).map(\.name)
+    .filter { !considered.contains(silPlainName($0)) }
+    .map { $0.replacingOccurrences(of: ".getter", with: "") }
+  for type in subjects.types.map(silWithoutArguments) where !states.contains(type) {
+    let checked = (subjects.subclasses[type] ?? []).filter(states.contains)
+    names.append(
+      "the functions of \(type)"
+        + (checked.isEmpty ? "" : " on an object that isn't a \(checked.joined(separator: " or "))")
+    )
+  }
+  guard !names.isEmpty else { return models }
+  models[0].fileNotes.append(
+    "not called, because no rule is about what they use: \(names.joined(separator: ", "))")
+  return models
+}
+
+/// Checks each subject of a file without rules on its own, and says which can't be checked.
+private func combineSubjects(
+  _ subjects: SilSubjects, _ compile: (SilSubject) throws -> SilModel
+) throws -> [SilModel] {
+  var models: [SilModel] = []
+  var refused: [String] = []
+  for subject in subjects.all {
+    do { models.append(try compile(subject)) } catch let error as SilError {
+      let family = subject.type.flatMap { subjects.subclasses[$0] } ?? []
+      let title = ([subject.title] + family).joined(separator: ", ")
+      refused.append("\(title): \(error.description)")
+    }
+  }
+  let considered = models.reduce(into: Set<String>()) { $0.formUnion($1.considered) }
+  refused += subjects.leftOut.filter { code in code.name.map(considered.contains) != true }.map(
+    \.text)
+  guard !models.isEmpty else {
+    let reason =
+      refused.isEmpty
+      ? "it has no function that code outside can call" : refused.joined(separator: "; ")
+    throw SilError(
+      description:
+        "no rule to check, and no crash to look for: \(reason). Put /// @always above a function that returns Bool"
+    )
+  }
+  models[0].notes += refused.map { "NOT COVERED by this result: \($0)" }
+  return nameUntestedLoops(models)
 }
 
 /// What the compiler said about a program that it refused.

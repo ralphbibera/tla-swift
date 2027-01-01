@@ -18,7 +18,7 @@ final class SilSoundnessTests: XCTestCase {
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-    let result = try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
+    let result = try checkSilSearch(options, model: model, check: parallelCheck, bounded: { _ in })
     return (result, model.notes.joined(separator: "\n"))
   }
 

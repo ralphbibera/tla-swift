@@ -41,7 +41,7 @@ final class SilWriterTests: XCTestCase {
     options.allowsWideIntegers = true
     options.loadModule = { model.modules[$0] }
     let result = try checkSilSearch(
-      options, narrowed: model.narrowed.first, check: parallelCheck, bounded: { _ in })
+      options, model: model, check: parallelCheck, bounded: { _ in })
     if result.violation != nil { return .found }
     XCTAssertEqual(result.status, .success, "\(name): \(result.failure?.message ?? "")")
     let isNamed = model.notes.contains { $0.hasPrefix("NOT COVERED") && $0.contains(name) }

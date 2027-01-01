@@ -15,7 +15,7 @@ final class SilArgumentTests: XCTestCase {
     let start = "NOT COVERED by this result: "
     return (
       try checkSilSearch(
-        options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
+        options, model: model, check: parallelCheck,
         bounded: { _ in }),
       model.notes.filter { $0.hasPrefix(start) }.map { String($0.dropFirst(start.count)) }
     )

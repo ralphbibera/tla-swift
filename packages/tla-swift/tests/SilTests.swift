@@ -726,7 +726,7 @@ final class SilTests: XCTestCase {
     options.loadModule = { model.modules[$0] }
     var notes: [String] = []
     let result = try checkSilSearch(
-      options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
+      options, model: model, check: parallelCheck,
       isRestarting: { next, _ in notes = next.notes }, bounded: { _ in })
     XCTAssertEqual(result.status, .success)
     XCTAssertTrue(

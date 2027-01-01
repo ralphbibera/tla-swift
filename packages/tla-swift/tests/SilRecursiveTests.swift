@@ -16,7 +16,7 @@ final class SilRecursiveTests: XCTestCase {
     options.allowsWideIntegers = true
     options.loadModule = { model.modules[$0] }
     let result = try checkSilSearch(
-      options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
+      options, model: model, check: parallelCheck,
       bounded: { _ in })
     return (result, model.notes)
   }

@@ -24,7 +24,6 @@ struct SilGenericCalls {
   private var outcomes: [String: Outcome] = [:]
 
   init(_ module: SilModule, state: String?, isPublicOnly: Bool) {
-    let isObject = state.flatMap { module.nominals[$0] }?.kind == .object
     for function in callableFunctions(module)
     where isGeneric(function) && initializedType(function.name) == nil {
       let isStatic = function.name.hasPrefix("static ")
@@ -35,11 +34,7 @@ struct SilGenericCalls {
       else { continue }
       let owner = name[..<paren].lastIndex(of: ".").map { String(name[..<$0]) } ?? ""
       let isMethod = !owner.isEmpty && !isStatic
-      let isOnState =
-        isMethod && owner == state
-        && silParameters(function).last.map {
-          $0.isInout || isObject
-        } == true
+      let isOnState = isMethod && owner == state
       guard isOnState || (state == nil && owner.isEmpty) else { continue }
       let clause = SilGenericClause(function.type)
       let choices = clause.choices(in: module)

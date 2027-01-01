@@ -47,8 +47,7 @@ public enum TLA {
     let swift: Swift?
     var isSwift: Bool { swift != nil }
     let externalModules: [String: String]
-    let narrowed: SilModel?
-    let strict: SilModel?
+    let model: SilModel?
     /// The same program for the rules about each other state.
     var others: [CompiledSpec] = []
 
@@ -59,8 +58,7 @@ public enum TLA {
       fileName: String,
       swift: Swift?,
       externalModules: [String: String] = [:],
-      narrowed: SilModel? = nil,
-      strict: SilModel? = nil
+      model: SilModel? = nil
     ) {
       self.name = name
       self.source = source
@@ -68,8 +66,7 @@ public enum TLA {
       self.fileName = fileName
       self.swift = swift
       self.externalModules = externalModules
-      self.narrowed = narrowed
-      self.strict = strict
+      self.model = model
     }
   }
 
@@ -307,8 +304,7 @@ public enum TLA {
     let specs = models.map { model in
       CompiledSpec(
         name: "Program", source: model.module, config: model.config, fileName: fileName,
-        swift: swift, externalModules: model.modules, narrowed: model.narrowed.first,
-        strict: model.strict.first)
+        swift: swift, externalModules: model.modules, model: model)
     }
     var spec = specs[0]
     spec.others = Array(specs.dropFirst())
@@ -383,6 +379,7 @@ public enum TLA {
   // Single-threaded engine checks share process-global registries when isEngineMultiThreaded() is false.
   private static let apiCheckLock = NSLock()
 
+  /// Checks each state of a Swift file in turn, and stops at the first failure.
   public static func check(
     _ spec: CompiledSpec, options: CheckOptions = CheckOptions()
   ) -> CheckResult {
@@ -533,7 +530,7 @@ private func engineCheck(
   checkOptions.allowsWideIntegers = spec.isSwift
   if spec.isSwift {
     return try checkSilSearch(
-      checkOptions, narrowed: spec.narrowed, strict: spec.strict,
+      checkOptions, model: spec.model,
       check: { try checkSequentially($0, clock.now(), clock) },
       bounded: { _ in })
   }

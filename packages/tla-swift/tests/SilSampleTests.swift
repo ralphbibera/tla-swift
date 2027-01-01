@@ -126,7 +126,7 @@ final class SilSampleTests: XCTestCase {
       options.loadModule = { model.modules[$0] }
       var narrowed: SilModel?
       let result = try checkSilSearch(
-        options, narrowed: model.narrowed.first, check: parallelCheck,
+        options, model: model, check: parallelCheck,
         isRestarting: { next, _ in narrowed = next }, bounded: { _ in })
       return (result, narrowed)
     }

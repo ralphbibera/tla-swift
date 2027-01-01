@@ -264,20 +264,23 @@ func listValues(
     config: .text("INIT Init\nNEXT Next\n" + constants))
   options.allowsWideIntegers = true
   options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-  let prepared = try prepareSearch(options, getCheckerConfigStrings(0))
-  return try sets.indices.map { index in
-    let set = try evaluate(
-      createIdentifier(getRootKey("SilListed\(index)", prepared.environment)),
-      Context(environment: prepared.environment, scope: nil, state: nil, next: nil))
-    if case .object(let object) = set, object.kind == .interval {
-      return try formatValue(set).replacingOccurrences(of: "..", with: "...")
+  // Preparing the module runs its constants, and one of them can recurse without an end.
+  return try withLargeStack {
+    let prepared = try prepareSearch(options, getCheckerConfigStrings(0))
+    return try sets.indices.map { index in
+      let set = try evaluate(
+        createIdentifier(getRootKey("SilListed\(index)", prepared.environment)),
+        Context(environment: prepared.environment, scope: nil, state: nil, next: nil))
+      if case .object(let object) = set, object.kind == .interval {
+        return try formatValue(set).replacingOccurrences(of: "..", with: "...")
+      }
+      let values = try toFiniteSet(set).elements.map { value -> String in
+        if case .boolean(let isTrue) = value { return isTrue ? "true" : "false" }
+        return try view.format(view.resolve(value, index < types.count ? types[index] : "", nil))
+      }
+      let shown = values.prefix(limit).joined(separator: ", ")
+      return values.count > limit ? "\(shown) and \(values.count - limit) more" : shown
     }
-    let values = try toFiniteSet(set).elements.map { value -> String in
-      if case .boolean(let isTrue) = value { return isTrue ? "true" : "false" }
-      return try view.format(view.resolve(value, index < types.count ? types[index] : "", nil))
-    }
-    let shown = values.prefix(limit).joined(separator: ", ")
-    return values.count > limit ? "\(shown) and \(values.count - limit) more" : shown
   }
 }
 

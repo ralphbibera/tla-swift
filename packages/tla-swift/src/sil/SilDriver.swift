@@ -39,7 +39,6 @@ struct SilDriver {
     guard let generics = module.nominals[base]?.generics, generics.count == arguments.count else {
       return nil
     }
-    let holdsObjects = module.nominals.canHoldObjects(state)
     let isObject = module.nominals[state]?.kind == .object
     head =
       "extension \(base) where "
@@ -59,9 +58,7 @@ struct SilDriver {
       let isStatic = declaration.text.split(separator: " ").contains("static")
       let result = String(parts.result.dropFirst(4).prefix { $0 != "<" && $0 != "?" })
       let isReturningState = result == base || result == "Self"
-      guard
-        parts.isMutating || parts.name == "init" || isReturningState || (holdsObjects && !isStatic)
-      else { continue }
+      guard !isStatic || isReturningState else { continue }
       let target =
         "\(isStatic ? "static " : "")\(base).\(parts.name)(\(parts.labels.map { "\($0):" }.joined()))"
       let number = calls.count + 1
@@ -91,6 +88,18 @@ struct SilDriver {
             text: "@discardableResult \(modifier)func \(name)\(parts.parameters)\(parts.effects)"
               + "\(parts.result) { \(parts.attempt)self.\(parts.name)(\(parts.arguments)) }"))
       }
+    }
+    for getter in module.getters where getter.owner == base && !getter.isPrivate {
+      guard !isPublicOnly || getter.isPublic, let parts = SilSignature(getter.text),
+        !getter.text.split(separator: " ").contains("static")
+      else { continue }
+      let number = calls.count + 1
+      let access = parts.name == "subscript" ? "[\(parts.arguments)]" : ".\(parts.name)"
+      calls.append(
+        Call(
+          name: "tlaSwiftCallRead\(number)", target: "\(base).\(parts.name).getter",
+          text: "func tlaSwiftCallRead\(number)\(parts.parameters)\(parts.result) { self\(access) }"
+        ))
     }
   }
 

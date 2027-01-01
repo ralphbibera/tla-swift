@@ -92,6 +92,8 @@ struct SilTags {
   var rules: [String] = []
   /// Rules about another state, which this check doesn't call.
   var otherRules: Set<String> = []
+  /// Whether another check is about the global variables, and so calls every top-level function.
+  var hasGlobalCheck = false
   var properties: [String: SilRule] = [:]
   var fairness: [String: String] = [:]
   var bounds: [String: [(index: Int?, bound: SilBound)]] = [:]
@@ -298,7 +300,7 @@ let silSearchLimit = "global search exceeded 10000 distinct states"
 /// its rules first to find that out, and then up to the first violation, so that one past the limit on
 /// the calls isn't lost.
 func checkSilSearch(
-  _ options: CheckOptions, narrowed: SilModel? = nil, strict: SilModel? = nil,
+  _ options: CheckOptions, model: SilModel? = nil,
   check: (CheckOptions) throws -> CheckResult,
   isRestarting: (SilModel, String) throws -> Void = { _, _ in }, bounded: (String) throws -> Void
 ) throws -> CheckResult {
@@ -310,8 +312,9 @@ func checkSilSearch(
     try report?(progress)
   }
   var deep: ViolationProgress?
-  func search() throws -> CheckResult {
-    if options.isContinued == true, case .text(let config) = options.config {
+  var isBounded = false
+  func searchOnce() throws -> CheckResult {
+    if options.isContinued == true, !isBounded, case .text(let config) = options.config {
       var silent = options.silenced
       let lines = config.components(separatedBy: "\n")
       silent.config = .text(
@@ -330,14 +333,59 @@ func checkSilSearch(
     }
     return try checkReachesStates(options, check)
   }
+  var current = model
+  var overflow: (any Error)?
+  func search() throws -> CheckResult {
+    do { return try searchOnce() } catch
+      where isStackOverflow(error) || error is TlaStackOverflowError
+    {
+      // Outside of a state this is an error, not a result.
+      overflow = error
+      let failure = EvaluationFailure(
+        code: MessageCode.general, message: silEndlessMessage, toolMessage: silEndlessMessage,
+        trace: [], exitCode: ExitStatus.error)
+      return CheckResult(
+        status: .error, failure: failure, generatedStates: 0, distinctStates: 0, queuedStates: 0,
+        depth: 0)
+    }
+  }
+  func limitCalls(_ config: String) -> String {
+    isBounded
+      ? config.replacingOccurrences(
+        of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls") : config
+  }
   var result = try search()
-  var (narrowed, strict) = (narrowed, strict)
-  while let message = result.failure?.message {
+  while let message = result.crashMessage {
     let next: SilModel
-    if message.contains(silSampleMessage), let narrowed {
+    if message.contains(silSampleMessage), let narrowed = current?.narrowed.first {
       next = narrowed
       try isRestarting(next, "with fewer values: \(silSampleMessage)")
-    } else if let reached = message.range(of: silReachedMessage), let strict {
+    } else if message.contains(silSearchLimit), !isBounded,
+      case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
+    {
+      isBounded = true
+      let replacement = limitCalls(config)
+      options.config = .text(replacement)
+      try bounded(replacement)
+      result = try search()
+      continue
+    } else if message.contains(silSampleMessage) || message.contains(silSearchLimit) {
+      break
+    } else if let model = current,
+      let found = try findFailedCall(options, result, among: model.calls),
+      isFinding(message) || found.call.reader != nil
+    {
+      guard !isFinding(message), let reader = found.call.reader else {
+        result.nameCrash(found.text)
+        break
+      }
+      let reason = describeLimit(message, in: found.call.name)
+      next = model.removing(reader, found.call, because: reason)
+      if next.module == model.module { break }
+      overflow = nil
+      try isRestarting(next, "with fewer functions: \(found.text) can't be followed: \(reason)")
+    } else if let reached = message.range(of: silReachedMessage), let strict = current?.strict.first
+    {
       next = strict
       let reason = message[reached.upperBound...].prefix { $0 != "\"" && $0 != "\n" }
       try isRestarting(next, "with fewer functions: a call reached \(reason)")
@@ -346,21 +394,13 @@ func checkSilSearch(
     }
     let loadModule = options.loadModule
     options.source = .text(next.module)
-    options.config = .text(next.config)
+    options.config = .text(limitCalls(next.config))
     options.programView = next.view
     options.loadModule = { $0 == "Program" ? next.module : try loadModule?($0) }
+    current = next
     result = try search()
-    (narrowed, strict) = (next.narrowed.first, next.strict.first)
   }
-  if result.failure?.message.contains(silSearchLimit) == true,
-    case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
-  {
-    let replacement = config.replacingOccurrences(
-      of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
-    options.config = .text(replacement)
-    try bounded(replacement)
-    result = try checkReachesStates(options, check)
-  }
+  if let overflow { throw overflow }
   if reported == nil, result.status == .success, let deep {
     reported = deep
   }
@@ -370,6 +410,21 @@ func checkSilSearch(
     result.violation = reported.violation
   }
   return result
+}
+
+private let silEndlessMessage = "its calls nest too deeply, as in a recursion without an end"
+
+/// What stopped the checker in a function, without the words around it.
+private func describeLimit(_ message: String, in function: String) -> String {
+  if message.contains("StackOverflowError") { return silEndlessMessage }
+  let quoted = message.split(separator: "\n").last { $0.hasPrefix("\"") }
+  var text =
+    quoted.map { String($0.dropFirst().dropLast()) } ?? String(message.prefix { $0 != "\n" })
+  if text.hasPrefix(silReachedMessage) { text.removeFirst(silReachedMessage.count) }
+  if text.hasPrefix(function), let end = text.range(of: ": ") {
+    text.removeSubrange(..<end.upperBound)
+  }
+  return text
 }
 
 private func checkReachesStates(

@@ -1,0 +1,592 @@
+import Foundation
+
+/// What a run without a rule looks at. Each one is checked on its own.
+enum SilSubject: Equatable {
+  case globals
+  case type(String)
+  case functions
+
+  var type: String? {
+    if case .type(let name) = self { return name }
+    return nil
+  }
+
+  /// A folder name for the files of this subject.
+  var folder: String {
+    switch self {
+    case .globals: return "Globals"
+    case .type(let name): return SilTranslator.identifier(silWithoutArguments(name))
+    case .functions: return "Functions"
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .globals: return "global variables"
+    case .type(let name): return name
+    case .functions: return "functions without state"
+    }
+  }
+}
+
+/// Whether the message says what is wrong with the program, and not what the checker can't follow.
+func isFinding(_ message: String) -> Bool {
+  guard let text = silBetween(message + "\n", "the second argument was:\n\"", "\n") else {
+    return false
+  }
+  return !text.hasPrefix("tla-swift can't") && !text.hasPrefix("the trace has no")
+}
+
+func describeUntestedLoops(_ names: Set<String>) -> [String] {
+  names.sorted().map {
+    "NOT COVERED by this result: the @loopInvariant \($0), because no call reaches its loop"
+  }
+}
+
+/// A getter that only passes a stored value on, or that the compiler wrote for an actor.
+func isStoredGetter(_ function: SilFunction, in module: SilModule) -> Bool {
+  guard function.name.hasSuffix(".getter") else { return false }
+  if function.name.hasSuffix(".unownedExecutor.getter") { return true }
+  let path = String(function.name.dropLast(7))
+  if module.globals.contains(where: { $0.name == path }) { return true }
+  guard let dot = path.lastIndex(of: ".") else { return false }
+  let field = path[path.index(after: dot)...]
+  return module.nominals[String(path[..<dot])]?.fields.contains { $0.name == field } == true
+}
+
+private func computedGetters(_ module: SilModule) -> [SilFunction] {
+  module.order.compactMap { module.functions[$0] }.filter { function in
+    !function.isPrivate && !function.isForeign && !function.isLibrary
+      && !isSilCopy(function.symbol) && function.name.hasSuffix(".getter")
+      && !function.name.hasPrefix("key path ") && !function.name.hasPrefix("protocol witness ")
+      && !function.name.contains(".$") && !module.isMadeForObservation(function)
+      && !isStoredGetter(function, in: module)
+  }
+}
+
+/// The name of a function without what differs between the calls of a generic one.
+func silPlainName(_ name: String) -> String {
+  var plain = silWithoutArguments(name)
+  if silGenericTypes(name) != nil, let end = plain.firstIndex(of: ")") {
+    plain = String(plain[...end])
+  }
+  return plain.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+}
+
+/// The type whose method, getter or init this is, without its arguments.
+private func owner(_ function: SilFunction) -> String? {
+  let name = silWithoutArguments(function.name)
+  let path = name.hasPrefix("static ") ? name.dropFirst(7) : name[...]
+  let parts = path.prefix { $0 != "(" }.split(separator: ".")
+  let count = function.name.hasSuffix(".getter") ? 2 : 1
+  return parts.count > count ? parts.dropLast(count).joined(separator: ".") : nil
+}
+
+/// Functions, methods and getters that code outside can call, in the files that the user gave.
+private func offered(_ module: SilModule, isPublicOnly: Bool) -> [SilFunction] {
+  let defaults = module.order.compactMap { module.functions[$0] }.filter {
+    $0.name.hasPrefix("default argument ") && !$0.isPrivate && !$0.isLibrary && !$0.isForeign
+  }
+  return (callableFunctions(module) + computedGetters(module) + defaults).filter { function in
+    // The compiler wrote these for an enum with raw values.
+    if function.name.hasSuffix(".rawValue.getter") || function.name.hasSuffix(".init(rawValue:)"),
+      !module.sourceText.contains("var rawValue"), !module.sourceText.contains("init(rawValue")
+    {
+      return false
+    }
+    // `@Observable` gives each property such an init, for the inits of the class.
+    if function.name.hasSuffix(".init") { return false }
+    // The library calls these, with a hasher that has no value to try.
+    guard !function.name.hasSuffix(".hash(into:)"), !function.name.hasSuffix(".hashValue.getter")
+    else { return false }
+    let name = function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+    let plain = name.hasPrefix("static ") ? String(name.dropFirst(7)) : name
+    let isListed = [plain, "." + plain].contains {
+      module.publicNames.contains(silWithoutArguments($0))
+    }
+    if isPublicOnly, !isListed { return false }
+    return isGiven(function, in: module)
+  }
+}
+
+/// Whether the function is in a file that the user gave, when a package has more of them.
+private func isGiven(_ function: SilFunction, in module: SilModule) -> Bool {
+  guard let text = module.givenText else { return true }
+  func mentions(_ word: some StringProtocol) -> Bool {
+    text.range(of: "\\b\(word)\\b", options: .regularExpression) != nil
+  }
+  if let type = owner(function)?.split(separator: ".").last, !mentions(type) { return false }
+  let name = SilTranslator.identifier(
+    function.name.hasSuffix(".getter") ? String(function.name.dropLast(7)) : function.name)
+  return name == "f" || name.hasPrefix("__") || mentions(name)
+}
+
+/// Whether calls can change what the function reads. The objects of a global constant can change.
+func usesState(_ symbols: [String], in module: SilModule, _ memory: SilTranslator) -> Bool {
+  usesVariables(findReachable(symbols, in: module))
+    || symbols.contains { memory.usesGlobals($0) && memory.usesHeap($0) }
+}
+
+/// The functions that a run without a rule calls, by what they belong to.
+struct SilSubjects {
+  private(set) var types: [String] = []
+  /// The classes that inherit from each of the types.
+  private(set) var subclasses: [String: [String]] = [:]
+  /// What no call reaches, with the reason.
+  private(set) var leftOut: [SilUncalledCode] = []
+  /// Top-level and static functions that use global variables.
+  private(set) var globals: [SilFunction] = []
+  /// Functions whose result depends only on their arguments.
+  private(set) var plain: [SilFunction] = []
+
+  init(_ module: SilModule, isPublicOnly: Bool, findsOtherCode: Bool = false) {
+    let functions = offered(module, isPublicOnly: isPublicOnly)
+    let memory = SilTranslator(module)
+    func base(_ type: String) -> String { silWithoutArguments(type) }
+    func isOwn(_ type: String) -> Bool {
+      module.nominals[type].map { !$0.isForeign } == true
+    }
+    var names: Set<String> = []
+    if findsOtherCode { leftOut = findUncalled(module, functions) }
+    for function in functions {
+      let parameters = silParameters(function)
+      let isStatic = function.name.hasPrefix("static ")
+      var changed = parameters.filter(\.isInout).map { base($0.type) }
+      if !isStatic, let type = owner(function), isOwn(type) {
+        if parameters.last?.isInout == true { changed.append(type) }
+        if module.nominals[type]?.kind == .object { changed.append(type) }
+      }
+      for type in changed where isOwn(type) && names.insert(type).inserted {
+        let generics = module.nominals[type]?.generics ?? []
+        // Any type will do as long as the compiler accepts it.
+        types.append(
+          generics.isEmpty
+            ? type : "\(type)<\(generics.map { _ in "Int" }.joined(separator: ", "))>")
+      }
+    }
+    // The check of a class starts with an object of each subclass too.
+    for type in types where module.nominals[type]?.kind == .object {
+      let family = module.subclasses(type).dropFirst()
+      if !family.isEmpty { subclasses[type] = Array(family) }
+    }
+    let states = types
+    types = states.filter { type in
+      !module.superclasses(type).dropFirst().contains(where: states.contains)
+    }
+    for function in functions {
+      let parameters = silParameters(function)
+      let used = parameters.map { base($0.type) }.filter { !isSilMetatype($0) }
+      if let state = parameters.map(\.type).first(where: { names.contains(base($0)) }) {
+        let isMethod = owner(function) == base(state) && !function.name.hasPrefix("static ")
+        if !isMethod, state.contains("<"), !types.contains(state) || isGeneric(function) {
+          leftOut.append(
+            SilUncalledCode("a crash in \(function.name), which takes a \(state)"))
+        }
+        continue
+      }
+      if let made = initializedType(function.name) ?? classInit(function),
+        names.contains(base(made))
+      {
+        continue
+      }
+      let type = owner(function)
+      if let type, names.contains(type), !function.name.hasPrefix("static ") { continue }
+      if let type, names.contains(type), base(returnedType(function)) == type { continue }
+      if !usesState([function.symbol], in: module, memory) {
+        plain.append(function)
+      } else {
+        globals.append(function)
+      }
+    }
+  }
+
+  var all: [SilSubject] {
+    (globals.isEmpty ? [] : [.globals]) + types.map { .type($0) }
+      + (plain.isEmpty ? [] : [.functions])
+  }
+}
+
+/// Code that runs without a call of a function, or that only the library calls.
+struct SilUncalledCode {
+  let text: String
+  /// What a check lists in `considered` when it does run the code or names it.
+  let name: String?
+
+  init(_ text: String, name: String? = nil) { (self.text, self.name) = (text, name) }
+}
+
+private func findUncalled(_ module: SilModule, _ offered: [SilFunction]) -> [SilUncalledCode] {
+  let functions = module.order.compactMap { module.functions[$0] }
+  func mayCrash(_ function: SilFunction) -> Bool {
+    do { return try canCrash(function, in: module) } catch { return true }
+  }
+  var found: [SilUncalledCode] = []
+  for function in functions where !function.isPrivate && !function.isLibrary && !function.isForeign
+  {
+    if function.name.hasSuffix(".setter"), !function.name.contains(".$"),
+      !module.protectedSetters.contains(function.name), isGiven(function, in: module),
+      mayCrash(function)
+    {
+      found.append(
+        SilUncalledCode(
+          "a crash when code outside sets \(function.name.dropLast(7))",
+          name: silPlainName(function.name)))
+    }
+    // The compiler writes these too, and they look the same in its output.
+    if function.name.hasSuffix(".hash(into:)"), module.sourceText.contains("func hash(into") {
+      found.append(
+        SilUncalledCode("a crash in \(function.name), which takes a hasher of the library"))
+    }
+    if function.name.hasSuffix(".hashValue.getter"), module.sourceText.contains("var hashValue") {
+      found.append(SilUncalledCode("a crash in \(function.name.dropLast(7))"))
+    }
+  }
+  let used = globalSymbols(findReachable(offered.map(\.symbol), in: module))
+  for global in module.globals where !global.isPrivate && !global.name.isEmpty {
+    if global.type.contains(" -> ") {
+      found.append(SilUncalledCode("a crash in the closure that \(global.name) holds"))
+    }
+    let once = functions.first { function in
+      function.lines.contains { $0.hasPrefix("  alloc_global \(global.symbol) ") }
+    }
+    if let once, !used.contains(global.symbol), mayCrash(once) {
+      found.append(
+        SilUncalledCode("a crash in the first value of \(global.name)", name: once.symbol))
+    }
+  }
+  let start = "variable initialization expression of "
+  for function in functions where function.name.hasPrefix(start) {
+    let name = function.name.dropFirst(start.count)
+    let getter = functions.first { $0.name == "\(name).getter" }
+    if returnedType(function).contains(" -> "), getter?.isPrivate == false {
+      found.append(SilUncalledCode("a crash in the closure that \(name) holds"))
+    }
+  }
+  return found
+}
+
+private func classInit(_ function: SilFunction) -> String? {
+  function.name.range(of: ".__allocating_init(").map { String(function.name[..<$0.lowerBound]) }
+}
+
+/// Calls of functions that take all that they read, apart from global variables.
+func makeReaders(
+  _ functions: [SilFunction], in module: SilModule
+) -> (calls: [SilAction], leftOut: [(function: SilFunction, reason: String)]) {
+  var calls: [SilAction] = []
+  var leftOut: [(function: SilFunction, reason: String)] = []
+  for function in functions {
+    let types = silParameters(function)
+    if isGeneric(function) {
+      if let reason = module.genericRefusal(function) { leftOut.append((function, reason)) }
+    } else if types.contains(where: \.isInout) {
+      leftOut.append((function, "takes an inout parameter"))
+    } else {
+      calls.append(
+        SilAction(
+          function: function,
+          arguments: types.map {
+            isSilMetatype($0.type) ? .fixed(module.metatypeValue($0.type)) : .sampled($0.type)
+          }))
+    }
+  }
+  return (calls, leftOut)
+}
+
+/// Whether a call can end in a trap, or in code that the checker can't follow.
+func canCrash(_ function: SilFunction, in module: SilModule) throws -> Bool {
+  let probe = SilTranslator(module, isDeferring: true, probed: function.symbol)
+  _ = probe.operatorName(function.symbol)
+  try probe.translateReachable()
+  // A loop or a recursion can go on for ever.
+  return hasCycle(probe.definitions)
+    || probe.definitions.contains { $0.contains("SilTrap(") || $0.contains("Assert(") }
+}
+
+/// Whether one of the operators can use itself.
+private func hasCycle(_ definitions: [String]) -> Bool {
+  func words(_ text: String) -> [String] {
+    text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).map(String.init)
+  }
+  var used: [String: Set<String>] = [:]
+  for definition in definitions {
+    let all = words(definition)
+    if let name = all.first { used[name] = Set(all.dropFirst()) }
+  }
+  let known = Set(used.keys)
+  // Takes away the operators that use no other one, until only those in a cycle are left.
+  var left = used.mapValues { $0.intersection(known) }
+  while true {
+    let done = Set(left.filter { $0.value.isEmpty }.keys)
+    if done.isEmpty { return !left.isEmpty }
+    left = left.filter { !done.contains($0.key) }.mapValues { $0.subtracting(done) }
+  }
+}
+
+/// A call as Swift code, with `{1}` where the first argument that was tried goes.
+struct SilCallText {
+  let text: String
+  /// The types of the arguments that were tried.
+  var types: [String] = []
+}
+
+func describeCall(_ action: SilAction) -> SilCallText {
+  SilCallText(text: describeText(action), types: action.parameters.map(\.type))
+}
+
+private func describeText(_ action: SilAction) -> String {
+  let function = action.function
+  var name = function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+  if name.hasPrefix("static ") { name.removeFirst(7) }
+  if silGenericTypes(name) != nil, let end = name.firstIndex(of: ")") {
+    name = String(name[...end])
+  }
+  let isGetter = name.hasSuffix(".getter")
+  let isSetter = name.hasSuffix(".setter")
+  if isGetter || isSetter { name.removeLast(7) }
+  var values: [String] = []
+  for (argument, parameter) in zip(action.arguments, silParameters(function))
+  where !isSilMetatype(parameter.type) {
+    if case .sampled = argument {
+      let known = values.filter { $0.hasPrefix("{") }.count
+      values.append("{\(known + 1)}")
+    } else {
+      values.append("")
+    }
+  }
+  let suffix = action.holder.map { " on \($0)" } ?? ""
+  func onSelf(_ self: String) -> String { self.isEmpty ? suffix : " on \(self)" }
+  if isSetter, values.count == 2 { return "\(name) = \(values[0])\(onSelf(values[1]))" }
+  if name.hasSuffix(".subscript"), !values.isEmpty {
+    let list = values.dropLast().joined(separator: ", ")
+    return "\(name.dropLast(10))[\(list)]\(onSelf(values[values.count - 1]))"
+  }
+  var list = name
+  var labels: [Substring] = []
+  if !isGetter, let open = name.firstIndex(of: "("), name.hasSuffix(")") {
+    list = String(name[..<open])
+    labels = name[name.index(after: open)...].dropLast().split(separator: ":")
+  }
+  let isMethod = values.count == labels.count + 1
+  // SIL passes each part of a tuple alone.
+  guard isMethod || values.count == labels.count else {
+    let given = values.filter { !$0.isEmpty }.joined(separator: ", ")
+    return given.isEmpty ? "\(name)\(suffix)" : "\(name)\(suffix) with \(given)"
+  }
+  let arguments = zip(labels, values).map { label, value in
+    let shown = value.isEmpty ? "the state" : value
+    return label == "_" ? shown : "\(label): \(shown)"
+  }
+  let call = isGetter ? list : "\(list)(\(arguments.joined(separator: ", ")))"
+  return call + (isMethod ? onSelf(values[values.count - 1]) : suffix)
+}
+
+/// What the check says about the functions that change nothing.
+func describeReaders(
+  _ called: [SilAction], safe: [SilAction],
+  leftOut: [(function: SilFunction, reason: String)], isStateless: Bool
+) -> [String] {
+  func list(_ actions: [SilAction]) -> String {
+    var seen: Set<String> = []
+    return actions.map { $0.label.replacingOccurrences(of: ".getter", with: "") }
+      .filter { seen.insert($0).inserted }.joined(separator: ", ")
+  }
+  var notes: [String] = []
+  if !called.isEmpty {
+    let place = isStateless ? "with each value tried" : "in every state"
+    notes.append("called \(place) to find a crash: \(list(called))")
+  }
+  if !safe.isEmpty { notes.append("not called because nothing in them can crash: \(list(safe))") }
+  for (function, reason) in leftOut {
+    let text = reason.hasPrefix(function.name) ? reason : "\(function.name) \(reason)"
+    notes.append("NOT COVERED by this result: a crash in a function that changes nothing: \(text)")
+  }
+  if !leftOut.isEmpty {
+    let count = Set(called.map(\.function.symbol)).count
+    let all = Set((called + safe).map(\.function.symbol)).count + leftOut.count
+    notes.append(
+      "tla-swift calls \(count) of the \(all) functions that change nothing: the lines above say why it calls none of the others"
+    )
+  }
+  return notes
+}
+
+/// A call in the module, which a second search can print before it makes it.
+struct SilSearchedCall {
+  let shown: SilCallText
+  /// The module text before the values are chosen, from there to the call, and the call.
+  let lead: String
+  let choice: String
+  let call: String
+  /// The variables that hold the arguments.
+  let names: [String]
+  /// Where `Next` chooses the values, if it does.
+  var step: String?
+  /// The operator of a function that changes nothing.
+  var reader: String?
+
+  /// The function without the arguments.
+  var name: String { String(shown.text.prefix { $0 != "(" && $0 != "[" }) }
+
+  fileprivate func mark(_ source: String, as index: Int) -> String {
+    let values = ([String(index)] + names).joined(separator: ", ")
+    let start = "PrintT(<<\(index)>>) /\\ "
+    let printed = "IF PrintT(<<\(values)>>) THEN \(call) ELSE [k |-> \"none\"]"
+    let marked = source.replacingOccurrences(
+      of: lead + choice + call, with: "\(lead)\(start)\(choice)\(printed)")
+    guard let step else { return marked }
+    return marked.replacingOccurrences(
+      of: "\n  \\/ \(step)\n", with: "\n  \\/ (\(start)\(step))\n")
+  }
+
+  fileprivate func fill(_ values: [String]) -> String {
+    guard values.count == names.count else { return "a value for \(name)" }
+    var filled = shown.text
+    for (index, value) in values.enumerated() {
+      filled = filled.replacingOccurrences(of: "{\(index + 1)}", with: value)
+    }
+    return filled
+  }
+}
+
+/// The calls of functions that change nothing. They have no next state, so they add none.
+struct SilReaderModel {
+  private(set) var definitions: [String] = []
+  /// What `Next` tries besides the actions.
+  private(set) var steps: [String] = []
+  private(set) var calls: [SilSearchedCall] = []
+
+  mutating func add(
+    _ action: SilAction, _ choice: SilSampleChoice, names: [String], preparation: String,
+    call: String,
+    isStateless: Bool, isGuarded: Bool
+  ) {
+    let name = "SilRead\(calls.count + 1)"
+    let lead = "\(name) ==\n  "
+    let choice = choice.quantify("\\E", names)
+    calls.append(
+      SilSearchedCall(
+        shown: describeCall(action), lead: lead, choice: "\(choice)\(preparation)LET done == ",
+        call: call,
+        names: names, reader: name))
+    definitions.append("\(lead)\(choice)\(preparation)LET done == \(call) IN done.k = \"none\"")
+    guard isStateless else {
+      steps.append(name)
+      return
+    }
+    definitions.append("ASSUME ~\(name)")
+    if isGuarded {
+      let advice =
+        "because a precondition forbids every value tried. Give it other values with @range or @values"
+      definitions.append(
+        "ASSUME (\(choice)\(preparation)\(call).k # \"skip\") \\/ PrintT(\"NOT COVERED by this result: \(action.label), \(advice)\")"
+      )
+    }
+  }
+}
+
+/// Finds the call that a search failed in, by making the calls of its last state again.
+func findFailedCall(
+  _ options: CheckOptions, _ result: CheckResult, among calls: [SilSearchedCall]
+) throws -> (call: SilSearchedCall, text: String)? {
+  guard case .text(var source) = options.source, case .text(var config) = options.config,
+    result.crashMessage?.contains("Evaluating invariant ") == false
+  else { return nil }
+  for (index, call) in calls.enumerated() { source = call.mark(source, as: index) }
+  if let state = result.failure?.trace.last?.state {
+    let values = try zip(state.names, state.values).map { "\($0.text) = \(try formatValue($1))" }
+    let end = "\n\n====\n"
+    source =
+      source.dropLast(end.count) + "\n\nSilFailed == \(values.joined(separator: " /\\ "))"
+      + "\n\nSilOnce == TLCGet(\"level\") < 2" + end
+    let constants = config.split(separator: "\n").filter { $0.hasPrefix("CONSTANT") }
+    config =
+      (constants + ["INIT SilFailed", "NEXT Next", "CONSTRAINT SilOnce", "CHECK_DEADLOCK FALSE"])
+      .joined(separator: "\n") + "\n"
+  }
+  var again = CheckOptions(source: .text(source), config: .text(config))
+  again.allowsWideIntegers = true
+  again.loadModule = options.loadModule
+  var last: String?
+  again.onPrint = { last = $0 }
+  do {
+    guard try parallelCheck(again).crashMessage != nil else { return nil }
+  } catch  where isStackOverflow(error) || error is TlaStackOverflowError {}
+  guard let last else { return nil }
+  let line = last.split(whereSeparator: \.isNewline)
+    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+  let parts = silSplit(
+    String(line.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces))
+  guard line.hasPrefix("<<"), let index = parts.first.flatMap({ Int($0) }),
+    calls.indices.contains(index)
+  else { return nil }
+  let values = try showArguments(Array(parts.dropFirst()), of: calls[index], options)
+  return (calls[index], calls[index].fill(values))
+}
+
+/// The arguments of a call as a trace shows them. The search prints them in TLA+.
+private func showArguments(
+  _ values: [String], of call: SilSearchedCall, _ options: CheckOptions
+) throws -> [String] {
+  guard let view = options.programView, case .text(let config) = options.config, !values.isEmpty
+  else { return values }
+  // The program stays out of it, because preparing it would run the code that failed.
+  let assigned = config.split(separator: "\n").filter { $0.hasPrefix("CONSTANT") }
+  let words = assigned.flatMap { $0.split(separator: " ") }
+  let constants = words.indices.dropLast().filter { words[$0 + 1] == "=" }.map { words[$0] }
+  var source = "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n"
+  if !constants.isEmpty { source += "CONSTANTS \(constants.joined(separator: ", "))\n" }
+  source += "VARIABLE silNothing\nInit == silNothing = 0\nNext == UNCHANGED silNothing\n"
+  source += "SilArguments == <<\(values.joined(separator: ", "))>>\n====\n"
+  var again = CheckOptions(
+    source: .text(source),
+    config: .text((assigned + ["INIT Init", "NEXT Next"]).joined(separator: "\n") + "\n"))
+  again.allowsWideIntegers = true
+  again.loadModule = options.loadModule
+  let prepared = try prepareSearch(again, getCheckerConfigStrings(0))
+  let list = try evaluate(
+    createIdentifier(getRootKey("SilArguments", prepared.environment)),
+    Context(environment: prepared.environment, scope: nil, state: nil, next: nil))
+  guard let items = try getSequenceElements(list), items.length == values.count else {
+    return values
+  }
+  return try (0..<items.length).map { index in
+    let type = index < call.shown.types.count ? call.shown.types[index] : ""
+    return try view.format(view.resolve(items[index], type, nil))
+  }
+}
+
+extension CheckResult {
+  /// Why an evaluation failed, in a state or in an assumption.
+  var crashMessage: String? {
+    failure?.message ?? (status == .assumptionViolation ? violation?.message : nil)
+  }
+
+  /// Says in the message which call crashed.
+  mutating func nameCrash(_ call: String) {
+    func add(_ text: String) -> String {
+      guard let end = text.range(of: "\"", options: .backwards) else { return text }
+      return text.replacingCharacters(in: end, with: " in \(call)\"")
+    }
+    if let failure {
+      self.failure?.message = add(failure.message)
+      self.failure?.toolMessage = add(failure.toolMessage)
+      // A crash in an init comes before the first state.
+      self.failure?.exitCode = ExitStatus.assertViolation
+    } else if let message = violation?.message {
+      violation?.message = add(message)
+    }
+  }
+}
+
+extension SilModel {
+  /// The same program without the calls of a function that the checker can't follow.
+  func removing(_ reader: String, _ call: SilSearchedCall, because reason: String) -> SilModel {
+    var model = self
+    model.module = module.replacingOccurrences(
+      of: "\n  \\/ \(reader)\n", with: "\n  \\/ FALSE\n"
+    ).replacingOccurrences(of: "\nASSUME ~\(reader)\n", with: "\n")
+    model.notes.append("NOT COVERED by this result: a crash in \(call.name): \(reason)")
+    return model
+  }
+}

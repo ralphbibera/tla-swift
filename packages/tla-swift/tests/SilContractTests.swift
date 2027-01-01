@@ -23,7 +23,7 @@ final class SilContractTests: XCTestCase {
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
-    return try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
+    return try checkSilSearch(options, model: model, check: parallelCheck, bounded: { _ in })
   }
 
   /// The first check that fails, or the one of the first state.

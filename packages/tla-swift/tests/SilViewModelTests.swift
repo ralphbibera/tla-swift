@@ -16,7 +16,7 @@ final class SilViewModelTests: XCTestCase {
     options.loadModule = { model.modules[$0] }
     return (
       try checkSilSearch(
-        options, narrowed: model.narrowed.first, strict: model.strict.first, check: parallelCheck,
+        options, model: model, check: parallelCheck,
         bounded: { _ in }), model.notes, model.module
     )
   }

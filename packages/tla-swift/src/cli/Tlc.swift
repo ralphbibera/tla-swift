@@ -594,15 +594,16 @@ private func checkSwift(
   if models.count > 1,
     args.observedTracePath != nil || dump != nil || !args.moduleOperators.isEmpty
   {
-    let titles = models.compactMap { $0.group?.title }.joined(separator: " and ")
+    let titles = models.compactMap(\.title).joined(separator: " and ")
     throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
   }
   var statuses: [Int] = []
   for (index, model) in models.enumerated() {
     var folder = directory
-    if let group = model.group {
-      writeStdout("\(index > 0 ? "\n" : "")Checking \(group.title): \(group.names)\n")
-      folder = directory.map { "\($0)/\(group.folder)" }
+    if models.count > 1, let title = model.title {
+      let rules = model.group.map { ": \($0.names)" } ?? ""
+      writeStdout("\(index > 0 ? "\n" : "")Checking \(title)\(rules)\n")
+      folder = directory.map { "\($0)/\(model.folder)" }
     }
     let check = {
       try checkModel(model, tlcDirname(paths[0]), directory: folder, args, dump, printer)
@@ -630,17 +631,18 @@ private func checkModel(
   try printStartupBanner(printer, args)
   return try runSwiftModule(
     "Program", (model.module, config),
-    notes: args.mode == .modelCheck
-      ? model.notes
-      : model.notes.map {
-        $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
-      },
+    notes: model.fileNotes
+      + (args.mode == .modelCheck
+        ? model.notes
+        : model.notes.map {
+          $0.hasPrefix("search:") ? "search: random runs, which can miss reachable states" : $0
+        }),
     modules: model.modules, view: model.view, frame: model.frame,
     sourceDirectory, args, dump, printer
   ) { options, clock in
     var current = model
     return try checkSilSearch(
-      options, narrowed: model.narrowed.first, strict: model.strict.first,
+      options, model: model,
       check: { try parallelCheckWithClock($0, clock) },
       isRestarting: { next, reason in
         writeStdout("tla-swift starts again \(reason)\n")

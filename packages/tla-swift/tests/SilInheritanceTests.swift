@@ -15,7 +15,7 @@ final class SilInheritanceTests: XCTestCase {
       options.loadModule = { one.modules[$0] }
       var last = one
       let result = try checkSilSearch(
-        options, narrowed: one.narrowed.first, strict: one.strict.first, check: parallelCheck,
+        options, model: one, check: parallelCheck,
         isRestarting: { next, _ in last = next },
         bounded: { _ in })
       if result.status != .success { return (result, last.notes) }

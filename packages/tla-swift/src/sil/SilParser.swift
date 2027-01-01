@@ -154,6 +154,8 @@ struct SilModule {
   /// The classes and protocols that each type names after its colon, also in extensions.
   var parents: [String: Set<String>] = [:]
   var declarations: [SilDeclaration] = []
+  /// The computed properties and subscripts, written as functions that take nothing or the index.
+  var getters: [SilDeclaration] = []
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
   var imports: [String] = []
@@ -181,6 +183,10 @@ struct SilModule {
   var protectedGlobals: Set<String> = []
   /// Types that more than one declaration has the name of.
   var repeatedTypes: Set<String> = []
+  /// The code that the user gave, when it is only a part of the module.
+  var givenText: String?
+  /// The code of the files that the user gave.
+  var sourceText = ""
 }
 
 /// The names in a clause such as `<Key : Hashable, Value>`.
@@ -226,6 +232,25 @@ func declaredName(_ line: String) -> String? {
     $0.prefix { $0 != ":" && $0 != " " } + ":"
   }
   return name + "(" + labels.joined() + ")"
+}
+
+/// `var last: E { get }` as `func last() -> E`, and a subscript as `func subscript(_ i: Int) -> E`.
+private func declaredGetter(_ line: String) -> String? {
+  guard let body = line.range(of: " { get", options: .backwards), !line.contains("@_hasStorage")
+  else { return nil }
+  let text = line[..<body.lowerBound]
+  if let start = text.range(of: "var "), let colon = text.range(of: ": ") {
+    return "\(text[..<start.lowerBound])func \(text[start.upperBound..<colon.lowerBound])() -> "
+      + text[colon.upperBound...]
+  }
+  guard let start = text.range(of: "subscript("),
+    let close = findClosing(text.index(before: start.upperBound), in: String(text))
+  else { return nil }
+  let parameters = silSplit(String(text[start.upperBound..<close])).map { parameter in
+    parameter.prefix { $0 != ":" }.contains(" ") ? parameter : "_ \(parameter)"
+  }
+  return
+    "\(text[..<start.lowerBound])func subscript(\(parameters.joined(separator: ", ")))\(text[text.index(after: close)...])"
 }
 
 /// The numbers of the `%n` values in a piece of SIL, in order.
@@ -563,6 +588,8 @@ func parseSil(_ text: String) throws -> SilModule {
       if let property = line.range(of: "var ") ?? line.range(of: "let ") {
         let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }
         module.publicNames.insert("\(owner).\(name).getter")
+      } else if line.contains("subscript(") {
+        module.publicNames.insert("\(owner).subscript.getter")
       }
       if !words.contains(where: { $0.hasSuffix("(set)") }) {
         if let property = line.range(of: "var ") {
@@ -671,6 +698,9 @@ func parseSil(_ text: String) throws -> SilModule {
     let declaration = inheritsAccess ? extensionAccess + line : line
     if line.contains("func ") || line.contains("init") || line.contains("subscript(") {
       module.declarations.append(SilDeclaration(owner: owner, text: declaration))
+    }
+    if let getter = declaredGetter(declaration) {
+      module.getters.append(SilDeclaration(owner: owner, text: getter))
     }
     if declaration.split(separator: " ").contains("public"), let name = declaredName(declaration) {
       module.publicNames.insert(owner.isEmpty ? name : "\(owner).\(name)")

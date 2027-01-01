@@ -43,7 +43,7 @@ final class SilNoteTests: XCTestCase {
       Array(notes.dropFirst(3)),
       [
         "NOT COVERED by this result: Count.add<A>(_:) is generic in a way that is not translated yet",
-        "not called because they change nothing: Count.isLarge(_:)",
+        "not called because nothing in them can crash: Count.isLarge(_:)",
         "tla-swift calls 2 of the 3 functions that can make or change Count: the lines above say why it calls none of the others",
         "search: every order of up to 4 calls",
       ])
@@ -84,9 +84,8 @@ final class SilNoteTests: XCTestCase {
       notes.contains(
         "constraint: small. The search stops in states where it is false, which can hide a violation"
       ), "\(notes)")
-    XCTAssertThrowsError(try compile(global)) {
-      XCTAssertTrue("\($0)".contains("no rule to check"), "\($0)")
-    }
+    XCTAssertTrue(
+      try compile(global).notes.contains { $0.hasPrefix("rules: none, so only a crash") })
   }
 
   func testSearchLineDoesNotPromiseEveryState() throws {

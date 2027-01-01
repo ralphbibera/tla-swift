@@ -67,8 +67,10 @@ struct SilOtherPaths {
   var outside: [String] = []
   /// Deinits that change the state, which no check runs.
   var deinits: [SilFunction] = []
-  /// Functions of the state that change nothing.
-  var readers: [String] = []
+  /// Functions of the state that change nothing. They can still crash.
+  var readers: [SilAction] = []
+  /// Such functions that can't be called, with the reason.
+  var uncalledReaders: [(function: SilFunction, reason: String)] = []
 }
 
 func silParameters(_ function: SilFunction) -> [(type: String, isInout: Bool)] {
@@ -84,7 +86,7 @@ private func mentions(_ type: String, _ name: String) -> Bool {
 }
 
 /// An init that only sets up an object that its caller already made is not a call of its own.
-private func isInit(_ function: SilFunction, of type: String, in module: SilModule) -> Bool {
+func isInit(_ function: SilFunction, of type: String, in module: SilModule) -> Bool {
   if function.name.hasPrefix(type + ".__allocating_init") { return true }
   guard let made = initializedType(function.name) else { return false }
   return made == type || module.nominals[made]?.kind == .object
@@ -100,7 +102,7 @@ func writesObjects(_ function: SilFunction, in module: SilModule) -> Bool {
 }
 
 /// Whether code outside can change what later calls see by calling a function.
-private func acts(_ function: SilFunction, in module: SilModule) -> Bool {
+func acts(_ function: SilFunction, in module: SilModule) -> Bool {
   writesObjects(function, in: module) || module.canOverlap(function)
 }
 
@@ -180,6 +182,8 @@ func findOtherPaths(
         || mentions(result, stateName)
       {
         if let reason = module.genericRefusal(function) { paths.leftOut.append((function, reason)) }
+      } else if !places.isEmpty, let reason = module.genericRefusal(function) {
+        paths.uncalledReaders.append((function, reason))
       }
       continue
     }
@@ -200,9 +204,15 @@ func findOtherPaths(
     } else if !isChanging, holdsObjects, acts(function, in: module) {
       paths.actions += places.compactMap { call(function, types, $0) }
     }
-    let isAction = isChanging || isReturning || acts(function, in: module)
-    if !isAction, !places.isEmpty, !function.name.hasSuffix(".getter") {
-      paths.readers.append(function.name)
+    let isAction =
+      isChanging || isReturning || module.canOverlap(function)
+      || (holdsObjects && acts(function, in: module))
+    if !isAction, !places.isEmpty, !isStoredGetter(function, in: module) {
+      if types.contains(where: \.isInout) {
+        paths.uncalledReaders.append((function, "takes an inout parameter"))
+      } else {
+        paths.readers += places.compactMap { call(function, types, $0) }
+      }
     }
     if !isReturning, related.contains(where: { mentions(result, $0) }) {
       paths.leftOut.append((function, "returns a type that holds the state: \(result)"))
@@ -259,13 +269,17 @@ private func addHeldObjects(
         let types = silParameters(function)
         let receivers = module.receivers(of: function, under: field.type)
         guard !receivers.isEmpty, let last = types.last, last.type == module.classOf(function),
-          !isInit(function, of: last.type, in: module), acts(function, in: module)
+          !isInit(function, of: last.type, in: module), !isStoredGetter(function, in: module)
         else { continue }
         var action = SilAction(
           function: function,
           arguments: types.dropLast().map { .sampled($0.type) } + [.fixed(value)], holder: path)
         action.limit(to: receivers, of: module.subclasses(field.type), value)
-        paths.actions.append(action)
+        if acts(function, in: module) {
+          paths.actions.append(action)
+        } else {
+          paths.readers.append(action)
+        }
       }
       let settable = functions.filter {
         !$0.isPrivate && $0.name.hasSuffix(".setter")

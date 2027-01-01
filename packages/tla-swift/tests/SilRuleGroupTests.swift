@@ -17,7 +17,7 @@ final class SilRuleGroupTests: XCTestCase {
     options.allowsWideIntegers = true
     options.loadModule = { model.modules[$0] }
     return try checkSilSearch(
-      options, narrowed: model.narrowed.first, check: parallelCheck, bounded: { _ in })
+      options, model: model, check: parallelCheck, bounded: { _ in })
   }
 
   private let source = """
