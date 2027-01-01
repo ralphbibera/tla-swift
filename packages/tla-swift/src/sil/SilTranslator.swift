@@ -26,6 +26,12 @@ let silNewArrays: Set<String> = [
   "@$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
 ]
 
+/// Library functions that only make a collection of what they are given. They fill it through a pointer.
+let silNewCollections = silNewArrays.union([
+  "@$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC", "@$sSh12arrayLiteralShyxGxd_tcfC",
+  "@$sSa9repeating5countSayxGx_SitcfC",
+])
+
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
 func canonicalSymbol(_ symbol: String) -> String {

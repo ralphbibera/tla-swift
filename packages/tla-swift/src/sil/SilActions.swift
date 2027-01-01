@@ -539,7 +539,8 @@ func findHiddenWriters(
   let coverage = SilProofCoverage(module)
   let symbols = Set(module.globals.map(\.symbol).filter { $0.hasPrefix("@$s") })
   let hidden = module.functions.values.filter(\.isPrivate)
-  let copies = known.filter { module.functions[$0]?.isLibrary == true }
+  let copies = known.filter { module.functions[$0]?.isLibrary == true }.union(
+    module.functions.keys.filter { silNewCollections.contains(module.libraryName($0)) })
   /// The functions that code outside can run, and that write themselves or through `inner` code.
   func writers(through inner: [SilFunction]) -> [SilFunction] {
     coverage.functionsToCover(uncovered: Set(inner.map(\.name)), covered: copies, assuming: []) {

@@ -425,6 +425,12 @@ final class SilWriterTests: XCTestCase {
       let good = Account()
       private let kept = broken()
       let size: Int = broken().n
+      nonisolated(unsafe) var current = Account()
+      let sum: Int = { broken().n + current.n }()
+      let list = [Account(), Account()]
+      let byName = ["a": Account()]
+      let repeated = Array(repeating: Account(), count: 2)
+      let maybe: Account? = Account()
       """
     ).replacingOccurrences(
       of: "RULE", with: "/// @always\nfunc ok(_ a: Account) -> Bool { a.n >= 0 }")
