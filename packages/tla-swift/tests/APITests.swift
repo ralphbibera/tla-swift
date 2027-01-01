@@ -406,7 +406,7 @@ final class APIErrorTests: XCTestCase {
     }
   }
 
-  func testCompileReadsSwiftOnAThreadWithASmallStack() throws {
+  func testSwiftIsCheckedOnAThreadWithASmallStack() throws {
     let source = """
       var n = 0
       func up() { if n < 3 { n += 1 } }
@@ -420,7 +420,8 @@ final class APIErrorTests: XCTestCase {
     let thread = Thread {
       do {
         _ = try TLA.compile(source: source, fileName: "Counter.swift")
-        _ = try TLA.compile(files: [file.path])
+        let spec = try TLA.compile(files: [file.path])
+        XCTAssertEqual(TLA.check(spec).status, .success)
       } catch { XCTFail("\(error)") }
       done.signal()
     }

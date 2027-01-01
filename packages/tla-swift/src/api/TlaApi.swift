@@ -422,22 +422,18 @@ public enum TLA {
     }
     let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
     do {
-      let converted: CheckResult
-      apiCheckLock.lock()
-      do {
+      let converted = try withLargeStack {
+        apiCheckLock.lock()
         defer {
           _ = resetStringOrder()
           apiCheckLock.unlock()
         }
         if let trace = options.trace {
           engineOptions.allowsWideIntegers = spec.isSwift
-          converted = try convertTraceResult(
+          return try convertTraceResult(
             validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
-        } else {
-          let result = try engineCheck(
-            engineOptions, clock: clock, spec: spec)
-          converted = convertResult(result)
         }
+        return convertResult(try engineCheck(engineOptions, clock: clock, spec: spec))
       }
       if let onProgress, options.isContinued != true, let violation = converted.violation {
         onProgress(
