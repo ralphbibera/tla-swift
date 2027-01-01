@@ -1,0 +1,1 @@
+go(run: 1); run([{ 1 }]); print(small())

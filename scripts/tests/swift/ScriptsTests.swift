@@ -101,14 +101,106 @@ final class ScriptsTests: XCTestCase {
     XCTAssertThrowsError(try findRefusalMark("// audit: refused on Linux\n"))
   }
 
-  func testAuditSeesThatAPassCalledNothing() {
-    let called = findCalledFunctions(
-      "var s = Shop(); s.buy(2)\ndo { try run { } } catch {}; print(ok(s))")
-    XCTAssertEqual(called, ["buy", "run", "ok"])
-    let first = ["rules: ok", "actions: Shop.buy(_:), run(_:)"]
-    XCTAssertNil(findUncalled(called, in: first))
-    XCTAssertEqual(findUncalled(called, in: first + ["actions: run(_:)"]), "buy")
-    XCTAssertEqual(findUncalled(called, in: ["rules: ok"]), "buy")
+  private func makeSil(
+    main: [String] = [], _ functions: [(name: String, symbol: String, references: [String])],
+    tables: [String] = []
+  ) -> AuditSil {
+    let bodies = [("main", "main", main)] + functions
+    let text = bodies.map { name, symbol, references in
+      "// \(name)\n// Isolation: unspecified\nsil hidden [ossa] @\(symbol) : $@convention(thin) () -> () {\nbb0:\n"
+        + references.map { reference in
+          reference.hasPrefix("#")
+            ? "  %1 = class_method %0, \(reference) : (A) -> () -> (), $@convention(method) (A) -> ()\n"
+            : "  %1 = function_ref @\(reference) : $@convention(thin) () -> ()\n"
+        }.joined() + "} // end sil function '\(symbol)'\n"
+    }
+    return AuditSil((text + tables).joined(separator: "\n"))
+  }
+
+  private func findCoverage(
+    _ functions: [(name: String, symbol: String, references: [String])], calls: [String],
+    tables: [String] = [], output: [String]
+  ) -> AuditCoverage {
+    scripts.findCoverage(
+      program: makeSil(functions), calls: makeSil(main: calls, functions, tables: tables),
+      output: output)
+  }
+
+  func testAuditSeesWhichFunctionsAPassLeftOut() {
+    let functions = [
+      ("add(_:)", "$s5Audit3add", [String]()), ("run(_:)", "$s5Audit3run", []),
+      ("go(run:)", "$s5Audit2go", []), ("ok()", "$s5Audit2ok", []),
+    ]
+    let advice = "rules: none, so only a crash fails the check. To add one, put /// @always"
+    XCTAssertEqual(
+      findCoverage(
+        functions, calls: ["$s5Audit3add"], output: ["state: n", "actions: go(run:)", advice]),
+      .uncalled("add(_:)"))
+    let passed = ["state: n", "actions: go(run:)", "rules: ok"]
+    XCTAssertEqual(
+      findCoverage(functions, calls: ["$s5Audit2go", "$s5Audit3run"], output: passed),
+      .uncalled("run(_:)"))
+    XCTAssertEqual(
+      findCoverage(functions, calls: ["$s5Audit2go", "$s5Audit2ok"], output: passed), .complete)
+    XCTAssertEqual(
+      findCoverage(
+        functions, calls: ["$s5Audit3run"],
+        output: ["state: n", "actions: go(run:), run(_:)"] + passed),
+      .uncalled("run(_:)"), "the check started again without it")
+  }
+
+  func testAuditCountsInitsAndSubscripts() {
+    let functions = [
+      ("Box.init()", "$s5Audit3BoxA", [String]()), ("Box.init(steps:)", "$s5Audit3BoxB", []),
+      ("Box.subscript.getter", "$s5Audit3Boxcig", ["other"]),
+      ("Box.subscript.modify", "$s5Audit3BoxciM", []),
+      ("Log.init(n:)", "$s5Audit3LogB", []), ("Loud.init(n:)", "$s5Audit4LoudB", ["other"]),
+    ]
+    func cover(_ call: String, _ output: String...) -> AuditCoverage {
+      findCoverage(functions, calls: [call], output: ["state: Box"] + output)
+    }
+    XCTAssertEqual(cover("$s5Audit3BoxB", "starts: Box.init()"), .uncalled("Box.init(steps:)"))
+    XCTAssertEqual(cover("$s5Audit3BoxB", "starts: Box.init(), Box.init(steps:)"), .complete)
+    let leftOut = "NOT COVERED by this result: Box.init(steps:) takes a [() -> Int]"
+    XCTAssertEqual(cover("$s5Audit3BoxB", leftOut), .uncalled("Box.init(steps:)"))
+    XCTAssertEqual(cover("$s5Audit3BoxA", leftOut), .complete)
+    XCTAssertEqual(
+      cover("$s5Audit3BoxA"), .undecided("can't tell which init the check starts with"))
+    XCTAssertEqual(
+      cover("$s5Audit3BoxciM", "called in every state to find a crash: Box.subscript"),
+      .uncalled("Box.subscript.setter"))
+    XCTAssertEqual(
+      cover("$s5Audit3Boxcig", "called in every state to find a crash: Box.subscript"), .complete)
+    XCTAssertEqual(cover("$s5Audit3BoxciM", "actions: Box.subscript.setter"), .complete)
+    XCTAssertEqual(cover("$s5Audit3LogB"), .complete, "it only stores its argument")
+    XCTAssertEqual(
+      cover("$s5Audit4LoudB"), .undecided("can't tell whether the check calls Loud.init(n:)"))
+  }
+
+  func testAuditSaysWhichCallsItCannotTellApart() {
+    let functions = [
+      ("add(_:)", "$s5Audit3addSi", [String]()), ("add(_:)", "$s5Audit3addSS", []),
+      ("A.f()", "$s5Audit1AC1f", []), ("B.f()", "$s5Audit1BC1f", []),
+    ]
+    XCTAssertEqual(
+      findCoverage(
+        functions, calls: ["$s5Audit3addSS"], output: ["state: n", "actions: add(_:) with Int"]),
+      .undecided("can't tell which add(_:) the check calls"))
+    let table = [
+      "sil_vtable A {\n  #A.f: (A) -> () -> () : @$s5Audit1AC1f\t// A.f()\n}",
+      "sil_vtable B {\n  #A.f: (A) -> () -> () : @$s5Audit1BC1f [override]\t// B.f()\n}",
+    ]
+    XCTAssertEqual(
+      findCoverage(
+        functions, calls: ["#A.f"], tables: table, output: ["state: A", "actions: A.f()"]),
+      .undecided("can't tell whether the check calls B.f() or that of another type"))
+    XCTAssertEqual(
+      findCoverage(
+        functions, calls: ["#A.f"], tables: table, output: ["state: A", "actions: A.f(), B.f()"]),
+      .complete)
+    XCTAssertEqual(
+      findCoverage(functions, calls: ["#P.f"], output: ["state: A"]),
+      .undecided("can't tell which function #P.f is"))
   }
 
   func testAuditVerdictCatchesFalsePassAndMissedTrap() throws {
@@ -135,6 +227,11 @@ final class ScriptsTests: XCTestCase {
     XCTAssertEqual(verdict(.passed, .exited(0, detail: ""), isRefusalExpected: true), .oldRefusal)
     XCTAssertEqual(
       verdict(.violated, .exited(0, detail: ""), isRefusalExpected: true), .falsePass)
+    XCTAssertEqual(verdict(.passed, .undecided("")), .undecided)
+    XCTAssertEqual(verdict(.passed, .undecided(""), isRefusalExpected: true), .undecided)
+    XCTAssertEqual(verdict(.violated, .undecided("")), .falsePass)
+    XCTAssertEqual(verdict(.trap, .undecided("")), .missedTrap)
+    XCTAssertTrue(AuditVerdict.undecided.isFailure)
     XCTAssertTrue(AuditVerdict.newRefusal.isFailure)
     XCTAssertTrue(AuditVerdict.oldRefusal.isFailure)
     XCTAssertTrue(AuditVerdict.falsePass.isFailure)

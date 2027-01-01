@@ -1,0 +1,1 @@
+var one = 1; var b = Box(from: &one); b.inc(); print(small(b))

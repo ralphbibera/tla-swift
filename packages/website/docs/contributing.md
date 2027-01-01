@@ -60,6 +60,8 @@ The line must be true on every system and Swift version:
 
 Both fail the audit. When only one system refuses a case, its library or compiler uses another name for something. Describe that name too.
 
+A pass says nothing about a function that the checker left out. So for each pass, `swiftc` names the functions, inits, subscripts and properties that the `.call` file uses, and the audit looks for the same names in the output of `tla`. When one is missing, the case counts as refused. When the output can't settle it, as with two functions of the same name, the case is `UNDECIDED`, and that fails the audit too. Change the case so that the answer is clear. The audit doesn't compare the values of arguments. It doesn't see calls that the library makes, such as `next()` in `Array(items)`, or a line that sets a stored variable directly.
+
 ## Match the reference tools
 
 TLA-swift ports tla-ts, which ports TLC, SANY and tlapm. Read the matching tla-ts source before changing a port; when it leaves a question open, check TLC's source. These rules govern every change:

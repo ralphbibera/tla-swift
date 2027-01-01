@@ -1,0 +1,1 @@
+var b = Box(); b.inc(); b[[{ 1 }]] = 4; print(small(b))
