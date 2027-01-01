@@ -718,7 +718,9 @@ func getJavaOverrides(
   if let community { return community }
   if name == "IOUtils" { return createIoUtilsOperators(files, evaluateReplaced) }
   if name == "TransitiveClosure" { return transitiveClosureOperators }
-  if name == silLibraryModuleName, allowsWideIntegers { return silDoubleOperators }
+  if name == silLibraryModuleName, allowsWideIntegers {
+    return silDoubleOperators + silFormatOperators
+  }
   if name == "AnySet" {
     return [
       overrideWithJava(

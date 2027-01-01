@@ -1,4 +1,8 @@
 let silFoundationLibrary = [
+  "(extension in Foundation):String.init(format: String, _: CVarArg...) -> String":
+    "SilFormatted($0, $1)",
+  "(extension in Foundation):String.init(format: String, arguments: [CVarArg]) -> String":
+    "SilFormatted($0, $1)",
   "@$sSo6NSNullCABycfC": "[silNull |-> TRUE]",
   "(extension in Foundation):__C.NSNumber.init(integerLiteral: Int) -> __C.NSNumber":
     "SilNumber(\"Int\", $0)",

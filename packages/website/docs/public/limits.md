@@ -64,7 +64,8 @@ The checker models text made of printable ASCII, tabs and ordinary line breaks. 
 - `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
 - `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
 - The indices of a `Substring` are refused. Make a `String` from it first.
-- `String(format:)`, `capitalized`, and printing an array or an enum case with values are refused.
+- `String(format:)` is the one of Foundation, for `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%f`, `%e`, `%g`, `%@` with a `String`, and `%%`, with flags, a width and a precision. Refused are `%s`, `%c`, `%p`, `%*d` and positions such as `%1$d`, an argument of another type than its format, fewer arguments than formats, a NaN, and calls with a locale.
+- `capitalized` and printing an array or an enum case with values are refused.
 - Bytes in `utf8` and `String(decoding:as:)` work for ASCII.
 
 ## Numbers in text
