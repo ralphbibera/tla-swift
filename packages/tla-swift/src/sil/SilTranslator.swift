@@ -2097,6 +2097,19 @@ final class SilTranslator {
       return owner.symmetricCases[path] ?? "\"\(caseName(text))\""
     }
 
+    /// Whether an address decides nothing but whether two things are the same one.
+    func isOnlyComparedForEquality(_ id: Int) -> Bool {
+      function.blocks.flatMap(\.instructions).filter { $0.operands.contains(id) }.allSatisfy {
+        switch $0.name {
+        case "load": return $0.results.allSatisfy(isOnlyComparedForEquality)
+        case "builtin":
+          return $0.text.hasPrefix("\"cmp_eq_RawPointer\"")
+            || $0.text.hasPrefix("\"cmp_ne_RawPointer\"")
+        default: return false
+        }
+      }
+    }
+
     func lastField(_ text: String) -> String {
       let path = text[(text.range(of: "#", options: .backwards)?.upperBound ?? text.startIndex)...]
       return path.split(separator: ".").last.map(String.init) ?? ""
@@ -2116,7 +2129,9 @@ final class SilTranslator {
       {
         throw fail("the indices of a Substring are not translated yet")
       }
-      if instruction.name.hasPrefix("struct"), text.contains("#ObjectIdentifier._value") {
+      if instruction.name.hasPrefix("struct"), text.contains("#ObjectIdentifier._value"),
+        !isOnlyComparedForEquality(id)
+      {
         throw fail("the address of an object is not translated yet")
       }
       if instruction.name.hasPrefix("struct"),
