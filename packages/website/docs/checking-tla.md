@@ -76,7 +76,7 @@ line 5, col 9 to line 5, col 13 of module Halt
 Unknown operator: `<`.
 ```
 
-The bundled modules in `packages/tla-swift/modules` are available to `EXTENDS` without copying files. They include `Naturals`, `Integers`, `Reals`, `Sequences`, `SequencesExt`, `FiniteSets`, `FiniteSetsExt`, `Functions`, `Folds`, `Bags`, `Bitwise`, `CSV`, `IOUtils`, `Json`, `Randomization`, `RealTime`, `TLC`, `TLCExt`, `Toolbox` and `UndirectedGraphs`. A `.tla` file next to the checked module with the same name wins over the bundled copy.
+The standard modules are built in, so `EXTENDS` finds them without a file: `Naturals`, `Integers`, `Reals`, `Sequences`, `FiniteSets`, `Bags`, `Json`, `Randomization`, `RealTime`, `TLC`, `TLCExt` and `Toolbox`. The community modules, such as `SequencesExt`, `FiniteSetsExt`, `Functions`, `Folds`, `CSV`, `IOUtils` and `Bitwise`, are not built in, as with TLC. Copy the ones that your model names, and the ones that they name, from the `modules` folder of the [download](https://github.com/ralphbibera/tla-swift/releases) or from `packages/tla-swift/modules` to the folder of your model. Otherwise the check stops with `Cannot find source file for module`. A `.tla` file next to the checked module with the same name wins over the built-in copy.
 
 ## Break the invariant
 

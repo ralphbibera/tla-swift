@@ -52,13 +52,14 @@ The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It h
 
 ## Confirm the version
 
-The command has no `--version` flag; it rejects it with `unrecognized option`. Run the command with no file to see what it reports:
+The command has no `--version` flag; it rejects it with `unrecognized option`. Run the command with no file. The first line names the version:
 
 ```shell
 .build/debug/tla
 ```
 
 ```text
+TLC2 Version 0.1.0 (rev: tla-swift)
 Error: Error: Missing input TLA+ module.
 Usage: java tlc2.TLC [-help] [-option] inputfile
 ```
