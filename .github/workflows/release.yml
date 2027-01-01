@@ -91,6 +91,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -107,10 +108,20 @@ jobs:
           path: |
             artifacts/*.tar.gz
             artifacts/SHA256SUMS
+      - name: Take the release notes from the changelog
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          awk -v heading="## [${GITHUB_REF_NAME#v}]" '
+            /^## \[/ { inside = index($0, heading) == 1; next }
+            /^\[[0-9.]+\]: / { inside = 0 }
+            inside
+          ' CHANGELOG.md > notes.md
+          grep -q . notes.md
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: TLA-swift ${{ github.ref_name }}
+          body_path: notes.md
           files: |
             artifacts/*.tar.gz
             artifacts/SHA256SUMS
