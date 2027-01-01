@@ -1,6 +1,8 @@
 import Foundation
 
 let silCommandName = "sil"
+/// Checks that run one after the other share the order of their strings.
+let silEngineLock = NSLock()
 let silStepNoteEnd = " or change nothing there"
 let silDefaultCalls = 6
 /// The most calls of each async function at once, as in tla-ts.
@@ -125,12 +127,19 @@ private func makeSilGroups(
     return try make(.all, isDeferring: true)
   }
   var program: SilModule
+  let firstValues = SilLazyGlobals.Answers()
   let givenText = Set(build.sources) == Set(paths) ? nil : texts.joined(separator: "\n")
   func emitGiven(_ build: SilBuild) throws -> SilModule {
     var module = try emitSil(build, in: directory)
     module.givenText = givenText
     module.sourceText = texts.joined(separator: "\n")
-    return module
+    // A variable without a value isn't Swift yet. The model gives these files their first values at
+    // the start, in order.
+    if !tags.initial.isEmpty { return module }
+    let globals = SilLazyGlobals(module)
+    let marked = globals.mark(try globals.find(firstValues), in: module)
+    try checkMainFile(build.sources, marked)
+    return marked
   }
   do { program = try emitGiven(build) } catch let error as SilCompileError {
     throw error.asSilError
@@ -335,6 +344,25 @@ func isLimitNote(_ note: String) -> Bool {
 func getPrintedNote(_ text: String) -> String? {
   guard text.hasPrefix("\"NOT COVERED by this result: "), text.hasSuffix("\"") else { return nil }
   return silWritten(String(text.dropFirst().dropLast()))
+}
+
+/// Swift computes the variables of main.swift in order when the program starts.
+private func checkMainFile(_ sources: [String], _ module: SilModule) throws {
+  for path in sources where path.hasSuffix("/main.swift") || path == "main.swift" {
+    let text = try String(contentsOfFile: path, encoding: .utf8)
+    let words = text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") })
+    for global in module.globals where global.mark != nil && !global.name.contains(".") {
+      let name = silWritten(global.name)
+      let isDeclared = zip(words, words.dropFirst()).contains {
+        ["let", "var"].contains($0) && $1 == name
+      }
+      guard isDeclared else { continue }
+      throw SilError(
+        description:
+          "main.swift declares \(name), whose first value depends on when Swift computes it. In this file that is at the start, in order, and the checker computes it when it is first used. Move it to another file"
+      )
+    }
+  }
 }
 
 /// Says which loop invariants none of the checks of a file tests.

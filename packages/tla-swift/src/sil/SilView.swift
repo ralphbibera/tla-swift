@@ -47,7 +47,14 @@ struct SilView {
   let nominals: SilNominals
   /// The type that the rules take, if any.
   let state: String?
-  let globals: [(name: String, field: String, type: String)]
+  struct Global {
+    let name: String
+    let field: String
+    let type: String
+    /// The field that says whether Swift has computed the value yet.
+    var mark: String?
+  }
+  let globals: [Global]
   /// The enum case that each constant of a symmetry stands for.
   let symmetricCases: [String: (type: String, name: String)]
   let rawValues: [String: [String: SilRawValue]]
@@ -78,6 +85,9 @@ struct SilView {
     if let memory = values["G"] {
       for global in globals {
         guard let value = try readField(memory, global.field) else { continue }
+        if let mark = global.mark, case .number(SilMark.waiting)? = try readField(memory, mark) {
+          continue
+        }
         let isTaken = fields.contains { $0.name == global.name }
         fields.append(
           SilShownField(
@@ -103,6 +113,17 @@ struct SilView {
       add("tried", try resolve(tried, "", heap))
     }
     return fields
+  }
+
+  /// The variables whose first value Swift has not computed in a state.
+  func waiting(_ record: StateRecord) throws -> [String] {
+    guard let index = record.names.firstIndex(where: { $0.text == "G" }) else { return [] }
+    return try globals.filter { global in
+      guard let mark = global.mark,
+        case .number(SilMark.waiting)? = try readField(record.values[index], mark)
+      else { return false }
+      return true
+    }.map(\.name)
   }
 
   private func findRunning(_ tasks: Value) throws -> [String] {

@@ -322,7 +322,7 @@ func findObject(
 /// its observers, and `__allocating_init` runs `init`.
 private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool {
   let name = function.name
-  if isSilCopy(function.symbol) || function.isForeign { return true }
+  if isSilCopy(function.symbol) || function.isForeign || function.isGlobalAccessor { return true }
   if function.isPrivate, !isClosure(function), !name.hasSuffix(".deinit") { return true }
   if [
     "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
@@ -571,6 +571,7 @@ func findWrite(of rule: SilFunction, in module: SilModule) -> SilRuleWrite {
     bodies.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "global_addr" }
       .map { String($0.text.prefix { $0 != " " }) })
   let globals = module.globals.filter {
+    // A rule can be the first to use a variable. The model forgets that after the rule.
     used.contains($0.symbol) && $0.symbol.hasPrefix("@$s") && !$0.type.hasPrefix("Builtin.")
   }
   // What a rule does to the value in a Mutex only shows when it runs.

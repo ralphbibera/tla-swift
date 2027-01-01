@@ -383,9 +383,6 @@ public enum TLA {
     value.text
   }
 
-  // Single-threaded engine checks share process-global registries when isEngineMultiThreaded() is false.
-  private static let apiCheckLock = NSLock()
-
   /// Checks each state of a Swift file in turn, and returns the first failure.
   public static func check(
     _ spec: CompiledSpec, options: CheckOptions = CheckOptions()
@@ -470,10 +467,10 @@ public enum TLA {
     let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
     do {
       var converted = try withLargeStack {
-        apiCheckLock.lock()
+        silEngineLock.lock()
         defer {
           _ = resetStringOrder()
-          apiCheckLock.unlock()
+          silEngineLock.unlock()
         }
         if let trace = options.trace {
           engineOptions.allowsWideIntegers = spec.isSwift

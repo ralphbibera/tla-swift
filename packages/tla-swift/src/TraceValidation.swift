@@ -178,6 +178,9 @@ func validateTrace(_ options: CheckOptions, _ trace: [ObservedState]) throws -> 
           if try isLeftOut || view.matches(observed ?? .null, field.value) { continue }
           misses.append("\(field.name ?? "") = \(try view.format(field.value))")
         }
+        for name in try view.waiting(record) where step.state.get(Array(name.utf16)) != nil {
+          misses.append("no value for \(name) yet, because no call has used it")
+        }
       }
       for (key, observed) in view == nil ? step.state.entries : [] {
         guard let slot = record.names.firstIndex(where: { $0.units == key }) else {

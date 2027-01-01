@@ -70,6 +70,13 @@ extension SilFunction {
     copy.isThunk = isThunk
     return copy
   }
+
+  func replacing(_ lines: [Substring]) -> SilFunction {
+    let copy = renamed(name)
+    copy.lines = lines
+    copy.isForeign = isForeign
+    return copy
+  }
 }
 
 private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
@@ -144,6 +151,9 @@ struct SilGlobal {
   var initializer: [SilInstruction] = []
   var isConstant = false
   var isPrivate = false
+  /// The variable that says whether the first value is computed, if the model has to know.
+  var mark: String?
+  var isMark = false
 }
 
 struct SilModule {

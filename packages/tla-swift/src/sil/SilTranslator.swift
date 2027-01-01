@@ -4950,7 +4950,11 @@ final class SilTranslator {
           "a pointer used as a number is not translated yet")
         return
       }
-      // The first values of global variables are set before the first call.
+      if name == silUnsetRead { throw fail("it reads itself before Swift has set it") }
+      if name == silLateMutex {
+        throw fail("a Mutex whose first value depends on when Swift computes it")
+      }
+      // The first values that don't depend on a use are set before the first call.
       if ["willThrow", "once", "onFastPath"].contains(name) { return }
       if name == "sizeof" {
         let type = silBetween(instruction.text, "<", ">").map(concrete) ?? ""

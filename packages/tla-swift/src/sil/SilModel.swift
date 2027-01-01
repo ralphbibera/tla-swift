@@ -1335,7 +1335,7 @@ func addStaticStarts(to module: inout SilModule) {
 }
 
 /// Whether a global is a variable of the program, and not one that the compiler adds.
-private func isSilVariable(_ global: SilGlobal) -> Bool {
+func isSilVariable(_ global: SilGlobal) -> Bool {
   !global.name.hasPrefix("clang name: _swiftEmpty")
     && !global.name.hasPrefix("one-time initialization token") && global.symbol != silEmptyArray
 }
@@ -1454,26 +1454,13 @@ private func checkAbstract(
   }
 }
 
-func makeSilModel(
-  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
-  isDeadlockChecked: Bool = false, rung: SilRung = .all, isDeferring: Bool = false,
-  isPart: Bool = false, trace: [ObservedState]? = nil,
-  abstractPrograms: [String: SilAbstractProgram] = [:],
-  abstract: (module: String, state: String)? = nil, subject: SilSubject? = nil
-) throws -> SilModel {
-  let calls = givenCalls ?? silDefaultCalls
-  let slots = givenCalls ?? silDefaultSlots
-  let asyncStarts = rung == .fewCalls ? silFewCalls : 3 * slots
-  let ruleNames = tags.rules
-  let isPublicOnly = tags.isPublicOnly
-  let areCrashesSkipped = tags.areCrashesSkipped
+/// Adds to a program what its translation needs, and names the types that it imports. `texts` are
+/// those that a check uses besides the ones in the program.
+func prepareModule(_ parsed: SilModule, texts: [String] = []) -> (
+  module: SilModule, imported: Set<String>
+) {
   var module = parsed
-  let otherTexts =
-    tags.bounds.values.joined().flatMap { entry -> [String] in
-      if case .strings(let strings) = entry.bound { return [strings] }
-      return []
-    } + (trace ?? []).flatMap { silTexts(.object($0)) }
-  module.textMode = module.findTextMode(otherTexts)
+  module.textMode = module.findTextMode(texts)
   addStaticStarts(to: &module)
   module.findTaskStarts()
   module.collectClosures()
@@ -1492,6 +1479,28 @@ func makeSilModel(
     module.nominals["CGRect"] = SilNominal(
       kind: .structure, name: "CGRect", fields: [("origin", "CGPoint"), ("size", "CGSize")])
   }
+  return (module, imported)
+}
+
+func makeSilModel(
+  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
+  isDeadlockChecked: Bool = false, rung: SilRung = .all, isDeferring: Bool = false,
+  isPart: Bool = false, trace: [ObservedState]? = nil,
+  abstractPrograms: [String: SilAbstractProgram] = [:],
+  abstract: (module: String, state: String)? = nil, subject: SilSubject? = nil
+) throws -> SilModel {
+  let calls = givenCalls ?? silDefaultCalls
+  let slots = givenCalls ?? silDefaultSlots
+  let asyncStarts = rung == .fewCalls ? silFewCalls : 3 * slots
+  let ruleNames = tags.rules
+  let isPublicOnly = tags.isPublicOnly
+  let areCrashesSkipped = tags.areCrashesSkipped
+  let otherTexts =
+    tags.bounds.values.joined().flatMap { entry -> [String] in
+      if case .strings(let strings) = entry.bound { return [strings] }
+      return []
+    } + (trace ?? []).flatMap { silTexts(.object($0)) }
+  var (module, imported) = prepareModule(parsed, texts: otherTexts)
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
   let candidates = callableFunctions(module).filter { silGenericTypes($0.name) == nil }
   let names = SilTranslator(module)
@@ -1793,7 +1802,13 @@ func makeSilModel(
   func addGlobals(to found: inout SilReadableObjects) {
     for global in module.globals where !global.isPrivate && !global.type.hasPrefix("Builtin.") {
       let field = memory.globalField(global.symbol)
-      found.add(global.type, "G.\(field)", path: field)
+      guard let mark = global.mark.map(memory.globalField) else {
+        found.add(global.type, "G.\(field)", path: field)
+        continue
+      }
+      found.add(
+        global.type, "G.\(field)", path: field,
+        within: { "(IF G.\(mark) = \(SilMark.done) THEN \($0) ELSE {})" }, isAlways: false)
     }
   }
   func classPrefix(_ function: SilFunction) -> String {
@@ -2350,7 +2365,7 @@ func makeSilModel(
     domains[index] = try bounded(
       shortName(action.function), action.parameters, domains[index], from: values)
   }
-  func makeView(_ globals: [(name: String, field: String, type: String)]) -> SilView {
+  func makeView(_ globals: [SilView.Global]) -> SilView {
     SilView(
       nominals: module.nominals, state: stateType, globals: globals,
       symmetricCases: Dictionary(
@@ -2361,10 +2376,12 @@ func makeSilModel(
       ) { first, _ in first },
       rawValues: tags.rawValues, isScheduled: overlaps, textMode: module.textMode)
   }
-  let ownFields = Set(module.globals.filter(isSilVariable).map { names.globalField($0.symbol) })
+  let ownFields = Set(
+    module.globals.filter { isSilVariable($0) && !$0.isMark }.map { names.globalField($0.symbol) })
   let recorder = makeView(
     globalFields.filter { ownFields.contains($0.0) }.map {
-      (silWritten($0.0), $0.0, String($0.1.drop { $0 == "$" }))
+      SilView.Global(
+        name: silWritten($0.0), field: $0.0, type: String($0.1.drop { $0 == "$" }))
     })
   let recorded = try (trace ?? []).enumerated().map {
     try SilRecordedStep($1, $0, variables: recorder.variables)
@@ -2601,6 +2618,14 @@ func makeSilModel(
   let globalTypes = globals.map { start in
     module.globals.first { translator.globalField($0.symbol) == start.field }?.type ?? ""
   }
+  /// The mark of each variable that its first use fills.
+  let markFields = Dictionary(
+    uniqueKeysWithValues: module.globals.compactMap { global in
+      global.mark.map { (translator.globalField(global.symbol), translator.globalField($0)) }
+    })
+  let lazyFields = globals.map(\.field).filter {
+    markFields[$0] != nil || markFields.values.contains($0)
+  }
   let holdsObjects = (globalTypes + (stateType.map { [$0] } ?? [])).contains {
     module.nominals.canHoldObjects(String($0.drop { $0 == "$" }))
   }
@@ -2646,7 +2671,30 @@ func makeSilModel(
   let usesOrder = translator.usesOrder || readTranslator.usesOrder
   if usesOrder { variables.append(silOrderVariable) }
   let isOrderChecked = isScheduled && tags.linearizable != nil
+  let before = previousValues.values.joined().map { value in
+    value.dropFirst(2).prefix { $0 != "." && $0 != "[" }
+  }
+  for field in lazyFields {
+    if before.contains(where: { $0 == field }) {
+      throw SilError(
+        description:
+          "before.\(field) is not translated yet, because its first value depends on when Swift computes it"
+      )
+    }
+  }
+  if let shared, shared.mark != nil {
+    throw SilError(
+      description:
+        "the rules start from \(shared.name), whose first value depends on when Swift computes it, which is not translated yet"
+    )
+  }
   if isOrderChecked {
+    if let name = lazyFields.first {
+      throw SilError(
+        description:
+          "@linearizable together with \(name), whose first value depends on when Swift computes it, is not translated yet"
+      )
+    }
     guard apart.isEmpty else {
       throw SilError(
         description: "@linearizable together with rules about plain values is not translated yet")
@@ -3044,7 +3092,13 @@ func makeSilModel(
   body.append("Init ==\n  " + starting.joined(separator: " /\\ "))
   func makeRoots(_ globalValue: String) -> [(type: String, value: String)] {
     zip(globals, globalTypes).map { global, type in
-      (type: String(type.drop { $0 == "$" }), value: "\(globalValue).\(global.field)")
+      let (type, value) = (String(type.drop { $0 == "$" }), "\(globalValue).\(global.field)")
+      guard let mark = markFields[global.field] else { return (type: type, value: value) }
+      let isDone = "\(globalValue).\(mark) = \(SilMark.done)"
+      return (
+        type: "Optional<\(type)>",
+        value: "[t |-> IF \(isDone) THEN \"some\" ELSE \"none\", v |-> \(value)]"
+      )
     } + (stateType.map { [(type: $0, value: "state")] } ?? [])
   }
   var leakReason: String?
@@ -3071,12 +3125,12 @@ func makeSilModel(
     }
     body.append("\(silOrderRule) == SilCalls.orders # {}")
   }
-  let shownGlobals = zip(globals, globalTypes).map { start, type in
+  let shownGlobals = zip(globals, globalTypes).compactMap { start, type -> SilView.Global? in
     let global = module.globals.first { translator.globalField($0.symbol) == start.field }
-    return (
+    if global?.isMark == true { return nil }
+    return SilView.Global(
       name: silWritten(global?.name ?? start.field), field: start.field,
-      type: String(type.drop { $0 == "$" })
-    )
+      type: String(type.drop { $0 == "$" }), mark: global?.mark.map(translator.globalField))
   }
   /// For each recorded call of a function with contracts, what has to hold.
   var recordedCalls: [Int: SilRecordedCall] = [:]
@@ -3169,7 +3223,7 @@ func makeSilModel(
             "the contract \(name) says what \(shortName(target)) modifies, which needs a state of values without objects"
         )
       }
-      let allowed = modified.map { "\"\($0)\"" }.joined(separator: ", ")
+      let allowed = (modified + lazyFields).map { "\"\($0)\"" }.joined(separator: ", ")
       let changed = parts.isEmpty ? "{}" : parts.joined(separator: " \\cup ")
       definitions += "\n      others == (\(changed)) \\ {\(allowed)}"
       broken = "(\(broken) \\/ others # {})"
@@ -3367,7 +3421,11 @@ func makeSilModel(
     let message = "a rule may only read the state, and \(rule.name) changes \(changed)"
     var changes: [String] = []
     if hasHeap { changes.append("(\"h\" \\in DOMAIN said /\\ SubSeq(said.h, 1, Len(H)) # H)") }
-    if hasGlobals { changes.append("(\"g\" \\in DOMAIN said /\\ said.g # G)") }
+    if hasGlobals {
+      let kept = lazyFields.map { "!.\($0) = G.\($0)" }.joined(separator: ", ")
+      let after = kept.isEmpty ? "said.g" : "[said.g EXCEPT \(kept)]"
+      changes.append("(\"g\" \\in DOMAIN said /\\ \(after) # G)")
+    }
     return
       "(LET said == \(answer) IN IF \(changes.joined(separator: " \\/ ")) THEN Assert(FALSE, \"\(message)\") ELSE said.r)"
   }
@@ -3637,7 +3695,7 @@ func makeSilModel(
     body.insert(texts.joined(separator: "\n\n"), at: next - reading.definitions.count)
   }
   text += body.joined(separator: "\n\n") + "\n\n====\n"
-  let fields = module.globals.map { translator.globalField($0.symbol) }
+  let fields = module.globals.filter { !$0.isMark }.map { translator.globalField($0.symbol) }
     .filter { field in
       globals.contains { $0.field == field }
         && field != shared.map { translator.globalField($0.symbol) }
@@ -3647,6 +3705,9 @@ func makeSilModel(
     return SilModel(
       module: text, config: config, notes: ["actions of \(abstract.state): \(names)"],
       modules: modules)
+  }
+  func used(_ global: SilGlobal) -> Bool {
+    globals.contains { $0.field == translator.globalField(global.symbol) }
   }
   var notes = [
     isStateless
@@ -3659,6 +3720,11 @@ func makeSilModel(
     notes.append("actions: none, because nothing outside changes it after its init")
   } else {
     notes.append("actions: \(actions.map(\.label).joined(separator: ", "))")
+  }
+  if !tags.initial.isEmpty {
+    notes.append(
+      "first values are computed before the first call, in order, because Swift doesn't compile a variable without one"
+    )
   }
   if usedStarts.count > 1 {
     let names = usedStarts.map {
@@ -3880,6 +3946,18 @@ func makeSilModel(
     notes.append(
       "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly"
     )
+  }
+  let usedLate = module.globals.filter { $0.mark != nil && used($0) }
+  if !usedLate.isEmpty {
+    notes.append(
+      "computed when a call first uses it: \(usedLate.map(\.name).joined(separator: ", ")). An optimized build is allowed to do this earlier"
+    )
+    let offered = usedLate.filter { !$0.isPrivate }.map(\.name)
+    if !offered.isEmpty {
+      notes.append(
+        "NOT COVERED by this result: code outside that is the first to use \(offered.joined(separator: ", "))"
+      )
+    }
   }
   let sendsEvents = findReachable(called.map(\.symbol), in: module).flatMap(module.references)
     .contains { SilObservation.isEvent(module.libraryName($0)) }
