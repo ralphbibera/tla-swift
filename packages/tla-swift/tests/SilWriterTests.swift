@@ -475,7 +475,10 @@ final class SilWriterTests: XCTestCase {
     for declared in [
       "struct Token: ~Copyable { let n: Int; deinit { CODE } }"
     ] {
-      for code in ["precondition(zero() == 1)", "print(1 / zero())", "count = 5"] {
+      for code in [
+        "if Int.max - n + 2 > 0 { _ = n }", "precondition(zero() == 1)", "print(1 / zero())",
+        "count = 5",
+      ] {
         let source = """
           nonisolated(unsafe) var count = 0
           private func zero() -> Int { [Int]().count }

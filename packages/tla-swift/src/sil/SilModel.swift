@@ -301,7 +301,9 @@ private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) ->
 func isWrittenDeinit(_ function: SilFunction, in module: SilModule) -> Bool {
   function.name.hasSuffix(".deinit")
     && function.blocks.flatMap(\.instructions).contains { instruction in
-      if ["try_apply", "begin_apply", "store", "global_addr"].contains(instruction.name) {
+      if ["try_apply", "begin_apply", "store", "global_addr", "cond_fail"].contains(
+        instruction.name)
+      {
         return true
       }
       let symbol = String(instruction.text.prefix { $0 != " " })
