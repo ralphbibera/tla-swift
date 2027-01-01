@@ -483,11 +483,34 @@ final class SilWriterTests: XCTestCase {
       func ok(_ shelf: Shelf) -> Bool { shelf.n < 3 }
       """
     XCTAssertEqual(try check(failing, for: "default argument 0 of pay(_:)"), .named)
-    for value in ["2", "Box().n", "Pair().x"] {
+    for value in [
+      "2", "Box().n", "Pair().x", "\"abc\".count", "[1, 2, 3][1]", "[1: 2][1]!", "Int(\"12\")!",
+    ] {
       let source = state.replacingOccurrences(of: "VALUE", with: value).appending(
         "\nfinal class Box { var n = 0 }\nstruct Pair { var x = 1; init() {} }")
       let notes = try fileNotes(source)
       XCTAssertFalse(notes.contains { $0.hasPrefix("NOT COVERED") }, "\(notes)")
+    }
+  }
+
+  func testDefaultArgumentsOfKnownValuesAreNotNamed() throws {
+    func notes(_ parameter: String) throws -> [String] {
+      try fileNotes(global("struct Box { static let limit = 3 }\nfunc pay(\(parameter)) {}"))
+        .filter { $0.hasPrefix("NOT COVERED") }
+    }
+    for known in [
+      "_ n: [String: Int] = [:]", "_ n: String = String(repeating: \"a\", count: 3)",
+      "_ n: ClosedRange<Int> = 0...3", "_ n: Int = \"abc\".count", "_ n: Int = Box.limit",
+    ] {
+      XCTAssertEqual(try notes(known), [], known)
+    }
+    for unknown in [
+      "_ n: Int = Int(\"x\")!", "_ n: Int = 6 / balance", "_ n: ClosedRange<Int> = balance...1",
+      "_ n: Int = { var i = 1; while i > 0 { i += 0 }; return i }()",
+    ] {
+      XCTAssertEqual(
+        try notes(unknown),
+        ["NOT COVERED by this result: a crash in default argument 0 of pay(_:)"], unknown)
     }
   }
 

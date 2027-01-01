@@ -254,7 +254,7 @@ private func makeSilGroups(
   guard tags.rules.isEmpty, tags.linearizable == nil, tags.initial.isEmpty else {
     let models = try checkGroups()
     try checkWatched(models)
-    return countGiven(
+    return try countGiven(
       nameUncalled(models, SilSubjects(program, isPublicOnly: tags.isPublicOnly), in: program))
   }
   for name in tags.bounds.keys.sorted() {
@@ -404,7 +404,7 @@ private func nameUntestedLoops(_ models: [SilModel]) -> [SilModel] {
 /// Says which functions no rule is about, because the checks of the rules don't call them.
 private func nameUncalled(
   _ models: [SilModel], _ subjects: SilSubjects, in module: SilModule
-) -> [SilModel] {
+) throws -> [SilModel] {
   var models = nameUntestedLoops(models)
   let considered = models.reduce(into: Set<String>()) { $0.formUnion($1.considered) }
   let states = Set(models.compactMap(\.state).map(silWithoutArguments))
@@ -412,8 +412,12 @@ private func nameUncalled(
     !considered.contains(silPlainName($0.name))
   }
   // A check can call the function with other values, and says nothing about this code then.
-  let crashing = others.filter {
+  var crashing = others.filter {
     $0.name.hasPrefix("default argument ") && mayCrash($0, in: module, isExact: true)
+  }
+  if !crashing.isEmpty {
+    let starts = SilLazyGlobals(module)
+    crashing = try crashing.filter { try !starts.alwaysEnds($0) }
   }
   for function in crashing {
     models[0].fileNotes.append("NOT COVERED by this result: a crash in \(function.name)")

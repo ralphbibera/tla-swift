@@ -48,8 +48,11 @@ struct SilLazyGlobals {
   /// Reads the code. It has no parameters, and the harmless instructions get a reference or an
   /// address only from storage that they make, so it can't touch anything that was there before.
   private func read(_ global: SilGlobal) -> Code {
+    starts[global.symbol].map { read($0, for: global.symbol) } ?? Code()
+  }
+
+  private func read(_ start: SilFunction, for own: String?) -> Code {
     var code = Code()
-    guard let start = starts[global.symbol] else { return code }
     var seen: Set<String> = []
     var pending = [start]
     while let function = pending.popLast() {
@@ -66,7 +69,7 @@ struct SilLazyGlobals {
         if silStorageMakers.contains(instruction.name) { code.makesStorage = true }
         switch instruction.name {
         case "global_addr":
-          if symbol != global.symbol || function !== start { code.used.insert(symbol) }
+          if symbol != own || function !== start { code.used.insert(symbol) }
         case "keypath":
           // Whoever uses it runs the accessors that it names.
           let named = instruction.text.split { " ,()".contains($0) }.filter { $0.hasPrefix("@$s") }
@@ -189,7 +192,8 @@ struct SilLazyGlobals {
       if let known = answers.known[key] {
         isLazy = known
       } else {
-        isLazy = try !hasFixedInputs(code, codes, lazy) || !ends(global, code)
+        isLazy =
+          try !hasFixedInputs(code, codes, lazy) || !ends(starts[global.symbol], code, for: global)
       }
       answers.known[key] = isLazy
       if isLazy { lazy.insert(global.symbol) }
@@ -235,10 +239,20 @@ struct SilLazyGlobals {
       }
   }
 
+  /// Whether the function, which takes nothing, only works with known values, and ends. False also when
+  /// that can't be decided.
+  func alwaysEnds(_ function: SilFunction) throws -> Bool {
+    guard let start = module.functions[function.symbol], silParameters(start).isEmpty else {
+      return false
+    }
+    let code = read(start, for: nil)
+    return try hasFixedInputs(code, [:], []) && ends(start, code, for: nil)
+  }
+
   /// Runs the code once, if its translation agrees. Its inputs are fixed, so it traps or ends each time as it does here.
-  private func ends(_ global: SilGlobal, _ code: Code) throws -> Bool {
+  private func ends(_ start: SilFunction?, _ code: Code, for own: SilGlobal?) throws -> Bool {
     let translator = SilTranslator(module)
-    guard let start = starts[global.symbol] else { return false }
+    guard let start else { return false }
     let needed: [SilStart]
     do {
       let used = module.globals.filter { code.used.contains($0.symbol) && isSilVariable($0) }
@@ -251,26 +265,31 @@ struct SilLazyGlobals {
     guard !translator.usesOrder, translator.unmodeled.isEmpty, !translator.readsCancellation,
       !translator.choosesSystem, !translator.usesWeak, !translator.usesTasks(start.symbol)
     else { return false }
+    // Nobody waits for the value of a function, so one that can go on for ever isn't worth a run.
+    guard own != nil || !hasCycle(translator.definitions) else { return false }
     // The library can call code that the instructions don't show, such as an == of the program. The
     // translation has all of it, and says which variables it addresses.
     let known = Set(
-      module.globals.filter { code.used.contains($0.symbol) || $0.symbol == global.symbol }
+      module.globals.filter { code.used.contains($0.symbol) || $0.symbol == own?.symbol }
         .map { translator.globalField($0.symbol) } + needed.map(\.field))
     guard translator.addressedGlobals.isSubset(of: known) else { return false }
     func call(_ function: SilFunction, _ memory: String, _ heap: String) -> String {
-      var values = function.symbol.hasPrefix("@init ") ? [] : ["0"]
+      var values =
+        function.symbol.hasPrefix("@init ") ? [] : silParameters(function).map { _ in "0" }
       if translator.usesGlobals(function.symbol) { values.append(memory) }
       if translator.usesHeap(function.symbol) { values.append(heap) }
       let name = translator.operatorName(function.symbol)
       return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
     }
-    let places = Set([translator.globalField(global.symbol)] + needed.map(\.field))
+    let places = Set(
+      [own].compactMap { $0.map { translator.globalField($0.symbol) } } + needed.map(\.field))
     let fields = module.globals.compactMap { one -> String? in
       let field = translator.globalField(one.symbol)
       guard places.contains(field) else { return nil }
       return "\(field) |-> \(isSilMutex(one.type) ? translator.initialValue(one.type) : "0")"
     }
-    var text = "LET g0 == [\(fields.joined(separator: ", "))]\n  h0 == <<>>\n"
+    let memory = fields.isEmpty ? "<<>>" : "[\(fields.joined(separator: ", "))]"
+    var text = "LET g0 == \(memory)\n  h0 == <<>>\n"
     for (index, one) in needed.enumerated() {
       let (memory, heap) = ("g\(index)", "h\(index)")
       text += "  s\(index) == \(call(one.function, memory, heap))\n"

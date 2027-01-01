@@ -397,7 +397,7 @@ func canCrash(
 }
 
 /// Whether one of the operators can use itself.
-private func hasCycle(_ definitions: [String]) -> Bool {
+func hasCycle(_ definitions: [String]) -> Bool {
   func words(_ text: String) -> [String] {
     text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).map(String.init)
   }
