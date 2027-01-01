@@ -192,7 +192,8 @@ extension SilView {
     switch (observed, shown) {
     case (.null, .missing): return true
     case (_, .missing), (.null, _): return false
-    case (.number(let text), .fraction(let parts)): return Double(text) == Double(parts) / 1024
+    case (.number(let text), .fraction(let number, let isFloat)):
+      return isFloat ? Float(text) == Float(number) : Double(text) == number
     case (.number(let text), .unsigned(let number)): return UInt64(text) == number
     case (.number(let text), .plain(.number(let number))):
       return Int(text).map { $0 == number } ?? (Double(text) == Double(number))
@@ -256,10 +257,10 @@ extension SilView {
       return "[t |-> \"some\", v |-> \(try encode(observed, wrapped, place))]"
     }
     if silFractionTypes.contains(type) {
-      guard case .number(let digits) = observed, let number = Double(digits),
-        let parts = Int(exactly: number * 1024)
-      else { throw fail("tla-swift can't write as a \(type) in parts of 1024") }
-      return "(\(parts))"
+      guard case .number(let digits) = observed,
+        let number = type == "Float" ? Float(digits).map(Double.init) : Double(digits)
+      else { throw wrong }
+      return "\"\(silDoubleText(number))\""
     }
     if let width = integerBitWidth(type) {
       guard case .number(let digits) = observed else { throw wrong }
@@ -553,8 +554,11 @@ extension SilView {
       "[\(try items.map(json).joined(separator: ","))]"
     }
     switch shown {
-    case .fraction(let parts):
-      return parts % 1024 == 0 ? String(parts / 1024) : String(Double(parts) / 1024)
+    case .fraction(let number, let isFloat):
+      let text = formatFraction(number, isFloat: isFloat)
+      // JSON has no text for these, and JSONEncoder refuses them.
+      guard number.isFinite else { return toJsonText(text) }
+      return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     case .plain(let value):
       switch value {
       case .number(let number): return String(number)

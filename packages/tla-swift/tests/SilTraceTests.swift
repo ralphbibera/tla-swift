@@ -108,8 +108,8 @@ final class SilTraceTests: XCTestCase {
       try texts(check(compile(source))),
       [
         #"start /\ pay = "cash" /\ items = <<>> /\ names = <<>> /\ seen = {} /\ half = 0.5 /\ small = 200 /\ account = [balance |-> 0] /\ step = 0 "#,
-        #"next /\ pay = [card |-> 7] /\ items = <<[id |-> 1, tag |-> "a"]>> /\ names = <<>> /\ seen = {} /\ half = 1 /\ small = 200 /\ account = [balance |-> 0] /\ step = 1 "#,
-        #"next /\ pay = [split |-> <<1, 2>>] /\ items = <<[id |-> 1, tag |-> "a"]>> /\ names = ("a" :> 1) /\ seen = {1, 2, 3} /\ half = 1 /\ small = 200 /\ account = [balance |-> 1] /\ step = 2 "#,
+        #"next /\ pay = [card |-> 7] /\ items = <<[id |-> 1, tag |-> "a"]>> /\ names = <<>> /\ seen = {} /\ half = 1.0 /\ small = 200 /\ account = [balance |-> 0] /\ step = 1 "#,
+        #"next /\ pay = [split |-> <<1, 2>>] /\ items = <<[id |-> 1, tag |-> "a"]>> /\ names = ("a" :> 1) /\ seen = {1, 2, 3} /\ half = 1.0 /\ small = 200 /\ account = [balance |-> 1] /\ step = 2 "#,
       ])
   }
 
@@ -475,11 +475,15 @@ final class SilTraceTests: XCTestCase {
       struct Ledger: Codable {
         var entries: [Entry] = []
         var balance = 1.5
+        var tenth = 0.1
+        var rate: Float = 0.1
         var isOpen = true
         mutating func add(_ amount: Int, note: String) {
           guard isOpen else { return }
           entries.append(Entry(amount: amount, note: amount > 0 ? note : nil))
           balance += Double(amount) / 2
+          tenth += 0.2
+          rate *= 3
         }
         mutating func close() { isOpen = false }
       }

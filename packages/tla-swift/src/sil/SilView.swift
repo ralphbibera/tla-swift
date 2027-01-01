@@ -2,8 +2,8 @@ import Foundation
 
 /// A value as the program has it.
 indirect enum SilShown {
-  /// A number of a type with a fraction, in parts of 1024.
-  case fraction(Int)
+  /// A floating-point number. A Float prints fewer digits than the same number as a Double.
+  case fraction(Double, isFloat: Bool)
   /// How the model writes a number, a string, a Boolean or something without a type.
   case plain(Value)
   case unsigned(UInt64)
@@ -192,13 +192,15 @@ struct SilView {
       if let nominal = nominals[type], nominal.kind == .object {
         return try showObject(Int(number), type, heap, within: within)
       }
-      if silFractionTypes.contains(type) { return .fraction(Int(number)) }
       if number < 0, type.hasPrefix("UInt"), let width = integerBitWidth(type) {
         return .unsigned(
           width == 64
             ? UInt64(bitPattern: Int64(number)) : UInt64(Int64(number) + (1 << Int64(width))))
       }
       return .plain(value)
+    case .string(let text) where silFractionTypes.contains(type):
+      guard let number = Double(text.text) else { return .plain(value) }
+      return .fraction(number, isFloat: type == "Float")
     case .boolean, .string: return .plain(value)
     default: break
     }
@@ -357,7 +359,7 @@ struct SilView {
         + "]"
     }
     switch shown {
-    case .fraction(let parts): return formatFraction(parts)
+    case .fraction(let number, let isFloat): return formatFraction(number, isFloat: isFloat)
     case .plain(let value): return try formatValue(value)
     case .unsigned(let number): return String(number)
     case .missing: return "nil"
@@ -433,9 +435,8 @@ private let silScalarNames: Set<String> = [
   "String", "Character", "Double", "Float",
 ]
 
-/// A number of 1024ths, such as `0.5` for 512.
-private func formatFraction(_ parts: Int) -> String {
-  parts % 1024 == 0 ? String(parts / 1024) : String(Double(parts) / 1024)
+func formatFraction(_ number: Double, isFloat: Bool) -> String {
+  isFloat ? Float(number).description : number.description
 }
 
 /// The raw values that the program gives the cases of its enums, by the name of the enum.
