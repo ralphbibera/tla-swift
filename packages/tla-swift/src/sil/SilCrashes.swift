@@ -311,13 +311,19 @@ func makeReaders(
 }
 
 /// Whether a call can end in a trap, or in code that the checker can't follow.
+let silUnexpectedCase = "SilTrap(\"an enum case that was not expected\")"
+
 func canCrash(_ function: SilFunction, in module: SilModule) throws -> Bool {
   let probe = SilTranslator(module, isDeferring: true, probed: function.symbol)
   _ = probe.operatorName(function.symbol)
   try probe.translateReachable()
   // A loop or a recursion can go on for ever.
   return hasCycle(probe.definitions)
-    || probe.definitions.contains { $0.contains("SilTrap(") || $0.contains("Assert(") }
+    || probe.definitions.contains { definition in
+      // A switch over an enum names each case, so what follows the last one never runs.
+      let text = definition.replacingOccurrences(of: silUnexpectedCase, with: "")
+      return text.contains("SilTrap(") || text.contains("Assert(")
+    }
 }
 
 /// Whether one of the operators can use itself.

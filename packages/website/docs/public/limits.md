@@ -136,7 +136,7 @@ Error: The first argument of Assert evaluated to FALSE; the second argument was:
 "tla-swift can't model which of several elements of a set or dictionary comes first"
 ```
 
-This command exits with status 14.
+This command exits with status 255.
 
 ### Keys with an == of their own
 

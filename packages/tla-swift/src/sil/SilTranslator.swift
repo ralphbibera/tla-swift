@@ -2910,7 +2910,7 @@ final class SilTranslator {
     func translateSwitch(_ instruction: SilInstruction) throws {
       let subject = try value(instruction.operands[0])
       let isAddress = instruction.name == "switch_enum_addr"
-      var text = "SilTrap(\"an enum case that was not expected\")"
+      var text = silUnexpectedCase
       for part in silSplit(instruction.text).dropFirst().reversed() {
         guard let colon = part.range(of: ": ", options: .backwards) else {
           text = jump(String(part.dropFirst("default ".count)), [])
