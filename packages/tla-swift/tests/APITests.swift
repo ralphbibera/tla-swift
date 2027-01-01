@@ -416,18 +416,18 @@ final class APIErrorTests: XCTestCase {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
     defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
-    let done = expectation(description: "both compiled")
+    let done = DispatchSemaphore(value: 0)
     let thread = Thread {
       do {
         _ = try TLA.compile(source: source, fileName: "Counter.swift")
         _ = try TLA.compile(files: [file.path])
       } catch { XCTFail("\(error)") }
-      done.fulfill()
+      done.signal()
     }
     // Less than the 512 KB of a thread that runs async code on macOS.
     thread.stackSize = 160 * 1024
     thread.start()
-    wait(for: [done])
+    done.wait()
   }
 
   func testCompileReadsSwiftFilesTogether() async throws {
