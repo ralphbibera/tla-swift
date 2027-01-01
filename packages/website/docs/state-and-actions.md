@@ -6,6 +6,57 @@ For a rule that takes one state value, the parameter type identifies the state. 
 
 The checker tries initializers it can call with the available sample values. It also starts from what a nonprivate function or a static property returns when that is a state, such as `static func demo() -> Checkout`. An enum starts from every case. If you wrote an initializer, the checker can leave out Swift's memberwise initializer. Read the coverage notes to see which initializers it used.
 
+## First values of global variables
+
+Swift computes the first value of a global variable or a `static` property when code first uses it, and so does the checker. This matters if the initializer reads something that changes, changes something itself, or can crash.
+
+Save this as `Visits.swift`.
+
+```swift
+nonisolated(unsafe) private(set) var visits = 0
+private let firstReport = visits
+nonisolated(unsafe) private(set) var reported = 0
+func visit() { if visits < 2 { visits += 1 } }
+func report() { reported = firstReport }
+/// @always
+func startsAtZero() -> Bool { reported == 0 }
+```
+
+```shell
+tla Visits.swift
+```
+
+```text
+state: visits, firstReport, reported
+actions: visit(), report()
+rules: startsAtZero
+computed when a call first uses it: firstReport. An optimized build is allowed to do this earlier
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Error: Invariant startsAtZero is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ visits = 0
+/\ reported = 0
+
+State 2: <visit>
+/\ visits = 1
+/\ reported = 0
+
+State 3: <report>
+/\ visits = 1
+/\ firstReport = 1
+/\ reported = 1
+
+5 states generated, 5 distinct states found, 2 states left on queue.
+```
+
+A state shows such a variable once its value is computed. Other first values can't tell when Swift computes them, so the checker computes those before the first call. For example, `static let shared = Store()` is one of them if that init reads no variable.
+
+- A rule can be the first to use such a variable. It sees the value that Swift would compute then, and the checker forgets it after the rule. A rule whose use would change another variable is refused.
+- Code outside the file can use a nonprivate variable first, which a `NOT COVERED` line names.
+- The checker takes each file for a part of a program. In `main.swift`, and in a file that you run as a script, Swift computes global variables in order at the start. `main.swift` is refused if that makes a difference.
+- An optimized build is allowed to compute a value before its first use. The checker doesn't try that.
+
 ## Calls
 
 For a struct, these nonprivate functions are candidate actions:
