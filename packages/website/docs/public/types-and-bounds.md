@@ -11,6 +11,7 @@ The checker tries a fixed list of values for each parameter of an action. It tak
 | `Double`, `Float`, `CGFloat`, `Date` | −1, 0, 0.5 and 1 |
 | `String` | `""`, `"a"` and the short literals in the checked code |
 | An enum | Every case, with every payload from this table |
+| A type that holds itself, such as an `indirect enum` | Values with up to 3 levels inside them. The deeper ones come from a few samples, and a `NOT COVERED` line says so |
 | `T?` | `nil` and every value of `T` |
 | A struct or a tuple | Every combination of its parts. A struct that has inits takes what each of them makes of every combination |
 | A closure | Tables of its first argument. See [Closures](#closures) |

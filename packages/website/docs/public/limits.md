@@ -20,6 +20,7 @@ A state can be a class that inherits from other classes, or that has subclasses.
 
 - a superclass that is generic and has stored properties
 - calls of a method such as `add(a:)` next to `add(b:)` with the same types, because the compiler's output doesn't say which one is called
+- calls of a generic method that a subclass overrides, when the compiler doesn't know the class
 - an override that takes or returns a class where the method has an optional one
 - `+=` and other changes in place of a property that a subclass overrides, when the compiler doesn't know the class
 - a function that can replace the object through `inout`, and a convenience init that a subclass inherits

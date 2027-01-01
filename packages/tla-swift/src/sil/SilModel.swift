@@ -343,6 +343,10 @@ private final class SilValues {
   private(set) var canNarrow = false
   /// How many types the values are being chosen inside of.
   private var depth = 0
+  /// Types whose values can hold values of the same type.
+  private var recursive: Set<String> = []
+  /// The values that one of them takes inside itself while its next level is made.
+  private var innerSamples: [String: SilDomain] = [:]
 
   init(
     _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
@@ -891,9 +895,15 @@ private final class SilValues {
       else {
         throw unknown(type)
       }
-      if kind == "Optional 1", visiting.contains(arguments[0]) {
+      if kind == "Optional 1", visiting.contains(arguments[0]), innerSamples[arguments[0]] == nil {
         nilParents.insert(arguments[0])
+        recursive.insert(arguments[0])
         return basic("{SilNone}", size: 1)
+      }
+      let missing = arguments.filter { visiting.contains($0) && innerSamples[$0] == nil }
+      if !missing.isEmpty, let empty = emptyParameter(type) {
+        recursive.formUnion(missing)
+        return empty
       }
       // An optional number is narrowed no sooner than a number.
       let isOptional = kind == "Optional 1"
@@ -965,18 +975,56 @@ private final class SilValues {
     let key = isBeforeCalls ? "before calls \(type)" : type
     if let known = samples[key] { return known }
     guard visiting.insert(type).inserted else {
+      if let inner = innerSamples[type] { return inner }
+      recursive.insert(type)
       throw SilError(description: "\(type) contains itself")
     }
     defer { visiting.remove(type) }
-    let made: SilDomain
-    switch nominal.kind {
-    case .enumeration: made = try makeEnumeration(nominal, isBeforeCalls)
-    case .structure: made = try makeStructure(nominal, type, isBeforeCalls)
-    case .object: throw SilError(description: "\(type) is a class")
+    func make() throws -> SilDomain {
+      switch nominal.kind {
+      case .enumeration: return try makeEnumeration(nominal, isBeforeCalls)
+      case .structure: return try makeStructure(nominal, type, isBeforeCalls)
+      case .object: throw SilError(description: "\(type) is a class")
+      }
+    }
+    let before = (samples, omittedCases, nilParents)
+    var made = try make()
+    if recursive.contains(type), innerSamples[type] == nil {
+      made = try nest(made, type) { inner in
+        // What was made around the last level holds no deeper values.
+        (samples, omittedCases, nilParents) = before
+        innerSamples[type] = inner
+        return try make()
+      }
+      innerSamples[type] = nil
+      samples = before.0
     }
     let sample = named(made)
-    samples[key] = sample
+    if visiting.isDisjoint(with: recursive.subtracting([type])) { samples[key] = sample }
     return sample
+  }
+
+  /// The values of a type that can hold itself, up to a few levels. `first` has those that don't.
+  private func nest(
+    _ first: SilDomain, _ type: String, _ make: (SilDomain) throws -> SilDomain
+  ) rethrows -> SilDomain {
+    var levels = [named(first)]
+    while levels.count <= silNestedLevels {
+      let last = levels[levels.count - 1]
+      let isWhole = last.size <= silNestedLimit
+      let inner = SilDomain(
+        all: isWhole ? last.all : last.few, few: last.few, size: isWhole ? last.size : last.fewSize,
+        fewSize: last.fewSize, fewText: last.fewText, needs: last.needs)
+      levels.append(named(try make(inner)))
+    }
+    let last = levels[levels.count - 1]
+    return SilDomain(
+      all: "(\(levels.map(\.all).joined(separator: " \\cup ")))", few: last.few,
+      size: levels.reduce(0) { $0 + $1.size }, fewSize: last.fewSize,
+      fewText: "\(last.fewSize) samples of \(type)",
+      limits: last.limits + [
+        "\(type) of up to \(silNestedLevels) levels inside it, the deeper ones only from a few samples"
+      ], needs: last.needs)
   }
 
   private func makeEnumeration(_ nominal: SilNominal, _ isBeforeCalls: Bool) throws -> SilDomain {
@@ -1002,7 +1050,7 @@ private final class SilValues {
       let parts: [SilDomain]
       do {
         parts = try tupleTypes(payload).map { try domain($0, isBeforeCalls: isBeforeCalls) }
-      } catch let error as SilError where !isBeforeCalls {
+      } catch let error as SilError where !isBeforeCalls || !visiting.isDisjoint(with: recursive) {
         omittedCases.insert("\(nominal.name).\(name) because \(error.description)")
         continue
       }
@@ -1021,11 +1069,14 @@ private final class SilValues {
     if made.count == 1 { return first }
     // A value can be made as soon as one case can.
     let isFree = made.contains { $0.needs.isEmpty }
+    let isNested = innerSamples[nominal.name] != nil
+    let one = (isNested ? Array(made.dropLast()) : [first]).map { "SilPick(\($0.few), 1)" }
     return SilDomain(
       all: "(\(made.map(\.all).joined(separator: " \\cup ")))",
-      few: "(SilPick(\(first.few), 1) \\cup \(last.few))",
-      size: made.reduce(0) { $0 + $1.size }, fewSize: last.fewSize + 1,
-      fewText: "\(last.fewSize + 1) samples of \(nominal.name)", limits: made.flatMap(\.limits),
+      few: "(\((one + [last.few]).joined(separator: " \\cup ")))",
+      size: made.reduce(0) { $0 + $1.size }, fewSize: last.fewSize + one.count,
+      fewText: "\(last.fewSize + one.count) samples of \(nominal.name)",
+      limits: made.flatMap(\.limits),
       needs: isFree ? [] : made.reduce(into: []) { $0.formUnion($1.needs) },
       isComplete: omitted == omittedCases.count && made.allSatisfy(\.isComplete))
   }
@@ -3490,7 +3541,13 @@ func makeSilModel(
   if !guarded.isEmpty {
     notes.append("not called when a precondition forbids it: \(guarded.joined(separator: ", "))")
   }
-  if enumStart != nil { notes.append("starts from a value of every case") }
+  if let enumStart {
+    notes.append("starts from a value of every case")
+    let limits = enumStart.limits.joined(separator: "; ")
+    if !limits.isEmpty {
+      notes.append("NOT COVERED by this result: other first values than \(limits)")
+    }
+  }
   for item in values.omittedCases.sorted() {
     notes.append("NOT COVERED by this result: \(item)")
   }

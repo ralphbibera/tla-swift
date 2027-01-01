@@ -771,6 +771,8 @@ final class SilTranslator {
     /// The tasks that this block can still wait for.
     var tasks: Set<Int> = []
     var versions = 0
+    /// What holds the payloads of indirect cases.
+    private var sealedBoxes: Set<String> = []
     var output = ""
     var returned: [String] = []
     /// The blocks from which the function can return or throw. Every other block ends in a trap.
@@ -1216,6 +1218,14 @@ final class SilTranslator {
     }
 
     func boxFieldType(_ type: String) -> String? {
+      if type.hasPrefix("<"), let open = type.range(of: "> { "),
+        let close = type.range(of: " } <", options: .backwards)
+      {
+        let arguments = silArguments(String(type[type.index(before: close.upperBound)...]))
+        let names = Dictionary(zip(silArguments(type), arguments)) { first, _ in first }
+        let contents = type[type.index(open.lowerBound, offsetBy: 2)..<close.upperBound].dropLast(2)
+        return boxFieldType(silReplaceNames(String(contents), names))
+      }
       guard type.hasPrefix("{ var ") || type.hasPrefix("{ let @sil_weak "),
         let contents = silBetween(type, "{ ", " }")?.dropFirst(4),
         silSplit(String(contents)).count == 1
@@ -1232,7 +1242,9 @@ final class SilTranslator {
 
     func write(_ place: Place, _ value: String) {
       var text = value
-      if !place.steps.isEmpty {
+      if sealedBoxes.contains(place.root) {
+        text = "Assert(FALSE, \"tla-swift can't model a change inside an indirect case\")"
+      } else if !place.steps.isEmpty {
         let path = place.steps.map(\.path).joined()
         text = "[\(current[place.root] ?? place.root) EXCEPT !\(path) = \(value)]"
       }
@@ -2391,7 +2403,14 @@ final class SilTranslator {
         }
         bind(instruction, "<<\(try ids.map(value).joined(separator: ", "))>>")
       case "enum":
-        let payload = try ids.first.map { ", v |-> \(try value($0))" } ?? ""
+        var payload = ""
+        if let id = ids.first, case .box(let place) = try symbol(id) {
+          // Swift never changes the box of an indirect case, so the value in it stands for it.
+          sealedBoxes.insert(place.root)
+          payload = ", v |-> \(read(place))"
+        } else if let id = ids.first {
+          payload = ", v |-> \(try value(id))"
+        }
         bind(instruction, "[t |-> \(caseTag(text))\(payload)]")
       case "unchecked_enum_data": bind(instruction, "\(try value(ids[0])).v")
       case "init_enum_data_addr", "unchecked_inplace_enum_data_addr",
@@ -2432,10 +2451,14 @@ final class SilTranslator {
         current[root] = owner.initialValue(concrete(type))
         symbols[id] = .box(Place(root: root))
       case "project_box":
-        guard let box = ids.first, silSplit(text).last == "0",
-          case .box(let place) = try symbol(box)
-        else { throw fail(text) }
-        symbols[id] = .address(place)
+        guard let box = ids.first, silSplit(text).last == "0" else { throw fail(text) }
+        switch try symbol(box) {
+        case .box(let place): symbols[id] = .address(place)
+        case .value(let name):
+          sealedBoxes.insert(name)
+          symbols[id] = .address(Place(root: name))
+        default: throw fail(text)
+        }
       case "project_existential_box":
         guard let box = ids.first else { throw fail(text) }
         symbols[id] = .address(try place(box).adding(.payload))

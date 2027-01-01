@@ -62,6 +62,9 @@ let silValueModule = #"""
 private let silTypeLimit = 500
 private let silCallLimit = 2500
 let silFairLimit = 100
+/// How many values of its own type a tree has below it, and how many of them fill the next level.
+let silNestedLevels = 3
+let silNestedLimit = 20
 /// As in tla-ts, a search that makes too many calls starts again on the next rung.
 enum SilRung: Int {
   /// Every value that the docs list.
