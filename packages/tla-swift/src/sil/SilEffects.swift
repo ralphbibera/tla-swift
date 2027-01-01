@@ -90,7 +90,14 @@ func silElements(_ type: String) -> String? {
   if type.hasPrefix("ReversedCollection<"), let base = silElements(arguments[0]) {
     return "SilReverse(\(base.replacingOccurrences(of: "$0", with: "($0._base)")))"
   }
-  if type.hasPrefix("EnumeratedSequence<"), silElements(arguments[0]) != nil { return "($0)" }
+  if type.hasPrefix("Slice<ReversedCollection<Array<"), let base = silElements(arguments[0]) {
+    let all = base.replacingOccurrences(of: "$0", with: "($0._base)")
+    return
+      "SubSeq(\(all), Len(\(all)) - $0._startIndex.base + 1, Len(\(all)) - $0._endIndex.base)"
+  }
+  if type.hasPrefix("EnumeratedSequence<"), let base = silElements(arguments[0]) {
+    return "SilEnumerate(\(base.replacingOccurrences(of: "$0", with: "($0._base)")))"
+  }
   if type.hasPrefix("FlattenSequence<"), silFlattened(arguments[0]) != nil { return "($0)" }
   if type.hasPrefix("Zip2Sequence<"), arguments.count == 2,
     let first = silElements(arguments[0]), let second = silElements(arguments[1])
@@ -110,8 +117,20 @@ private func silFlattened(_ type: String) -> String? {
     + part.replacingOccurrences(of: "$0", with: "\(outer)[silI]") + "])"
 }
 
-private func reversedElements(_ type: String) -> String? {
-  type.hasPrefix("ReversedCollection<") ? silElements(type) : nil
+/// The elements of a collection that is a view of another one.
+private func viewElements(_ type: String) -> String? {
+  ["ReversedCollection<", "EnumeratedSequence<"].contains(where: type.hasPrefix)
+    ? silElements(type) : nil
+}
+
+/// Whether the iterator of a sequence is a sequence of the elements that are left. The others have
+/// the fields that they have in Swift.
+private func isIteratedByElements(_ type: String) -> Bool {
+  silElements(type) != nil
+    && ![
+      "ReversedCollection<", "EnumeratedSequence<", "Zip2Sequence<", "DropFirstSequence<",
+      "EmptyCollection<",
+    ].contains(where: type.hasPrefix)
 }
 
 /// The elements of a collection whose order Swift picks anew in every run, as a TLA+ set.
@@ -331,16 +350,26 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "SilExtreme(\(elements), \(less), \(isMax))")
   case "@$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg" where isArrayType(type):
     return SilEffect(result: "[lowerBound |-> 0, upperBound |-> Len($0)]")
+  case "@$sSTsSQ7ElementRpzrlE13elementsEqualySbqd__STRd__AAQyd__ABRSlF":
+    guard let one = silElements(type), let other = silElements(source) else { return nil }
+    return SilEffect(
+      result: "(\(one.replacingOccurrences(of: "$0", with: "$1")) = \(other))")
+  case "@$sSTsSQ7ElementRpzrlE6starts4withSbqd___tSTRd__AAQyd__ABRSlF":
+    guard let all = silElements(type)?.replacingOccurrences(of: "$0", with: "$1"),
+      let first = silElements(source)
+    else { return nil }
+    return SilEffect(
+      result: "(Len(\(first)) <= Len(\(all)) /\\ SubSeq(\(all), 1, Len(\(first))) = \(first))")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where isArrayType(type):
     return SilEffect(result: "(\\E silI \\in 1..Len($1) : $1[silI] = $0)")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where silElements(type) != nil:
     return elementSet(type, 1).map { SilEffect(result: "($0 \\in \($0))") }
-  case "@$sSlsE5countSivg" where reversedElements(type) != nil:
-    return reversedElements(type).map { SilEffect(result: "Len(\($0))") }
-  case "@$sSlsE5first7ElementQzSgvg" where reversedElements(type) != nil:
-    return reversedElements(type).map { SilEffect(result: "SilEnd(\($0), 1)") }
-  case "@$sSKsE4last7ElementQzSgvg" where reversedElements(type) != nil:
-    return reversedElements(type).map { SilEffect(result: "SilEnd(\($0), Len(\($0)))") }
+  case "@$sSlsE5countSivg" where viewElements(type) != nil:
+    return viewElements(type).map { SilEffect(result: "Len(\($0))") }
+  case "@$sSlsE5first7ElementQzSgvg" where viewElements(type) != nil:
+    return viewElements(type).map { SilEffect(result: "SilEnd(\($0), 1)") }
+  case "@$sSKsE4last7ElementQzSgvg" where viewElements(type) != nil:
+    return viewElements(type).map { SilEffect(result: "SilEnd(\($0), Len(\($0)))") }
   case "@$sSKsE8reverseds18ReversedCollectionVyxGyF":
     return SilEffect(result: "[_base |-> $0]")
   case "@$sSTsE8reversedSay7ElementQzGyF":
@@ -351,7 +380,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "($0 = $1)")
   case "@$sSlsE7isEmptySbvg":
     if isArrayType(type) { return SilEffect(result: "(Len($0) = 0)") }
-    if let elements = reversedElements(type) {
+    if let elements = viewElements(type) {
       return SilEffect(result: "(Len(\(elements)) = 0)")
     }
     if type.hasPrefix("Set<") { return SilEffect(result: "($0 = {})") }
@@ -480,7 +509,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$ss21StrideThroughIteratorV4nextxSgyF" where type == "Int":
     return sequenceNextEffect
   case "@$sSTsE10enumerateds18EnumeratedSequenceVyxGyF":
-    return silElements(type).map { SilEffect(result: "SilEnumerate(\($0))") }
+    return SilEffect(result: "[_base |-> $0]")
   case "@$sSS8IteratorV4nextSJSgyF", "@$sSD8IteratorV4nextx3key_q_5valuetSgyF",
     "@$sSD4KeysV8IteratorV4nextxSgyF", "@$sSD6ValuesV8IteratorV4nextq_SgyF",
     "@$sSh8IteratorV4nextxSgyF", "@$sSD8IteratorVyxq__GStsSt4next7ElementQzSgyFTW",
@@ -488,10 +517,20 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     "@$sSD6ValuesV8IteratorVyxq___GStsSt4next7ElementQzSgyFTW",
     "@$sSh8IteratorVyx_GStsSt4next7ElementQzSgyFTW":
     return sequenceNextEffect
-  case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF":
-    return silElements(type).map { _ in SilEffect(result: "$0") }
-  case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF":
-    return silElements(type).map { _ in sequenceNextEffect }
+  case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF" where isIteratedByElements(type):
+    return silElements(type).map {
+      let elements = $0.replacingOccurrences(of: "$0", with: "($0._base)")
+      return SilEffect(result: "[_base |-> \(elements), _count |-> 0]")
+    }
+  case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF"
+  where isIteratedByElements(type):
+    return SilEffect(
+      result:
+        "(IF Len($0._base) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> <<$0._count, Head($0._base)>>])",
+      writes: [
+        0:
+          "(IF Len($0._base) = 0 THEN $0 ELSE [_base |-> Tail($0._base), _count |-> $0._count + 1])"
+      ])
   case "@$sSTsST7ElementRpzrlE6joineds15FlattenSequenceVyxGyF":
     return silFlattened(type).map { SilEffect(result: $0) }
   case "@$ss15FlattenSequenceV12makeIteratorAB0D0Vyx_GyF":

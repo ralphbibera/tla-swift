@@ -113,6 +113,33 @@ final class SilSequenceTests: XCTestCase {
       try count("back[back.endIndex]").failure?.message.contains("Index out of range"), true)
   }
 
+  func testReadsViewsAsSwiftLaysThemOut() throws {
+    func assertHolds(_ condition: String, line: UInt = #line) throws {
+      let result = try check(
+        """
+        var found = 0
+        func step() { let all = [3, 1, 2], at = 1; found = (\(condition)) ? 1 : 2 }
+        /// @always
+        func isMissing() -> Bool { found != 1 }
+        /// @always
+        func holds() -> Bool { found != 2 }
+        """)
+      XCTAssertEqual(
+        result.violation?.name, "isMissing", result.failure?.message ?? condition, line: line)
+    }
+    try assertHolds("all.enumerated().underestimatedCount <= 3")
+    try assertHolds(
+      "all.reversed().enumerated().map { $0.offset * 10 + $0.element } == [2, 11, 23]")
+    try assertHolds(
+      "{ var sum = 0; for (one, two) in zip(all, all.dropFirst()) { sum += one * two }; return sum }() == 5"
+    )
+    try assertHolds(
+      "{ var sum = 0; for (one, two) in zip(all, all.indices) { sum += one * two }; return sum }() == 5"
+    )
+    try assertHolds("all[at...].elementsEqual([1, 2]) && all.indices.starts(with: [0, 1])")
+    try assertHolds("Array(all.reversed().prefix(2)) == [2, 1]")
+  }
+
   func testNamesAFieldThatTheModelLeavesOut() throws {
     let module = """
       ---- MODULE Program ----

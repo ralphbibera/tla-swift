@@ -102,6 +102,15 @@ These work, and what follows says what is refused:
 - `AnyIterator` and `AnySequence`, and a generic collection
 - an iterator that reads the variable that its elements are added to, because Swift stops there
 
+## Views of a collection
+
+`enumerated()`, `reversed()`, `zip`, `joined()`, `stride`, `repeatElement`, ranges and slices can be gone over, and given to `Array(_:)`, `map`, `filter`, `contains`, `reduce` and the like. Slices can be joined, as in `items[1...] + items[..<1]`. These are refused by name:
+
+- `lazy` with `map`, `filter`, `prefix(while:)` or `drop(while:)`
+- `joined(separator:)` of arrays, `sequence(first:next:)`, a `stride` over `Double`, and `zip` with a range without an end
+- most parts and indices of `enumerated()`, of a closed range and of a `Set`. Make an `Array` first
+- changes inside a slice, such as `slice[1] = 0`, `slice.sort()` and `slice.insert(_:at:)`. Adding to its end works
+
 ## Sets and dictionaries
 
 Swift picks the order of a set or dictionary anew in every run. A loop, `map`, `forEach`, `first` or `Array(_:)` over one is checked in every order of up to 3 elements, and in 6 of the orders of more. The trace shows the order as `SilOrder`, and a `NOT COVERED` line names the orders that were not tried. Such a loop is refused in async code, in rules about the future, in contracts and with `-checkDeadlock`.

@@ -130,6 +130,7 @@ let silLibraryStructs:
       (
         "EnumeratedSequence.Iterator", [], [("_base", "Base.Iterator"), ("_count", "Int")]
       ),
+      ("EnumeratedSequence.Index", [], [("base", "Base.Index"), ("_offset", "Int")]),
       ("ReversedCollection", ["Base"], [("_base", "Base")]),
       ("ReversedCollection.Index", [], [("base", "Base.Index")]),
       (

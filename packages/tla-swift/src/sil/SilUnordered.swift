@@ -89,7 +89,7 @@ func silElementType(_ type: String) -> String? {
   case "Array", "ContiguousArray", "ArraySlice", "Set", "Repeated", "EmptyCollection":
     return arguments[0]
   case "Dictionary": return "(\(arguments.joined(separator: ", ")))"
-  case "ReversedCollection", "PrefixSequence", "DropFirstSequence":
+  case "ReversedCollection", "Slice", "PrefixSequence", "DropFirstSequence":
     return silElementType(arguments[0])
   case "FlattenSequence": return silElementType(arguments[0]).flatMap(silElementType)
   case "EnumeratedSequence": return silElementType(arguments[0]).map { "(Int, \($0))" }

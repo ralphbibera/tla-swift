@@ -3634,6 +3634,12 @@ final class SilTranslator {
       {
         return .function(operation == "==" ? "@equal" : "@reversed\(operation)")
       }
+      if type.hasSuffix(">.Index"), let list = silBetween(type, "EnumeratedSequence", "< where "),
+        let base = silArguments(list).first,
+        ["Array<", "ContiguousArray<", "ArraySlice<", "Range<Int>"].contains(where: base.hasPrefix)
+      {
+        return .function("@enumerated\(operation)")
+      }
       let name = "protocol witness for static \(conformance).\(operation) "
       guard
         let witness = owner.witness(name, of: type)
