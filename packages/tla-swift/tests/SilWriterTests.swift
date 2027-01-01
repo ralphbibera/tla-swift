@@ -473,7 +473,8 @@ final class SilWriterTests: XCTestCase {
 
   func testTheDeinitOfAValueThatCanNotBeCopiedIsNamed() throws {
     for declared in [
-      "struct Token: ~Copyable { let n: Int; deinit { CODE } }"
+      "struct Token: ~Copyable { let n: Int; deinit { CODE } }",
+      "struct Token: ~Copyable { var n: Int; init(n: Int) { self.n = n }; deinit { CODE } }",
     ] {
       for code in [
         "if Int.max - n + 2 > 0 { _ = n }", "precondition(zero() == 1)", "print(1 / zero())",

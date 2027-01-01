@@ -280,6 +280,11 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
 /// The deinits with code of their own, for the classes and the structs that can't be copied that
 /// these functions make. Those of subclasses call the one of the superclass.
 private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) -> [String] {
+  // An init that sets each property alone never makes the whole struct at once.
+  let started = functions.compactMap { function in
+    initializedType(
+      silWithoutArguments(function.name).replacingOccurrences(of: "specialized ", with: ""))
+  }.filter { module.nominals[$0]?.kind == .structure }
   let made = Set(
     functions.flatMap(\.blocks).flatMap(\.instructions).compactMap { instruction -> String? in
       switch instruction.name {
@@ -290,7 +295,8 @@ private func writtenDeinits(_ functions: [SilFunction], in module: SilModule) ->
         return String(type.prefix { $0 != " " })
       default: return nil
       }
-    }.flatMap(module.superclasses))
+    }.flatMap(module.superclasses)
+  ).union(started)
   return module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isLibrary && made.contains(String(function.name.dropLast(7)))
       && isWrittenDeinit(function, in: module)
