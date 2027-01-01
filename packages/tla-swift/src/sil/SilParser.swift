@@ -147,6 +147,7 @@ struct SilGlobal {
 }
 
 struct SilModule {
+  var textMode = SwiftTextMode.units
   var dispatch = SilDispatch()
   var functions: [String: SilFunction] = [:]
   var order: [String] = []
@@ -409,7 +410,8 @@ extension SilModule {
   }
 }
 
-func parseSil(_ text: String) throws -> SilModule {
+func parseSil(_ compiled: String) throws -> SilModule {
+  let text = silSpelled(compiled, escapesText: true)
   // The compiler's name for what a lazy property keeps isn't one in TLA+.
   let source = text.replacingOccurrences(of: "$__lazy_storage_$_", with: "lazy_storage_")
   var module = SilModule()

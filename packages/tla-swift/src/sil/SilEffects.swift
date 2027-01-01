@@ -6,6 +6,8 @@ struct SilEffect {
   /// When the model does not cover the arguments, the check stops with `refusal`.
   var refuse: String?
   var refusal = ""
+  /// Whether it refuses only because it counts Characters, which a program in Unicode mode can do.
+  var countsCharacters = false
   /// The arguments that must be left out, because the model covers only their default.
   var defaults: [Int] = []
   var result = "0"
@@ -529,6 +531,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
       refuse: "~SilCanCountString($0)",
       refusal:
         "tla-swift can't model String.\(upper ? "uppercased" : "lowercased") outside ASCII without CRLF",
+      countsCharacters: true,
       result: "SilChangeCase($0, \(upper ? "TRUE" : "FALSE"))")
   case "@$sSJ2eeoiySbSJ_SJtFZ": return SilEffect(result: "($0 = $1)")
   case "@$sSS6appendyySSF":
@@ -537,6 +540,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(
       refuse: "~SilCanCountString($0)",
       refusal: "tla-swift can't model String.count outside ASCII without CRLF",
+      countsCharacters: true,
       result: "Len($0)")
 
   case "@$ss9_typeName_9qualifiedSSypXp_SbtF":

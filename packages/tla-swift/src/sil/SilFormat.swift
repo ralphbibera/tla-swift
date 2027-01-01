@@ -17,7 +17,10 @@ let silFormatOperators: [Builtin] = [
   },
   defineOperator("SilFormat", 2) { arguments in
     let (format, values) = try readFormat(arguments)
-    return .string(TlaString.get(String(format: format, arguments: values.map(\.argument))))
+    let made = String(format: format, arguments: values.map(\.argument))
+    if made.utf8.allSatisfy({ $0 < 0x80 }) { return .string(TlaString.get(made)) }
+    let keepsBytes = swiftTextMode == .charactersAndBytes
+    return .string(rankString(TlaString.get(try SwiftText.normalize(made, keepsBytes: keepsBytes))))
   },
 ]
 
@@ -88,6 +91,11 @@ private func makeInteger(_ number: Int, _ type: String) -> (any CVarArg)? {
 
 /// Why the result isn't the same everywhere, or why C doesn't define it. Nil when it is known.
 private func findRefusal(_ format: String, _ values: [SilFormatValue]) -> String? {
+  let texts = values.compactMap { if case .text(let text) = $0 { text } else { nil } }
+  // NSString can take it for the mark of a byte order, and drop it.
+  if ([format] + texts).contains(where: { $0.unicodeScalars.contains("\u{FEFF}") }) {
+    return "U+FEFF"
+  }
   var rest = format.unicodeScalars[...]
   var left = values[...]
   while let mark = rest.firstIndex(of: "%") {
@@ -128,8 +136,11 @@ private func findRefusal(_ format: String, _ values: [SilFormatValue]) -> String
       ("g", .fraction(let number, _)), ("G", .fraction(let number, _)):
       guard ["", "l"].contains(size) else { return text }
       if number.isNaN { return "a NaN, which has another text on other systems" }
-    case ("@", .text):
+    case ("@", .text(let item)):
       guard size.isEmpty else { return text }
+      if text != "%@", !item.utf8.allSatisfy({ $0 < 0x80 }) {
+        return "\(text) and text outside ASCII"
+      }
     case ("d", _), ("i", _), ("u", _), ("x", _), ("X", _), ("o", _), ("f", _), ("F", _), ("e", _),
       ("E", _), ("g", _), ("G", _), ("@", _):
       return "\(text) and an argument of another type"

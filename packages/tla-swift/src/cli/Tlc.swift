@@ -600,7 +600,7 @@ private func checkSwift(
     var folder = directory
     if models.count > 1, let title = model.title {
       let rules = model.group.map { ": \($0.names)" } ?? ""
-      writeStdout("\(index > 0 ? "\n" : "")Checking \(title)\(rules)\n")
+      writeStdout("\(index > 0 ? "\n" : "")Checking \(silWritten(title + rules))\n")
       folder = directory.map { "\($0)/\(model.folder)" }
     }
     let isLeftOut = models.count > 1 && model.isStateless

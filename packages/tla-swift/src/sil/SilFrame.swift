@@ -5,6 +5,7 @@ struct SilFrame {
   let rules: [String]
   let module: String
   let constants: String
+  let textMode: SwiftTextMode
 
   func text(_ view: SilView?) throws -> String {
     guard let view else { return "" }
@@ -18,6 +19,7 @@ struct SilFrame {
       ? []
       : listValues(
         known.map(\.set), module: module, constants: constants, view: view,
+        textMode: textMode,
         types: known.map(\.type), limit: 50)[...]
     let steps = actions.map { action, values -> String in
       let names = values.indices.map { $0 < action.names.count ? action.names[$0] : "p\($0 + 1)" }
@@ -34,7 +36,7 @@ struct SilFrame {
     lines += steps.isEmpty ? ["  no action"] : steps.map { "  \\/ \($0)" }
     lines.append("====")
     if !rules.isEmpty { lines += ["RULES"] + rules.map { "  \($0)" } }
-    return lines.joined(separator: "\n") + "\n"
+    return silWritten(lines.joined(separator: "\n") + "\n")
   }
 
   private func braced(_ values: String) -> String {

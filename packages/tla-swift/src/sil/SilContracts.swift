@@ -254,8 +254,8 @@ func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> 
 
 /// The values in each set, as a reader of Swift would list them.
 func listValues(
-  _ sets: [String], module: String, constants: String, view: SilView, types: [String],
-  limit: Int = 8
+  _ sets: [String], module: String, constants: String, view: SilView,
+  textMode: SwiftTextMode, types: [String], limit: Int = 8
 ) throws -> [String] {
   let end = "\n\n====\n"
   let definitions = sets.enumerated().map { "SilListed\($0) == \($1)" }.joined(separator: "\n")
@@ -263,7 +263,7 @@ func listValues(
     source: .text(String(module.dropLast(end.count)) + "\n\n" + definitions + end),
     config: .text("INIT Init\nNEXT Next\n" + constants))
   options.allowsWideIntegers = true
-  options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+  options.loadModule = { $0 == silLibraryModuleName ? getSilLibrary(textMode) : nil }
   // Preparing the module runs its constants, and one of them can recurse without an end.
   return try withLargeStack {
     let prepared = try prepareSearch(options, getCheckerConfigStrings(0))

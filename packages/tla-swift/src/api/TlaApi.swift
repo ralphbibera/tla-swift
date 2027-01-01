@@ -702,7 +702,7 @@ private func convertTrace(_ steps: [TraceStep]) -> [TLA.TraceStep] {
 
 private func convertViolation(_ violation: Violation) -> TLA.Violation {
   TLA.Violation(
-    name: violation.name,
+    name: silWritten(violation.name),
     trace: convertTrace(violation.trace),
     loopStart: violation.loopStart,
     message: violation.message

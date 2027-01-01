@@ -348,9 +348,13 @@ private enum SequenceView {
   case elements(ValueArray)
   case units(TextUnits)
 
-  var length: Int {
+  func getLength() throws -> Int {
     switch self {
-    case .string(let string): return string.length
+    case .string(let string):
+      if swiftTextMode != .units, !SwiftText.isPlain(string.units) {
+        return try SwiftText.ends(string).count
+      }
+      return string.length
     case .elements(let elements): return elements.length
     case .units(let units): return units.length
     }
@@ -404,6 +408,13 @@ private func sliceSequence(_ sequence: SequenceView, _ start: Int, _ end: Int? =
   case .units(let units):
     return .object(try stringToUnits(TlaString.get(sliceUnits(units.text.units))))
   case .string(let string):
+    if swiftTextMode != .units, !SwiftText.isPlain(string.units) {
+      let ends = try SwiftText.ends(string)
+      let units = string.units[
+        (start == 0 ? 0 : ends[start - 1])..<(end.map { $0 == 0 ? 0 : ends[$0 - 1] }
+          ?? string.length)]
+      return .string(rankString(TlaString.get(Array(units))))
+    }
     return .string(rankString(TlaString.get(sliceUnits(string.units))))
   case .elements(let elements):
     if let end {
@@ -490,6 +501,9 @@ private func createConcatOperator() -> Builtin {
         throw TlaModuleError(
           "\(concatRightStringMessage)\n\(prettyPrint(try formatValue(right)))")
       }
+      if swiftTextMode != .units {
+        return .string(rankString(try SwiftText.join(leftString, rightString)))
+      }
       return .string(rankString(TlaString.get(leftString.units + rightString.units)))
     case .elements(let elements):
       return try getConcatResult(elements)
@@ -547,13 +561,14 @@ private func createSubSeqOperator() -> Builtin {
   defineOperator("SubSeq", 3) { args in
     let first = getItem(Array(args.items), 0)
     let sequence = try getSequenceView(args, "SubSeq")
+    let length = try sequence.getLength()
     let start = try getSubSeqIndex(args, 1, "second")
     let end = try getSubSeqIndex(args, 2, "third")
     if start > end { return try sliceSequence(sequence, 0, 0) }
     let outOfDomain: (position: String, value: Int)? =
-      start < 1 || start > sequence.length
+      start < 1 || start > length
       ? (position: "second", value: start)
-      : end > sequence.length
+      : end > length
         ? (position: "third", value: end)
         : nil
     if let outOfDomain {
@@ -562,7 +577,7 @@ private func createSubSeqOperator() -> Builtin {
         "The \(outOfDomain.position) argument of SubSeq must be in the domain of its first argument:\n\(prettyPrint(try formatValue(value)))\n, but instead it is\n\(outOfDomain.value)"
       )
     }
-    if start == 1 && end == sequence.length, let first,
+    if start == 1 && end == length, let first,
       case .object(let firstObject) = first, firstObject.kind == .function
     {
       return .object(try copySequence(firstObject.asFunction))
@@ -599,14 +614,14 @@ private func createSequencesOperators(_ version: TlcVersion) throws -> [Builtin]
         .object(SequenceSetValue(try getValue(args, 0, "Seq")))
       },
       defineOperator("Len", 1) { args in
-        .number(try getSequenceView(args, "Len").length)
+        .number(try getSequenceView(args, "Len").getLength())
       },
       createConcatOperator(),
       createAppendOperator(appendMessage),
       createHeadOperator(),
       defineOperator("Tail", 1) { args in
         let sequence = try getSequenceView(args, "Tail")
-        if sequence.length == 0 {
+        if try sequence.getLength() == 0 {
           throw TlaModuleError("Attempted to apply Tail to the empty sequence.")
         }
         return try sliceSequence(sequence, 1)
@@ -719,7 +734,7 @@ func getJavaOverrides(
   if name == "IOUtils" { return createIoUtilsOperators(files, evaluateReplaced) }
   if name == "TransitiveClosure" { return transitiveClosureOperators }
   if name == silLibraryModuleName, allowsWideIntegers {
-    return silDoubleOperators + silFormatOperators
+    return silDoubleOperators + silFormatOperators + swiftTextOperators
   }
   if name == "AnySet" {
     return [

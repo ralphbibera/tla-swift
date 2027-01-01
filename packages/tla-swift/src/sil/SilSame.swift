@@ -26,7 +26,7 @@ private struct ComparedFunction {
     self.path = path
     let shared = other.flatMap { $0.path == path ? $0.translator.module : nil }
     let module = try shared ?? readSilProgram([path])
-    let matches = callableFunctions(module).filter { $0.name.hasPrefix(target + "(") }
+    let matches = callableFunctions(module).filter { $0.name.hasPrefix(silSpelled(target) + "(") }
     guard let match = matches.first else {
       throw BadReference(message: "no top-level function \(target) in \(path)")
     }

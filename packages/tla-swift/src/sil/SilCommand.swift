@@ -27,6 +27,21 @@ func compileSilGroups(
   _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false,
   trace: [ObservedState]? = nil, isStrictAboutThrows: Bool = false
 ) throws -> [SilModel] {
+  do {
+    return try makeSilGroups(
+      paths, calls: calls, sourceDirectory: sourceDirectory, isDeadlockChecked: isDeadlockChecked,
+      trace: trace, isStrictAboutThrows: isStrictAboutThrows)
+  } catch let error as SilError {
+    throw SilError(description: silWritten(error.description))
+  } catch let error as TlaTraceError {
+    throw TlaTraceError(silWritten(error.message))
+  }
+}
+
+private func makeSilGroups(
+  _ paths: [String], calls: Int?, sourceDirectory: URL?, isDeadlockChecked: Bool,
+  trace: [ObservedState]?, isStrictAboutThrows: Bool
+) throws -> [SilModel] {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -123,7 +138,7 @@ func compileSilGroups(
   /// Compiles the program again together with code that makes the compiler write what was missing.
   func emit(adding source: String, name: String) throws -> SilModule {
     let file = directory.appendingPathComponent(name)
-    try Data(source.utf8).write(to: file)
+    try Data(silWritten(source).utf8).write(to: file)
     var extended = SilBuild(
       module: build.module, sources: build.sources + [file.path], flags: build.flags)
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
@@ -252,11 +267,11 @@ func compileSilGroups(
 func selectChecks(_ models: [SilModel], isTraced: Bool, isDumped: Bool) throws -> [SilModel] {
   let followed = models.filter { !$0.isStateless }
   if isTraced || isDumped, followed.count > 1 {
-    let titles = followed.compactMap(\.title).joined(separator: " and ")
+    let titles = followed.compactMap(\.title).map(silWritten).joined(separator: " and ")
     throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
   }
   if isTraced { return [try selectTraced(models)] }
-  guard isDumped, let title = followed.first?.title else { return models }
+  guard isDumped, let title = followed.first?.title.map(silWritten) else { return models }
   var models = models
   for index in models.indices where models[index].isStateless {
     models[index].fileNotes.append(
@@ -275,9 +290,9 @@ private func selectTraced(_ models: [SilModel]) throws -> SilModel {
     let title = model.title ?? ""
     let rules = model.group.map { ": \($0.names)" } ?? ""
     traced.fileNotes.append(
-      "NOT COVERED by this result: \(title)\(rules). They have no state to follow, so check them without --trace"
+      "NOT COVERED by this result: \(silWritten(title + rules)). They have no state to follow, so check them without --trace"
     )
-    let unwatched = model.watched.subtracting(traced.watched).sorted()
+    let unwatched = model.watched.subtracting(traced.watched).map(silWritten).sorted()
     if !unwatched.isEmpty {
       traced.fileNotes.append(
         "NOT COVERED by this result: an error that these throw: \(unwatched.joined(separator: ", "))"
@@ -319,7 +334,7 @@ func isLimitNote(_ note: String) -> Bool {
 /// The note in a line that the search itself prints, when the values of a check turn out to say nothing.
 func getPrintedNote(_ text: String) -> String? {
   guard text.hasPrefix("\"NOT COVERED by this result: "), text.hasSuffix("\"") else { return nil }
-  return String(text.dropFirst().dropLast())
+  return silWritten(String(text.dropFirst().dropLast()))
 }
 
 /// Says which loop invariants none of the checks of a file tests.

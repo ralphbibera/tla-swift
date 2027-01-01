@@ -236,8 +236,9 @@ final class SilTests: XCTestCase {
     let uppercase = source.replacingOccurrences(of: ".lowercased()", with: "")
       .replacingOccurrences(of: "az-7", with: "AZ-7")
     XCTAssertEqual(try check(uppercase).violation?.name, "valid")
-    let nonASCII = source.replacingOccurrences(of: "aZ-7", with: "ß")
-    XCTAssertEqual(try check(nonASCII).status, .error)
+    let sharpS = source.replacingOccurrences(of: "aZ-7", with: "ß")
+      .replacingOccurrences(of: "az-7", with: "ss")
+    XCTAssertEqual(try check(sharpS).violation?.name, "valid")
   }
 
   func testTypedThrow() throws {
@@ -449,7 +450,8 @@ final class SilTests: XCTestCase {
     let bad = source.replacingOccurrences(
       of: "text.index(after: space)", with: "text.index(after: text.endIndex)")
     try checkRefusal(bad, "String index is out of bounds")
-    try checkRefusal(source.replacingOccurrences(of: "ab c", with: "a\\r\\nb c"), "without CRLF")
+    let lines = source.replacingOccurrences(of: "ab c", with: "a\\r\\nb c")
+    XCTAssertEqual(try check(lines).status, .success)
   }
 
   func testReadsNumbersFromText() throws {

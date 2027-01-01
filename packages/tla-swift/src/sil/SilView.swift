@@ -52,6 +52,7 @@ struct SilView {
   let symmetricCases: [String: (type: String, name: String)]
   let rawValues: [String: [String: SilRawValue]]
   let isScheduled: Bool
+  let textMode: SwiftTextMode
   var actions: [String: Action] = [:]
   /// Whether every step of a trace is a call that a contract judges.
   var hasContracts = false
@@ -114,7 +115,7 @@ struct SilView {
       else { continue }
       for slot in 0..<slots.length {
         guard let stack = try readField(slots[slot], "stack"), try !isEmpty(stack) else { continue }
-        running.append("\(name.text) (call \(slot + 1))")
+        running.append("\(silWritten(name.text)) (call \(slot + 1))")
       }
     }
     return running
@@ -150,7 +151,7 @@ struct SilView {
           arguments[index],
           action.flatMap { index < $0.parameters.count ? $0.parameters[index] : nil } ?? "", heap))
     }
-    let head = "\(name.text)(\(shown.joined(separator: ", ")))"
+    let head = "\(silWritten(name.text))(\(shown.joined(separator: ", ")))"
     let isVoid = action?.result == nil || action?.result == "()"
     if kind.text == "ret" {
       return isVoid
@@ -164,15 +165,15 @@ struct SilView {
   func label(_ name: String, _ arguments: [Value]) throws -> String {
     guard let action = actions[name] else {
       let shown = try arguments.map { try format(resolve($0, "", nil)) }
-      return name + (shown.isEmpty ? "" : "(\(shown.joined(separator: ", ")))")
+      return silWritten(name) + (shown.isEmpty ? "" : "(\(shown.joined(separator: ", ")))")
     }
     let shown = try arguments.enumerated().map { index, value in
       let type = index < action.parameters.count ? action.parameters[index] : ""
       return try format(resolve(value, type, nil))
     }
-    guard !shown.isEmpty else { return action.label }
-    return action.name + "(\(shown.joined(separator: ", ")))"
-      + action.label.dropFirst(action.name.count)
+    guard !shown.isEmpty else { return silWritten(action.label) }
+    return silWritten(action.name) + "(\(shown.joined(separator: ", ")))"
+      + silWritten(String(action.label.dropFirst(action.name.count)))
   }
 
   // MARK: Values
@@ -258,7 +259,7 @@ struct SilView {
     let isStandIn = name.contains(" ")
     let payload =
       try isStandIn ? [] : inside.map { [SilShownField(name: nil, value: try part($0, ""))] } ?? []
-    return .choice(name: name, raw: nil, payload: payload)
+    return .choice(name: silWritten(name), raw: nil, payload: payload)
   }
 
   private func showParts(
@@ -289,7 +290,7 @@ struct SilView {
     case .structure:
       let fields = try nominal.fields.compactMap { field in
         try readField(value, field.name).map {
-          SilShownField(name: field.name, value: try part($0, field.type))
+          SilShownField(name: silWritten(field.name), value: try part($0, field.type))
         }
       }
       return fields.count == nominal.fields.count ? .structure(fields) : .plain(value)
@@ -299,22 +300,27 @@ struct SilView {
       else { return .plain(value) }
       let raw = rawValues[nominal.name]?[name]
       guard let inside, let payload = member.payload else {
-        return .choice(name: name, raw: raw, payload: [])
+        return .choice(name: silWritten(name), raw: raw, payload: [])
       }
       let parts = tupleParts("(\(payload))")
       if parts.count == 1, let label = parts[0].label, let items = try getSequenceElements(inside),
         items.length == 1
       {
         let value = try part(items[0], parts[0].type)
-        return .choice(name: name, raw: raw, payload: [SilShownField(name: label, value: value)])
+        return .choice(
+          name: silWritten(name), raw: raw,
+          payload: [SilShownField(name: silWritten(label), value: value)])
       }
       if parts.count > 1, let items = try getSequenceElements(inside) {
-        return .choice(name: name, raw: raw, payload: try makeParts(items, parts, part))
+        return .choice(
+          name: silWritten(name), raw: raw, payload: try makeParts(items, parts, part))
       }
       return .choice(
-        name: name, raw: raw,
+        name: silWritten(name), raw: raw,
         payload: [
-          SilShownField(name: parts.first?.label, value: try part(inside, parts.first?.type ?? ""))
+          SilShownField(
+            name: parts.first?.label.map(silWritten),
+            value: try part(inside, parts.first?.type ?? ""))
         ])
     }
   }
@@ -325,7 +331,8 @@ struct SilView {
   ) throws -> [SilShownField] {
     try (0..<items.length).map { index in
       let known = index < parts.count ? parts[index] : (label: nil, type: "")
-      return SilShownField(name: known.label, value: try part(items[index], known.type))
+      return SilShownField(
+        name: known.label.map(silWritten), value: try part(items[index], known.type))
     }
   }
 
@@ -340,13 +347,14 @@ struct SilView {
     if case .string(let made)? = try readField(object, "cls"), nominals[made.text] != nil {
       name = made.text
     }
-    if within.contains(place) { return .repeated(name) }
+    if within.contains(place) { return .repeated(silWritten(name)) }
     guard let nominal = nominals[name] else { return .plain(object) }
     return .structure(
       try nominal.fields.compactMap { field in
         try readField(object, field.name).map {
           SilShownField(
-            name: field.name, value: try resolve($0, field.type, heap, within: within + [place]))
+            name: silWritten(field.name),
+            value: try resolve($0, field.type, heap, within: within + [place]))
         }
       })
   }

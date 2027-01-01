@@ -126,7 +126,7 @@ extension SilView {
       let fields = nominals[canonicalType(state)].flatMap {
         $0.kind == .enumeration ? nil : $0.fields
       }
-      names += fields?.isEmpty == false ? fields?.map(\.name) ?? [] : ["state"]
+      names += fields?.isEmpty == false ? fields?.map { silWritten($0.name) } ?? [] : ["state"]
     }
     for global in globals {
       names.append(names.contains(global.name) ? "global \(global.name)" : global.name)
@@ -141,14 +141,17 @@ extension SilView {
   var optionalVariables: Set<String> {
     let own = state.flatMap { nominals[canonicalType($0)]?.fields } ?? []
     let all = own + globals.map { ($0.name, $0.type) }
-    return Set(all.filter { canonicalType($0.type).hasPrefix("Optional<") }.map(\.name))
+    return Set(
+      all.filter { canonicalType($0.type).hasPrefix("Optional<") }.map { silWritten($0.name) })
   }
 
   /// Whether a step of the model is the call that a trace names.
   func matches(_ step: SilRecordedStep, _ name: String, _ arguments: [Value]) throws -> Bool {
     guard let wanted = step.name else { return true }
     let known = actions[name]
-    guard [name, known?.name, known?.label].contains(where: { $0 == wanted || $0 == step.action })
+    guard
+      [name, known?.name, known?.label].compactMap({ $0.map(silWritten) })
+        .contains(where: { $0 == wanted || $0 == step.action })
     else { return false }
     guard let given = step.arguments else { return true }
     if try label(name, arguments) == step.action { return true }
@@ -197,6 +200,8 @@ extension SilView {
     case (.number(let text), .unsigned(let number)): return UInt64(text) == number
     case (.number(let text), .plain(.number(let number))):
       return Int(text).map { $0 == number } ?? (Double(text) == Double(number))
+    // Swift calls two spellings of é equal.
+    case (.string, .plain(.string(let value))): return text(observed) == value.text
     case (_, .plain(let value)): return try matchesValue(observed, value)
     case (.string, .choice(let name, let raw, let payload)):
       guard payload.isEmpty else { return false }
@@ -283,7 +288,7 @@ extension SilView {
     }
     if type == "String" || type == "Character" {
       guard let text = text(observed), type == "String" || text.count == 1 else { throw wrong }
-      return try formatValue(.string(TlaString.get(text)))
+      return silTlaText(try SwiftText.normalize(text, keepsBytes: textMode == .charactersAndBytes))
     }
     if type.hasPrefix("Array<") || type.hasPrefix("ArraySlice<")
       || type.hasPrefix("ContiguousArray<"), let element = silArguments(type).first
@@ -329,12 +334,12 @@ extension SilView {
     case .structure:
       guard case .object(let fields) = observed,
         fields.entries.allSatisfy({ entry in
-          nominal.fields.contains { Array($0.name.utf16) == entry.key }
+          nominal.fields.contains { Array(silWritten($0.name).utf16) == entry.key }
         })
       else { throw wrong }
       if nominal.fields.isEmpty { return "0" }
       let texts = try nominal.fields.map { field in
-        let value = fields.get(Array(field.name.utf16)) ?? .null
+        let value = fields.get(Array(silWritten(field.name).utf16)) ?? .null
         return "\(field.name) |-> \(try encode(value, field.type, "\(place).\(field.name)"))"
       }
       return "[\(texts.joined(separator: ", "))]"
@@ -356,7 +361,7 @@ extension SilView {
       let value = text(observed)
       let found = plain.first { name in
         if case .string(let raw)? = raws[name] { return raw == value }
-        return name == value
+        return silWritten(name) == value
       }
       guard let found else { throw error }
       return tag(found)
@@ -369,13 +374,13 @@ extension SilView {
       return tag(found)
     case .object(let fields):
       guard fields.entries.count == 1, let entry = fields.entries.first,
-        let member = nominal.cases.first(where: { Array($0.name.utf16) == entry.key })
+        let member = nominal.cases.first(where: { Array(silWritten($0.name).utf16) == entry.key })
       else { throw error }
       guard let payload = member.payload else { return tag(member.name) }
       let parts = tupleParts("(\(payload))")
       func value(_ index: Int) -> JsonElement? {
         guard case .object(let inside) = entry.value else { return nil }
-        return inside.get(Array((parts[index].label ?? "_\(index)").utf16))
+        return inside.get(Array(silWritten(parts[index].label ?? "_\(index)").utf16))
       }
       let texts = try parts.indices.map { index in
         let given = value(index) ?? (parts.count == 1 ? entry.value : .null)
@@ -510,7 +515,7 @@ extension SilView {
     guard let nominal = nominals[canonicalType(state)], nominal.kind == .structure,
       !nominal.fields.isEmpty
     else { return (try read("state", state), memory) }
-    let own = try nominal.fields.map { "\($0.name) |-> \(try read($0.name, $0.type))" }
+    let own = try nominal.fields.map { "\($0.name) |-> \(try read(silWritten($0.name), $0.type))" }
     return ("[\(own.joined(separator: ", "))]", memory)
   }
 

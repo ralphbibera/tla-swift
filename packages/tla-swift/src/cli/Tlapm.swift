@@ -290,7 +290,7 @@ private func compilePrograms(_ files: [String]) throws -> (
     let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     do {
       let proof = try makeSilProof(Array(swiftFiles.reversed()), name: base)
-      notes = proof.notes
+      notes = proof.notes.map(silWritten)
       let path = url.deletingLastPathComponent().appendingPathComponent("\(base).tla").path
       programs.set(file, TlapmModuleSource(file: path, path: file, source: proof.source))
     } catch {

@@ -187,10 +187,12 @@ private func getViolationHeadline(
   _ isInitial: Bool,
   _ printer: MessagePrinter
 ) -> (code: Int, text: String)? {
-  let name = violation.name
+  let isProgram = violation.trace.first?.state.programView != nil
+  let name = isProgram ? silWritten(violation.name) : violation.name
   let temporal = (
     code: MessageCode.temporalPropertyViolated,
-    text: getTemporalHeadline(violation.properties ?? [name], printer.version)
+    text: getTemporalHeadline(
+      violation.properties.map { isProgram ? $0.map(silWritten) : $0 } ?? [name], printer.version)
   )
   switch status {
   case .success, .error:

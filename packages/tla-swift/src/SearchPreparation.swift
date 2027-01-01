@@ -142,7 +142,7 @@ func createCheckEnvironment(
       ValueOptions(
         version: options.version, maxSetSize: options.maxSetSize,
         isLazyValueExpanded: options.isLazyValueExpanded, isViewPrinted: options.isViewPrinted,
-        allowsWideIntegers: options.allowsWideIntegers))
+        allowsWideIntegers: options.allowsWideIntegers, textMode: try getSwiftTextMode(options)))
     setFingerprintPolynomial(options.fingerprintPolynomial ?? 0)
   } else {
     try order.collectStringOrder(config, runtimeModules, rootExtendees) { _ in }
@@ -236,6 +236,13 @@ func createTraceSpecWriter(
         states: states, loopStart: loopStart, modelValues: getModelValues(),
         isDefined: { environment.rootKeys.has($0) }))
   }
+}
+
+/// The library that a Swift program extends says how its text is read.
+private func getSwiftTextMode(_ options: CheckOptions) throws -> SwiftTextMode {
+  guard options.allowsWideIntegers, let library = try options.loadModule?(silLibraryModuleName)
+  else { return .units }
+  return [.units, .characters, .charactersAndBytes].first { library == getSilLibrary($0) } ?? .units
 }
 
 func getModelConfig(_ options: CheckOptions) throws -> ModelConfig {

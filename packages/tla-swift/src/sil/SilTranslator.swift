@@ -286,6 +286,13 @@ final class SilTranslator {
     self.module = module
   }
 
+  /// What a library function does, for the text that the program has.
+  fileprivate func effect(_ symbol: String, type: String, source: String) -> SilEffect? {
+    module.textMode == .units
+      ? silEffect(symbol, type: type, source: source)
+      : silUnicodeEffect(symbol, type: type, source: source)
+  }
+
   /// `entry` is the function whose first block this is about, if it is one.
   fileprivate func canDefer(_ entry: String?) -> Bool {
     isDeferring && (entry == nil || entry != probed)
@@ -1079,6 +1086,20 @@ final class SilTranslator {
         "IF ~(LET silSaid == \(call)\(list) IN silSaid.k = \"ret\" /\\ silSaid.r) THEN Assert(FALSE, \"\(message)\") ELSE\n  "
     }
 
+    private func translateText(_ literal: String) throws -> String {
+      guard let text = silLiteralText(String(literal.dropFirst().dropLast())) else {
+        return "SilNotAscii"
+      }
+      do {
+        let keepsBytes = owner.module.textMode == .charactersAndBytes
+        let made = silTlaText(try SwiftText.normalize(text, keepsBytes: keepsBytes))
+        owner.literals.insert(made)
+        return made
+      } catch let error as TlaEvaluationError {
+        return "Assert(FALSE, \(silTlaText(try error.message)))"
+      }
+    }
+
     /// What the compiled program prints when it stops in a block, as far as the block says.
     private func trapText(_ start: SilBlock) -> String {
       let unknown = "a failed precondition or fatal error"
@@ -1127,8 +1148,8 @@ final class SilTranslator {
         !text.isEmpty && !kinds.contains(text) && !text.hasSuffix(".swift")
           && !text.hasSuffix(".swiftinterface")
       }
-      guard let said, !isBuilt, said.allSatisfy({ $0.isASCII && $0 != "\\" }) else { return kind }
-      return "\(kind): \(said)"
+      guard let said, !isBuilt, let text = silLiteralText(said) else { return kind }
+      return "\(kind): \(silTlaText(text).dropFirst().dropLast())"
     }
 
     /// A failed `precondition` before the function has changed anything means the call is not allowed.
@@ -2160,12 +2181,17 @@ final class SilTranslator {
       case "string_literal":
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
+        if owner.module.textMode != .units {
+          let text = try translateText(literal)
+          // The descriptions of library functions name their arguments with a dollar sign.
+          if text.contains("$") { bind(instruction, text) } else { symbols[id] = .constant(text) }
+          return
+        }
         guard literal.utf8.allSatisfy({ $0 < 0x80 }), !literal.contains("\\u") else {
           symbols[id] = .constant("SilNotAscii")
           return
         }
         owner.literals.insert(literal)
-        // The descriptions of library functions name their arguments with a dollar sign.
         if literal.contains("$") {
           bind(instruction, literal)
           return
@@ -2764,7 +2790,16 @@ final class SilTranslator {
       guard !type.contains("@"), !type.contains("\""),
         !SilTranslator.genericNames(function.type).contains(type)
       else { return .unsupported("the type \(type) as a value is not translated yet") }
-      return .constant("\"\(type)\"")
+      return .constant(nameText(type))
+    }
+
+    /// A name of the program as text.
+    private func nameText(_ name: String) -> String {
+      let written = silWritten(name)
+      if written == name { return "\"\(name)\"" }
+      // A proof and a comparison of functions have only ASCII text.
+      if owner.module.textMode == .units { return "SilNotAscii" }
+      return silTlaText(written.precomposedStringWithCanonicalMapping)
     }
 
     /// Swift stops when two accesses to one variable or property overlap and one of them changes it.
@@ -3192,7 +3227,7 @@ final class SilTranslator {
         try apply(effect, arguments, instruction)
         return
       }
-      if let effect = silEffect(
+      if let effect = owner.effect(
         base, type: types.first ?? "", source: types.dropFirst().first ?? "")
       {
         try apply(effect, arguments, instruction)
@@ -3771,8 +3806,12 @@ final class SilTranslator {
         !owner.symmetricCases.keys.contains(where: { $0.hasPrefix("\(type).") })
       else { throw fail("the text of a value of \(type) is not translated yet") }
       let filled = nominal.cases.filter { $0.payload != nil }.map { "\"\($0.name)\"" }
+      // In the model, a case whose name isn't ASCII has another one.
+      let names = nominal.cases.map(\.name).filter { silWritten($0) != $0 }.map {
+        "IF \(value).t = \"\($0)\" THEN \(nameText($0)) ELSE "
+      }
       return
-        "(IF \(value).t \\in {\(filled.joined(separator: ", "))} THEN Assert(FALSE, \"tla-swift can't model the text of an enum case with values\") ELSE \(value).t)"
+        "(IF \(value).t \\in {\(filled.joined(separator: ", "))} THEN Assert(FALSE, \"tla-swift can't model the text of an enum case with values\") ELSE \(names.joined())\(value).t)"
     }
 
     private func closureReturnsByAddress(_ closure: SilFunction) -> Bool {
@@ -4176,7 +4215,7 @@ final class SilTranslator {
         return { fill(template, $0) }
       }
       guard
-        let effect = silEffect(
+        let effect = owner.effect(
           base, type: types.first ?? "", source: types.dropFirst().first ?? ""),
         effect.trap == nil, effect.writes.isEmpty, effect.heap == nil, effect.defaults.isEmpty
       else { return nil }

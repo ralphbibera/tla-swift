@@ -91,6 +91,39 @@ let silStringModule = #"""
        ELSE parts[Len(parts)]
   """#
 
+/// The same operators for a program with text outside ASCII. `Len`, `SubSeq` and `\\o` then work with
+/// the Characters of Swift, and the operators that `swiftTextOperators` names run in the checker.
+let silUnicodeStringModule =
+  silStringModule
+  .replacingOnce("LET text == SilText(s) IN", with: "LET text == s IN")
+  .replacingOnce("SilSplitFrom(SilText(s)", with: "SilSplitFrom(s")
+  .replacingOccurrences(of: "LET s == SilText(text)", with: "LET s == text")
+  .replacingOnce(
+    "LET found == {silI \\in 1..radix",
+    with: "IF c \\notin SilCountCharacters THEN -1 ELSE LET found == {silI \\in 1..radix"
+  )
+  .replacingOnce(silBytesOperator, with: "SilUtf8(s) == SilTextBytes(s)")
+
+/// What the module needs the checker for. Without it the first assumption fails.
+let silUnicodeTextModule = #"""
+  ASSUME Len("\r\n") = 1
+  SilNotInTlc == Assert(FALSE, "only tla-swift can evaluate this operator")
+  SilTextLess(a, b) == SilNotInTlc
+  SilTextBytes(s) == SilNotInTlc
+  SilTextCase(s, upper) == SilNotInTlc
+  SilTextIs(c, name) == SilNotInTlc
+  SilTextNumber(c) == SilNotInTlc
+  SilTextCode(c) == SilNotInTlc
+  """#
+
+private let silBytesOperator = #"""
+  SilUtf8(s) ==
+    [silI \in 1..Len(s) |->
+      LET one == SubSeq(s, silI, silI)
+      IN IF one \in SilCountCharacters THEN SilAsciiCode(one)
+         ELSE Assert(FALSE, "tla-swift can't model the bytes of this String")]
+  """#
+
 private let refusal =
   "tla-swift can't model the characters of a String outside ASCII without CRLF"
 
@@ -111,17 +144,65 @@ func silInterpolated(_ type: String) -> String? {
 
 private func countable(
   _ arguments: [Int], _ result: String, trap: String? = nil, _ message: String = "",
-  writes: [Int: String] = [:]
+  writes: [Int: String] = [:], isExact: Bool = true
 ) -> SilEffect {
   let checked = arguments.map { "~SilCanCountString($\($0))" }.joined(separator: " \\/ ")
   return SilEffect(
-    trap: trap, message: message, refuse: checked, refusal: refusal, result: result, writes: writes)
+    trap: trap, message: message, refuse: checked, refusal: refusal, countsCharacters: isExact,
+    result: result, writes: writes)
 }
 
 private func some(_ value: String) -> String { "[t |-> \"some\", v |-> \(value)]" }
 
 private let outsideBytes = "tla-swift can't model an index outside the bytes of a String"
 private let outOfBounds = "String index is out of bounds"
+
+/// What a function of a String does in a program with text outside ASCII, where that differs.
+func silUnicodeEffect(_ symbol: String, type: String, source: String) -> SilEffect? {
+  // A String.Index counts Characters, so one into the bytes fits only where each is one byte.
+  func bytes(_ argument: Int) -> SilEffect? {
+    guard var effect = silEffect(symbol, type: type, source: source) else { return nil }
+    effect.refuse = "~SilCanCountString($\(argument)) \\/ (\(effect.refuse ?? "FALSE"))"
+    effect.refusal = "tla-swift can't model an index into the bytes of a String outside ASCII"
+    return effect
+  }
+  switch symbol {
+  case "@$sSS8UTF8ViewV5countSivg": return SilEffect(result: "Len(SilTextBytes($0))")
+  case "@$sSS8UTF8ViewV8endIndexSS0D0Vvg": return bytes(0)
+  case "@$sSS8UTF8ViewV5index5afterSS5IndexVAF_tF", "@$sSS8UTF8ViewV5index6beforeSS5IndexVAF_tF",
+    "@$sSS8UTF8ViewVys5UInt8VSS5IndexVcig", "@$sSS8UTF8ViewVySsAAVSnySS5IndexVGcig":
+    return bytes(1)
+  case "@$sSS8UTF8ViewV5index_8offsetBySS5IndexVAF_SitF": return bytes(2)
+  case "@$sSJ16wholeNumberValueSiSgvg":
+    return SilEffect(
+      result: "(IF SilTextNumber($0) < 0 THEN SilNone ELSE \(some("SilTextNumber($0)")))")
+  case "@$sSJ10asciiValues5UInt8VSgvg":
+    return SilEffect(
+      result: "(IF SilTextCode($0) < 0 THEN SilNone ELSE \(some("SilTextCode($0)")))")
+  default: break
+  }
+  let property = symbol.dropFirst(6).drop { $0.isNumber }.dropLast(4)
+  if symbol.hasPrefix("@$sSJ"), symbol.hasSuffix("Sbvg"), property.hasPrefix("is") {
+    return SilEffect(result: "SilTextIs($0, \"\(property)\")")
+  }
+  guard var effect = silEffect(symbol, type: type, source: source) else { return nil }
+  if effect.countsCharacters {
+    effect.refuse = nil
+  } else if symbol.hasPrefix("(extension in Foundation)"), let name = silFoundationName(symbol) {
+    // Foundation also looks at the scalars inside a Character, and not in the same way everywhere.
+    let texts = name.hasPrefix("range") || name.hasPrefix("replacing") ? [4] : [1]
+    let checks = (effect.refuse.map { [$0] } ?? []) + texts.map { "~SilCanCountString($\($0))" }
+    effect.refuse = checks.joined(separator: " \\/ ")
+    effect.refusal = "tla-swift can't model \(name) outside ASCII"
+  }
+  return effect
+}
+
+/// The name in `(extension in Foundation):StringProtocol.contains<A>(A1) -> Bool`.
+private func silFoundationName(_ symbol: String) -> String? {
+  guard let start = symbol.range(of: "StringProtocol.") else { return nil }
+  return "String." + symbol[start.upperBound...].prefix { $0.isLetter }
+}
 
 /// `type` and `source` are the first two generic arguments of the call.
 func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffect? {
@@ -135,14 +216,15 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
       [0, 1], "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)")
   // Foundation finds nothing when it looks for an empty string, and the standard library does.
   case "(extension in Foundation):StringProtocol.contains<A where A1: StringProtocol>(A1) -> Bool":
-    return countable([0, 1], "(Len($0) > 0 /\\ SilFind($1, $0, 1) # 0)")
+    return countable([0, 1], "(Len($0) > 0 /\\ SilFind($1, $0, 1) # 0)", isExact: false)
   case "@$sSy17_StringProcessingE8containsySbSSF", "@$sSy17_StringProcessingE8containsySbSsF":
     return countable([0, 1], "(SilFind($1, $0, 1) # 0)")
   case "(extension in Foundation):StringProtocol.localizedCaseInsensitiveContains<A where A1: StringProtocol>(A1) -> Bool":
     // Whether i and I are the same letter depends on the language of the device.
     var effect = countable(
-      [0, 1], "(Len($0) > 0 /\\ SilFind(SilChangeCase($1, FALSE), SilChangeCase($0, FALSE), 1) # 0)"
-    )
+      [0, 1],
+      "(Len($0) > 0 /\\ SilFind(SilChangeCase($1, FALSE), SilChangeCase($0, FALSE), 1) # 0)",
+      isExact: false)
     effect.refuse? += " \\/ {\"i\", \"I\"} \\cap SilScalars($0) # {}"
     effect.refusal =
       "tla-swift can't model localizedCaseInsensitiveContains with the letter i or text outside ASCII without CRLF"
@@ -152,7 +234,8 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     let found =
       "[lowerBound |-> SilFind($4, $0, 1) - 1, upperBound |-> SilFind($4, $0, 1) - 1 + Len($0)]"
     var effect = countable(
-      [0, 4], "(IF Len($0) = 0 \\/ SilFind($4, $0, 1) = 0 THEN SilNone ELSE \(some(found)))")
+      [0, 4], "(IF Len($0) = 0 \\/ SilFind($4, $0, 1) = 0 THEN SilNone ELSE \(some(found)))",
+      isExact: false)
     effect.refuse? +=
       " \\/ $2.t # \"none\" \\/ $3.t # \"none\""
     effect.defaults = [1]
@@ -163,7 +246,7 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     return SilEffect(
       result: "(LET at == SilIndexOf($0, $1, FALSE) IN IF at.t = \"none\" THEN -1 ELSE at.v)")
   case "(extension in Foundation):StringProtocol.components<A where A1: StringProtocol>(separatedBy: A1) -> [String]":
-    return countable([0, 1], "SilComponents($1, $0)")
+    return countable([0, 1], "SilComponents($1, $0)", isExact: false)
   case "(extension in Foundation):StringProtocol.components(separatedBy: Foundation.CharacterSet) -> [String]":
     return SilEffect(
       refuse: notScalars, refusal: refusal, result: "SilComponentsIn($1, $0, 1)")
@@ -174,7 +257,7 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     "default argument 1 of (extension in Foundation):StringProtocol.range<A where A1: StringProtocol>(of: A1, options: __C.NSStringCompareOptions, range: Range<String.Index>?, locale: Foundation.Locale?) -> Range<String.Index>?":
     return SilEffect(result: silDefaultArgument)
   case "(extension in Foundation):StringProtocol.replacingOccurrences<A, B where A1: StringProtocol, B1: StringProtocol>(of: A1, with: B1, options: __C.NSStringCompareOptions, range: Range<String.Index>?) -> String":
-    var effect = countable([0, 4], "SilJoin(SilComponents($4, $0), $1)")
+    var effect = countable([0, 4], "SilJoin(SilComponents($4, $0), $1)", isExact: false)
     effect.refuse? += " \\/ $3.t # \"none\""
     effect.defaults = [2]
     effect.refusal =

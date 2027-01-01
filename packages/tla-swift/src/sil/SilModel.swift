@@ -2,14 +2,31 @@ import Foundation
 
 /// The operators that every translated program uses, apart from it so that they don't move its lines.
 let silLibraryModuleName = "SwiftLibrary"
-let silLibraryModule = [
-  "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
-  silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silSortingModule, silUnorderedModule, silKeyModule, silSequenceModule, silFormatModule,
-  silFoundationModule,
-  silValueModule,
-  silCallbackModule, silObjectModule, "\n====\n",
-].joined(separator: "\n")
+let silLibraryModule = makeLibrary(silNone, silRuntimeModule, silStringModule)
+
+private let silUnicodeLibraryModule = makeLibrary(
+  silNone + "\n" + silUnicodeTextModule, silUnicodeRuntimeModule, silUnicodeStringModule)
+
+private let silBytesLibraryModule = silUnicodeLibraryModule.replacingOccurrences(
+  of: "\n====\n", with: "\n  SilReadsBytes == TRUE\n\n====\n")
+
+/// The library for the text that a program has.
+func getSilLibrary(_ mode: SwiftTextMode) -> String {
+  switch mode {
+  case .units: return silLibraryModule
+  case .characters: return silUnicodeLibraryModule
+  case .charactersAndBytes: return silBytesLibraryModule
+  }
+}
+
+private func makeLibrary(_ start: String, _ runtime: String, _ strings: String) -> String {
+  [
+    "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
+    start, runtime, silPointerModule, silSliceModule, silFloatModule, strings,
+    silSortingModule, silUnorderedModule, silKeyModule, silSequenceModule, silFormatModule,
+    silFoundationModule, silValueModule, silCallbackModule, silObjectModule, "\n====\n",
+  ].joined(separator: "\n")
+}
 
 struct SilModel {
   var module: String
@@ -1451,6 +1468,12 @@ func makeSilModel(
   let isPublicOnly = tags.isPublicOnly
   let areCrashesSkipped = tags.areCrashesSkipped
   var module = parsed
+  let otherTexts =
+    tags.bounds.values.joined().flatMap { entry -> [String] in
+      if case .strings(let strings) = entry.bound { return [strings] }
+      return []
+    } + (trace ?? []).flatMap { silTexts(.object($0)) }
+  module.textMode = module.findTextMode(otherTexts)
   addStaticStarts(to: &module)
   module.findTaskStarts()
   module.collectClosures()
@@ -2336,12 +2359,12 @@ func makeSilModel(
           return (constant, (String(path.dropLast(name.count + 1)), name))
         }
       ) { first, _ in first },
-      rawValues: tags.rawValues, isScheduled: overlaps)
+      rawValues: tags.rawValues, isScheduled: overlaps, textMode: module.textMode)
   }
   let ownFields = Set(module.globals.filter(isSilVariable).map { names.globalField($0.symbol) })
   let recorder = makeView(
     globalFields.filter { ownFields.contains($0.0) }.map {
-      ($0.0, $0.0, String($0.1.drop { $0 == "$" }))
+      (silWritten($0.0), $0.0, String($0.1.drop { $0 == "$" }))
     })
   let recorded = try (trace ?? []).enumerated().map {
     try SilRecordedStep($1, $0, variables: recorder.variables)
@@ -2654,7 +2677,7 @@ func makeSilModel(
   }
 
   var body: [String] = []
-  var modules = [silLibraryModuleName: silLibraryModule]
+  var modules = [silLibraryModuleName: getSilLibrary(module.textMode)]
   var abstractConstants: [String] = []
   var refinementNotes: [String] = []
   var firstGlobals =
@@ -3049,7 +3072,8 @@ func makeSilModel(
   let shownGlobals = zip(globals, globalTypes).map { start, type in
     let global = module.globals.first { translator.globalField($0.symbol) == start.field }
     return (
-      name: global?.name ?? start.field, field: start.field, type: String(type.drop { $0 == "$" })
+      name: silWritten(global?.name ?? start.field), field: start.field,
+      type: String(type.drop { $0 == "$" })
     )
   }
   /// For each recorded call of a function with contracts, what has to hold.
@@ -3788,7 +3812,7 @@ func makeSilModel(
     : listValues(
       chosen.flatMap(\.self).filter { !isGrown($0) }, module: text,
       constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined(),
-      view: makeView([]),
+      view: makeView([]), textMode: module.textMode,
       types: zip(allTrials, chosen).flatMap { trial, sets in
         zip(silParameters(trial.rule).map(\.type), sets).filter { !isGrown($0.1) }.map(\.0)
       })[...]
@@ -3944,9 +3968,11 @@ func makeSilModel(
   let frame = SilFrame(
     actions: frameActions.map { action, choice in
       (action, choice.taken.map { isGrown($0) ? nil : $0 })
-    }, rules: checkedRules, module: text, constants: constantAssignments)
+    }, rules: checkedRules, module: text, constants: constantAssignments,
+    textMode: module.textMode)
   return SilModel(
-    module: text, config: config, notes: notes, view: view, frame: frame, modules: modules,
+    module: text, config: config, notes: notes.map(silWritten), view: view, frame: frame,
+    modules: modules,
     canNarrow: canNarrow, isScheduled: isScheduled, didDefer: translator.didDefer,
     unusedTags: unusedTags, calls: searched,
     watched: Set(

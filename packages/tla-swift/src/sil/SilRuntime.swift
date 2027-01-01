@@ -142,6 +142,33 @@ let silRuntimeModule = #"""
   SilUIntToString(x, n) == SilNatToString(SilU(x, n))
   """#
 
+/// The same operators for a program with text outside ASCII.
+let silUnicodeRuntimeModule =
+  silRuntimeModule
+  .replacingDefinition(
+    of: "SilChangeCase(s, upper)", until: "RECURSIVE SilStringLess",
+    with: "SilTextCase(s, upper)"
+  )
+  .replacingDefinition(of: "SilStringLess(a, b)", until: "SilClamp(", with: "SilTextLess(a, b)")
+
+extension String {
+  /// A change of a module that is part of this program, so text that isn't there is a mistake here.
+  func replacingOnce(_ old: String, with new: String) -> String {
+    let parts = components(separatedBy: old)
+    precondition(parts.count == 2, "the module has \(parts.count - 1) times: \(old)")
+    return parts.joined(separator: new)
+  }
+
+  fileprivate func replacingDefinition(
+    of head: String, until next: String, with body: String
+  ) -> String {
+    guard let start = range(of: "\n\(head) =="),
+      let end = range(of: "\n\(next)", range: start.upperBound..<endIndex)
+    else { preconditionFailure("the module doesn't define \(head)") }
+    return self[..<start.lowerBound] + "\n\(head) == \(body)" + self[end.lowerBound...]
+  }
+}
+
 /// Library functions by their mangled names, which do not change between Swift versions.
 /// `$0` is the first argument that is not a result address.
 let silLibrary: [String: String] = [

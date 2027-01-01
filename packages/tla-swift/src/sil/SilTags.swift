@@ -57,7 +57,15 @@ enum SilBound {
     case "values":
       if body.hasPrefix("\"") {
         let values = try JSONDecoder().decode([String].self, from: Data("[\(body)]".utf8))
-        self = .strings("{" + values.map(quoteJsonString).joined(separator: ", ") + "}")
+        let texts = try values.map { value in
+          do {
+            return silTlaText(try SwiftText.normalize(value, keepsBytes: true))
+          } catch let error as TlaEvaluationError {
+            throw SilError(
+              description: "@values holds text that the checker can't try: \(try error.message)")
+          }
+        }
+        self = .strings("{" + texts.joined(separator: ", ") + "}")
       } else {
         let values = try body.components(separatedBy: ",").map(integer)
         guard let lower = values.min(), let upper = values.max() else { throw error }
@@ -132,8 +140,13 @@ struct SilTags {
   }
 
   mutating func read(
-    _ source: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
+    _ written: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
   ) throws {
+    if let taken = written.firstMatch(of: silSpelling) {
+      throw SilError(
+        description: "the text \(taken.output.0) is how tla-swift spells other names; change it")
+    }
+    let source = silSpelled(written)
     rawValues.merge(readRawValues(source)) { _, _ in [:] }
     // Other tags mean something else in a file without rules, such as the code under test.
     let hasRules =
@@ -271,7 +284,7 @@ struct SilTags {
         case "refines":
           guard !rest.isEmpty else { throw error }
           rule = .refines(
-            URL(fileURLWithPath: rest, relativeTo: directory).standardizedFileURL.path)
+            URL(fileURLWithPath: silWritten(rest), relativeTo: directory).standardizedFileURL.path)
         case "view":
           guard !properties.values.contains(.view) else {
             throw SilError(description: "only one @view function can define state equality")
@@ -490,7 +503,7 @@ extension SilTags {
   }
 
   mutating func prepare(_ source: String) -> String {
-    var lines = source.components(separatedBy: "\n")
+    var lines = silSpelled(source).components(separatedBy: "\n")
     let targets = Set(
       properties.values.compactMap { rule -> String? in
         if case .leadsTo(let name) = rule { return name }
@@ -522,6 +535,6 @@ extension SilTags {
         lines.append("struct \(silPreviousPrefix)\(name) { let \(key)\(field[colon...]) }")
       }
     }
-    return lines.joined(separator: "\n")
+    return silWritten(lines.joined(separator: "\n"))
   }
 }

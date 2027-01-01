@@ -82,6 +82,7 @@ struct ValueOptions {
   var isLazyValueExpanded: Bool?
   var isViewPrinted: Bool?
   var allowsWideIntegers = false
+  var textMode = SwiftTextMode.units
 }
 
 func setValueOptions(_ options: ValueOptions) {
@@ -90,6 +91,7 @@ func setValueOptions(_ options: ValueOptions) {
   isVersion174Storage = options.version == .v174
   setBoundStorage = options.maxSetSize ?? defaultSetBound
   allowsWideIntegers = options.allowsWideIntegers
+  swiftTextMode = options.textMode
   printingStorage.isExpanded = options.isLazyValueExpanded ?? true
   printingStorage.isViewPrinted = options.isViewPrinted ?? false
 }
