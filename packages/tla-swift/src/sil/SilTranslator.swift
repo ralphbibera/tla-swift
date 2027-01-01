@@ -4671,8 +4671,8 @@ final class SilTranslator {
       _ access: SilObservation.Access, _ arguments: [Int], _ instruction: SilInstruction
     ) throws {
       let given = access == .modify ? arguments : Array(arguments.dropFirst())
-      guard given.count >= 3, case .constant(let path) = try symbol(given[2]),
-        let name = silBetween(path, "<<\"", "\">>"), !name.contains(",")
+      guard given.count >= 3, case .keyPath(let parts) = try symbol(given[2]), parts.count == 1,
+        case .object(let name)? = parts.first
       else { throw fail("this use of @Published is not translated yet") }
       let property = Place(root: "h", steps: [.index(try value(given[0])), .field(name)])
       switch access {
