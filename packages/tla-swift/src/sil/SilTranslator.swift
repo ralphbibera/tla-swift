@@ -308,6 +308,23 @@ final class SilTranslator {
       : silUnicodeEffect(symbol, type: type, source: source)
   }
 
+  /// The collection of the library for which a function only makes the IndexingIterator. Its body
+  /// does that in place, with the fields that the iterator has in Swift.
+  fileprivate func iteratedCollection(_ function: SilFunction, _ types: [String]) -> String? {
+    guard let given = resultTypes(function).first else { return nil }
+    let result = given.replacing(#/^@\w+ /#, with: "")
+    guard result.hasPrefix("IndexingIterator<") else { return nil }
+    let names = Dictionary(
+      zip(SilTranslator.genericNames(function.type), types), uniquingKeysWith: { one, _ in one })
+    guard let type = silArguments(silReplaceNames(result, names)).first else { return nil }
+    let owner = silWithoutArguments(type)
+    return function.name.hasSuffix("Collection<>.makeIterator()")
+      || ["", "<> "].contains {
+        function.name.contains(" for Sequence.makeIterator() in conformance \($0)\(owner)")
+      }
+      ? type : nil
+  }
+
   /// `entry` is the function whose first block this is about, if it is one.
   fileprivate func canDefer(_ entry: String?) -> Bool {
     isDeferring && (entry == nil || entry != probed)
@@ -3290,6 +3307,12 @@ final class SilTranslator {
           throw fail("\(name) gives a different value each time; take it as a parameter instead")
         }
         throw fail("the library function \(name) is not described in TLA+ yet")
+      }
+      if let type = owner.iteratedCollection(target, types),
+        let effect = owner.effect(silMakeIterator, type: type, source: "")
+      {
+        try apply(effect, arguments, instruction)
+        return
       }
       if target.isGlobalAccessor {
         guard

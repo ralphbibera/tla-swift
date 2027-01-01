@@ -66,4 +66,9 @@ final class SilKeyPathTests: XCTestCase {
     let message = try check(#"one[keyPath: \.note!.size] == 3"#).failure?.message ?? "no failure"
     XCTAssertTrue(message.contains("Unexpectedly found nil"), message)
   }
+
+  func testCountsInASlice() throws {
+    try assertHolds(
+      "tabs[0..<1].count(where: { $0.id > 1 }) == 1", "tabs[1...].count(where: { $0.id > 1 }) == 0")
+  }
 }

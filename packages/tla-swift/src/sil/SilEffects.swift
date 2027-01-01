@@ -129,6 +129,9 @@ private func elementSet(_ type: String, _ index: Int) -> String? {
   return silElements(type).map { "SilToSet(\($0.replacingOccurrences(of: "$0", with: argument)))" }
 }
 
+/// Collection.makeIterator(), for the collections with an IndexingIterator.
+let silMakeIterator = "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF"
+
 private let sequenceNextEffect = SilEffect(
   result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
   writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
@@ -240,7 +243,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "SilIndexOf($1, $0, FALSE)")
   case "@$sSKsSQ7ElementRpzrlE9lastIndex2of0C0QzSgAB_tF" where isArrayType(type):
     return SilEffect(result: "SilIndexOf($1, $0, TRUE)")
-  case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
+  case silMakeIterator, "@$ss16IndexingIteratorV9_elementsAByxGx_tcfC":
     return silElements(type).map { SilEffect(result: $0) }
   case "@$ss16IndexingIteratorV4next7ElementQzSgyF",
     "@$ss16IndexingIteratorVyxGStsSt4next7ElementQzSgyFTW":
