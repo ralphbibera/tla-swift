@@ -1950,7 +1950,12 @@ func makeSilModel(
     for nominal in driver == nil ? family.compactMap({ module.nominals[$0] }) : [] {
       let hidden = findHiddenWriters(
         of: nominal, in: module, excluding: covered, isOffered: isOffered)
-      other.leftOut += hidden.leftOut
+      if nominal.kind == .object {
+        other.leftOut += hidden.leftOut
+      } else {
+        // What a call does to a value of its own can't overlap a call on another one.
+        leftOut += hidden.leftOut.map { "\($0.function.name) \($0.reason)" }
+      }
       let seen = Set(other.deinits.map(\.symbol))
       other.deinits += hidden.deinits.filter { function in
         !seen.contains(function.symbol) && !family.contains { function.name == $0 + ".deinit" }

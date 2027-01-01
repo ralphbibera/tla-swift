@@ -296,6 +296,9 @@ final class SilWriterTests: XCTestCase {
       "property of a struct", .named, "Bank.swap()",
       "struct Bank { var main = Account(); mutating func swap() { main = broken() } }"),
     Writer("async", .found, "take", "func take(_ a: inout Account) async { a = broken() }"),
+    Writer(
+      "async with one of its own", .named, "lend",
+      "func lend<T>(_ run: (Account) async -> T) async -> T { await run(broken()) }"),
   ]
 
   func testEveryWayToWriteAStruct() throws {

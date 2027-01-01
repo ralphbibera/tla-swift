@@ -2286,7 +2286,8 @@ final class SilTranslator {
             return
           }
           if text.contains("#DefaultStringInterpolation._storage")
-            || ["_value", "native", "_rawValue"].contains(field) && !isDeclaredField(text)
+            || ["_value", "native", "rawValue", "_rawValue"].contains(field)
+              && !isDeclaredField(text)
           {
             symbols[id] = .address(base)
             return
