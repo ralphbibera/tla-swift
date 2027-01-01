@@ -157,6 +157,8 @@ struct SilGlobal {
 }
 
 struct SilModule {
+  /// The accessors of variables whose first use changes another one, which code outside can cause.
+  var firstUses: Set<String> = []
   var textMode = SwiftTextMode.units
   var dispatch = SilDispatch()
   var functions: [String: SilFunction] = [:]

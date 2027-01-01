@@ -239,6 +239,18 @@ struct SilLazyGlobals {
       marked.functions[asks] = ask
       marked.order.append(asks)
       let readers = accessors.filter { $0.value == global.symbol }.map(\.key)
+      if !global.isPrivate, changesOthers(global.symbol, start) {
+        for symbol in readers {
+          guard let accessor = marked.functions[symbol] else { continue }
+          let call: [Substring] = [
+            "  %800000 = function_ref \(asks) : $@convention(thin) () -> ()",
+            "  %800001 = apply %800000() : $@convention(thin) () -> ()",
+          ]
+          marked.functions[symbol] = accessor.replacing(
+            accessor.lines.flatMap { $0.hasPrefix("bb0") ? [$0] + call : [$0] })
+          marked.firstUses.insert(symbol)
+        }
+      }
       for symbol in parsed.order {
         guard let function = marked.functions[symbol], !function.isGlobalAccessor else { continue }
         let lines = insert(asks, before: readers, in: function.lines)
@@ -271,6 +283,12 @@ struct SilLazyGlobals {
         $0.name == "global_addr" && $0.text.prefix { $0 != " " } == symbol && reads($0, uses)
       }
     }
+  }
+
+  /// Whether computing the first value writes another variable.
+  private func changesOthers(_ symbol: String, _ start: SilFunction) -> Bool {
+    let others = Set(module.globals.map(\.symbol)).subtracting([symbol])
+    return findReachable([start.symbol], in: module).contains { coverage.writesGlobal(others, $0) }
   }
 
   private func makeLiteral(_ text: String, _ id: Int) -> SilInstruction {

@@ -53,7 +53,7 @@ State 3: <report>
 A state shows such a variable once its value is computed. Other first values can't tell when Swift computes them, so the checker computes those before the first call. For example, `static let shared = Store()` is one of them if that init reads no variable.
 
 - A rule can be the first to use such a variable. It sees the value that Swift would compute then, and the checker forgets it after the rule. A rule whose use would change another variable is refused.
-- Code outside the file can use a nonprivate variable first, which a `NOT COVERED` line names.
+- Code outside the file can use a nonprivate variable first. The checker tries that as a step if it changes another variable. Otherwise a `NOT COVERED` line names it.
 - The checker takes each file for a part of a program. In `main.swift`, and in a file that you run as a script, Swift computes global variables in order at the start. `main.swift` is refused if that makes a difference.
 - An optimized build is allowed to compute a value before its first use. The checker doesn't try that.
 

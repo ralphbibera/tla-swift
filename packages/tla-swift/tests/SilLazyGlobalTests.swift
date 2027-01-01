@@ -107,6 +107,24 @@ final class SilLazyGlobalTests: XCTestCase {
     XCTAssertEqual(try name("issued > 0"), "ok")
   }
 
+  func testCodeOutsideCanBeTheFirstToUseAValue() throws {
+    let source = """
+      nonisolated(unsafe) private(set) var issued = 0
+      private func next() -> Int { issued += 1; return issued }
+      let admin: Int = next()
+      func register() { if issued == 1 { _ = next() } }
+      /// @always
+      func ok() -> Bool { issued < 2 }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.violation?.trace.count, 3)
+    XCTAssertEqual(result.violation?.name, "ok")
+    XCTAssertFalse(result.notes.contains { $0.contains("the first to use") }, "\(result.notes)")
+    // Private code has to use it itself.
+    let hidden = source.replacingOccurrences(of: "let admin", with: "private let admin")
+    XCTAssertEqual(try check(hidden).status, .success)
+  }
+
   func testValuesThatNeedEachOtherStopTheProgram() throws {
     let source = """
       let first: Int = second + 1

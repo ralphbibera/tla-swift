@@ -3952,7 +3952,9 @@ func makeSilModel(
     notes.append(
       "computed when a call first uses it: \(usedLate.map(\.name).joined(separator: ", ")). An optimized build is allowed to do this earlier"
     )
-    let offered = usedLate.filter { !$0.isPrivate }.map(\.name)
+    let tried = Set(
+      actions.map(\.function).filter(\.isGlobalAccessor).flatMap { globalSymbols([$0]) })
+    let offered = usedLate.filter { !$0.isPrivate && !tried.contains($0.symbol) }.map(\.name)
     if !offered.isEmpty {
       notes.append(
         "NOT COVERED by this result: code outside that is the first to use \(offered.joined(separator: ", "))"

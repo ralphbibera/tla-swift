@@ -322,7 +322,8 @@ func findObject(
 /// its observers, and `__allocating_init` runs `init`.
 private func isInnerCode(_ function: SilFunction, in module: SilModule) -> Bool {
   let name = function.name
-  if isSilCopy(function.symbol) || function.isForeign || function.isGlobalAccessor { return true }
+  if isSilCopy(function.symbol) || function.isForeign { return true }
+  if function.isGlobalAccessor { return !module.firstUses.contains(function.symbol) }
   if function.isPrivate, !isClosure(function), !name.hasSuffix(".deinit") { return true }
   if [
     "protocol witness ", "key path ", "@objc ", "one-time ", "initial ", "default argument ",
