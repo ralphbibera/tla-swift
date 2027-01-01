@@ -30,7 +30,7 @@ A state can be a class that inherits from other classes, or that has subclasses.
 - The checker calls functions that only read a state with up to about 100 combinations of values, and a `NOT COVERED` line says when it left some out. A function without state gets up to 2,500.
 - With a rule about a type, the check calls the functions that take this type. It doesn't look at other functions in the file. Run `tla` on the file without the rules to check those.
 - A function that recurses without an end is named in a `NOT COVERED` line, although Swift would run out of stack.
-- One slow function can slow the whole search. A function that calls `max()` or `min()` on an array makes the search use a slower engine.
+- One slow function can slow the whole search. A function that calls `sorted(by:)`, `max(by:)` or `firstIndex(of:)` on an array can make the search use a slower engine.
 - A run stops at the first crash. A crash that you accept hides the next one until you state it as a `precondition`.
 
 ## Async code
