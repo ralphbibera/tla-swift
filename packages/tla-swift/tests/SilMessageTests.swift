@@ -49,7 +49,7 @@ final class SilMessageTests: XCTestCase {
       func isShort(_ parser: Parser) -> Bool { parser.tokens.count != LIMIT }
       """.replacingOccurrences(of: "LIMIT", with: "1"))
     let trace = try XCTUnwrap(check(models[0]).violation?.trace)
-    XCTAssertEqual(trace.last?.label, "Strict_push(\"a\")")
+    XCTAssertEqual(trace.last?.label, "Strict.push(\"a\")")
   }
 
   func testAFailedPreconditionOfAHelperIsNamed() throws {
