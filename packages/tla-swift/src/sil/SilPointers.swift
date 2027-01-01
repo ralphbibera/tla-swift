@@ -8,7 +8,9 @@ let silPointerModule = #"""
     ELSE [h EXCEPT ![p.o] = [silI \in 1..Len(h[p.o]) |-> IF silI > p.i /\ silI <= p.i + Len(s) THEN s[silI - p.i] ELSE h[p.o][silI]]]
   SilRepeat(x, n) == IF n < 0 THEN SilOutside ELSE [silI \in 1..n |-> x]
   SilMove(p, n) == [o |-> p.o, i |-> p.i + n]
-  SilBefore(a, b) == IF a.o = b.o THEN a.i < b.i ELSE a.o < b.o
+  SilApart == Assert(FALSE, "tla-swift can't model how pointers to different memory compare, which changes in every run")
+  SilBefore(a, b) == IF a.o = b.o THEN a.i < b.i ELSE SilApart
+  SilDistance(a, b) == IF a.o = b.o THEN a.i - b.i ELSE SilApart
   SilFree(h, o) == IF Len(h) = o THEN SubSeq(h, 1, o - 1) ELSE h
   """#
 

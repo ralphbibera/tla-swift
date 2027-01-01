@@ -186,6 +186,8 @@ final class SilTranslator {
     case copy(Place, of: Place)
     /// The size of a type in memory, known only as what a difference of addresses is divided by.
     case stride
+    /// Where a pointer points as a number, which changes in every run.
+    case pointerBits(String)
     /// A new array and the pointer to its elements.
     case newArray(String)
     /// Has no translation, which matters only if something uses it.
@@ -1257,6 +1259,7 @@ final class SilTranslator {
         )
       case .nothing: return "0"
       case .stride: throw fail("the size of a type in memory is not translated yet")
+      case .pointerBits: throw fail("a pointer is used as a number, which changes in every run")
       case .floatBits(let number, let size): return "SilFloatBits(\(number), \(size))"
       case .floatHighBits(let number, let size):
         return "SilLshr(SilFloatBits(\(number), \(size)), \(silFractionBits(size)), \(size))"
@@ -4997,6 +5000,35 @@ final class SilTranslator {
       }
     }
 
+    /// Translates a builtin that takes pointers as numbers. Only what is the same in every run has a
+    /// translation: whether they are equal, and how far apart they are in the same memory.
+    private func translatePointerBits(
+      _ name: String, _ ids: [Int], _ instruction: SilInstruction
+    ) throws -> Bool {
+      let pointers = try ids.map { id -> String? in
+        if case .pointerBits(let pointer) = try symbol(id) { return pointer }
+        return nil
+      }
+      guard let first = pointers.first ?? nil else { return false }
+      if name.hasPrefix("sextOrBitCast") || name.hasPrefix("zextOrBitCast") {
+        symbols[instruction.results[0]] = .pointerBits(first)
+        return true
+      }
+      guard pointers.count > 1, let second = pointers[1] else { return false }
+      if name.hasPrefix("cmp_eq") {
+        bind(instruction, "(\(first) = \(second))")
+        return true
+      }
+      if name.hasPrefix("cmp_ne") {
+        bind(instruction, "(\(first) # \(second))")
+        return true
+      }
+      guard name.hasPrefix("sub_") || name.hasPrefix("ssub_with_overflow") else { return false }
+      let distance = "SilDistance(\(first), \(second))"
+      bind(instruction, name.hasPrefix("sub_") ? distance : "SilSubS(\(distance), 0, 64)")
+      return true
+    }
+
     func translateBuiltin(_ instruction: SilInstruction) throws {
       guard let name = silBetween(instruction.text, "\"", "\"") else {
         throw fail(instruction.text)
@@ -5057,6 +5089,7 @@ final class SilTranslator {
         symbols[instruction.results[0]] = .stride
         return
       }
+      if try translatePointerBits(name, ids, instruction) { return }
       let isAboutStride = try ids.map(symbol).contains { item in
         if case .stride = item { return true }
         return false
@@ -5090,7 +5123,7 @@ final class SilTranslator {
         return
       }
       if name == "ptrtoint_Word", case .value(let pointer) = try symbol(ids[0]) {
-        bind(instruction, "(\(pointer).o * 4294967296 + \(pointer).i)")
+        symbols[instruction.results[0]] = .pointerBits(pointer)
         return
       }
       if name == "ptrtoint_Word" {
