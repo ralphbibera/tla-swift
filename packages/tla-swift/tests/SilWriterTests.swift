@@ -63,7 +63,8 @@ final class SilWriterTests: XCTestCase {
     }
     guard isNamed else { return .silent }
     let isCounted = model.notes.contains { $0.hasPrefix("tla-swift calls ") }
-    XCTAssertTrue(isCounted || name.hasPrefix("code outside"), "\(name) is not counted")
+    let isOwnLine = name.hasPrefix("code outside") || name.hasPrefix("default argument ")
+    XCTAssertTrue(isCounted || isOwnLine || name.hasSuffix(".deinit"), "\(name) is not counted")
     return .named
   }
 
@@ -430,6 +431,30 @@ final class SilWriterTests: XCTestCase {
       func ok(_ a: Account<Int>) -> Bool { a.n >= 0 }
       """
     XCTAssertEqual(try check(source, for: "the first value of bad"), .named)
+  }
+
+  func testADeinitThatWritesThroughAMethodIsNamed() throws {
+    func program(_ code: String) -> String {
+      """
+      final class Till {
+        fileprivate(set) var cash = 0
+        init() {}
+        func add() { if cash < 3 { cash += 1 } }
+        fileprivate func lose() { cash = -1 }
+      }
+      private func drain(_ till: Till) { till.lose() }
+      final class Guard { let till: Till; init(_ t: Till) { till = t }; deinit { \(code) } }
+      /// @always
+      func isSolvent(_ till: Till) -> Bool { till.cash >= 0 }
+      """
+    }
+    for code in ["till.cash = -1", "till.lose()", "drain(till)"] {
+      XCTAssertEqual(try check(program(code), for: "Guard.deinit").rawValue, "named", code)
+    }
+    // The check calls this method itself, and reading changes nothing.
+    for code in ["till.add()", "print(till.cash)"] {
+      XCTAssertFalse(try silNotes(program(code)).contains { $0.contains("Guard.deinit") }, code)
+    }
   }
 
   func testADeinitOfTheLibraryIsNotNamed() throws {

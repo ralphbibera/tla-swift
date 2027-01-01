@@ -545,9 +545,9 @@ func findHiddenWriters(
     givesClosures(module)
     ? writers(through: hidden.filter { !isClosure($0) }).filter { isClosure($0) && !$0.isForeign }
     : []
-  let deinits = coverage.functions.filter { function in
+  let deinits = found.filter { function in
     function.name.hasSuffix(".deinit") && function.name != nominal.name + ".deinit"
-      && isWrittenDeinit(function, in: module) && coverage.writesType(nominal, except: [], function)
+      && isWrittenDeinit(function, in: module)
   }
   let leftOut =
     found

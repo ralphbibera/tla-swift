@@ -1,0 +1,1 @@
+let till = Till(); _ = Guard(till); print(isSolvent(till))
