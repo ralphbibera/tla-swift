@@ -410,11 +410,15 @@ private final class SilValues {
   /// `nil` or an empty collection, for an init whose other values can't be made.
   func emptyParameter(_ type: String) -> SilDomain? {
     let kinds = [
-      ("Optional<", "{SilNone}"), ("Array<", "{<<>>}"), ("Set<", "{{}}"),
-      ("Dictionary<", "[{} -> {}]"),
+      ("Optional<", ">", "{SilNone}"), ("Array<", ">", "{<<>>}"), ("Set<", ">", "{{}}"),
+      ("Dictionary<", ">", "[{} -> {}]"), ("Dictionary<", ">.Keys", "{{}}"),
+      ("Dictionary<", ">.Values", "{[silDictionary |-> <<>>]}"),
     ]
-    guard let kind = kinds.first(where: { canonicalType(type).hasPrefix($0.0) }) else { return nil }
-    return SilDomain(all: kind.1, few: kind.1, size: 1, fewSize: 1, fewText: "")
+    let type = canonicalType(type)
+    guard let kind = kinds.first(where: { type.hasPrefix($0.0) && type.hasSuffix($0.1) }) else {
+      return nil
+    }
+    return SilDomain(all: kind.2, few: kind.2, size: 1, fewSize: 1, fewText: "")
   }
 
   private func basic(

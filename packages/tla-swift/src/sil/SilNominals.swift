@@ -121,6 +121,8 @@ let silLibraryStructs:
       ("EmptyCollection", ["Element"], []),
       ("EmptyCollection.Iterator", [], []),
       ("CollectionOfOne", ["Element"], [("_element", "Element")]),
+      ("CollectionOfOne.Iterator", [], [("_elements", "Optional<Element>")]),
+      ("LazySequence", ["Base"], [("_base", "Base")]),
       ("Unicode.Scalar", [], [("_value", "UInt32")]),
       ("SystemRandomNumberGenerator", [], []),
       ("EnumeratedSequence", ["Base"], [("_base", "Base")]),

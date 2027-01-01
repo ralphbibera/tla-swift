@@ -2084,10 +2084,17 @@ final class SilTranslator {
             symbols[id] = .address(base.adding(.indexBits))
             return
           }
-          symbols[id] = .address(
-            ["_value", "native", "_rawValue"].contains(field) && !isDeclaredField(text)
-              || text.contains("#DefaultStringInterpolation._storage")
-              ? base : base.adding(.field(field)))
+          if text.contains("#DefaultStringInterpolation._storage")
+            || ["_value", "native", "_rawValue"].contains(field) && !isDeclaredField(text)
+          {
+            symbols[id] = .address(base)
+            return
+          }
+          let type = silBetween(text, "#", ".\(field)") ?? ""
+          guard owner.module.nominals[type] != nil else {
+            throw fail("the struct \(type) is not translated yet")
+          }
+          symbols[id] = .address(base.adding(.field(field)))
         }
       case "struct_extract":
         let field = lastField(text)

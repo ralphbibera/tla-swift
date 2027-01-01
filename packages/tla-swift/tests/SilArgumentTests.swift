@@ -504,4 +504,36 @@ final class SilArgumentTests: XCTestCase {
       proof.notes.contains("NOT COVERED by this result: reset<A>(_:_:) is generic"),
       "\(proof.notes)")
   }
+
+  func testAnEmptyViewOfADictionaryIsGivenToAnInit() throws {
+    for view in ["Keys", "Values"] {
+      let source = """
+        struct Bag {
+          private(set) var count: Int
+          init(_ items: Dictionary<Int, Int>.VIEW) { count = items.count }
+          mutating func add() { count += 1 }
+        }
+        /// @always
+        func ok(_ bag: Bag) -> Bool { bag.count RULE }
+        """.replacingOccurrences(of: "VIEW", with: view)
+      let right = try check(source.replacingOccurrences(of: "RULE", with: ">= 0"))
+      XCTAssertEqual(right.result.status, .success, view)
+      let wrong = try check(source.replacingOccurrences(of: "RULE", with: "!= 0"))
+      XCTAssertEqual(wrong.result.violation?.name, "ok", view)
+    }
+  }
+
+  func testIteratorsAndLazyViewsOfTheLibraryHaveTheirFields() throws {
+    let body = """
+      func one() {
+        var items = CollectionOfOne(3).makeIterator()
+        n = items.next() ?? 0
+        if items.next() != nil { n = 9 }
+      }
+      func lazy() { n = [1, 2].lazy.elements.count }
+      """
+    XCTAssertEqual(try check(body, rule: "n != 9").result.status, .success)
+    XCTAssertEqual(try check(body, rule: "n != 3").result.violation?.name, "ok")
+    XCTAssertEqual(try check(body, rule: "n != 2").result.violation?.name, "ok")
+  }
 }
