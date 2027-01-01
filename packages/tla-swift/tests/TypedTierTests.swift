@@ -733,6 +733,164 @@ final class TypedTierTests: XCTestCase {
       """, steps, violated: "out # 15 \\/ Len(queue) # 2", extends: "Integers, Sequences")
   }
 
+  /// Checks a spec with a typed engine that has to find the result without the interpreter.
+  private func assertStaysTyped(
+    _ name: String, _ body: String, config: String? = nil, _ expected: String,
+    file: StaticString = #filePath, line: UInt = #line
+  ) throws {
+    let config = config ?? steps
+    let source = """
+      ---- MODULE Operators ----
+      EXTENDS Integers, Sequences, FiniteSets
+      \(body)
+      ====
+      """
+    var options = CheckOptions(source: .text(source), config: .text(config))
+    options.workers = 1
+    let search = try StateSearch(options, nil, nil, 0, Clock { 0 })
+    guard let typed = try withLargeStack({ try runTypedTierIfEligible(search: search) }) else {
+      return XCTFail("\(name) went to the interpreter", file: file, line: line)
+    }
+    let general = try runCheck(source: source, config: config, disableTyped: true)
+    XCTAssertEqual(
+      "\(typed.status) \(typed.generatedStates) \(typed.distinctStates) \(typed.depth)", expected,
+      name, file: file, line: line)
+    XCTAssertEqual(try describe(typed), try describe(general), name, file: file, line: line)
+  }
+
+  func testOperatorArguments() throws {
+    let counter = "VARIABLE x\nInit == x = 0\n"
+    let apply = "Apply(op(_), a) == op(a)\nJoin(op(_, _), a, b) == op(a, b)\n"
+    try assertStaysTyped(
+      "definition", counter + apply + "Up(n) == (n + 1) % 4\nNext == x' = Apply(Up, x)",
+      "success 5 4 4")
+    try assertStaysTyped(
+      "definition that reads the state",
+      counter + apply + "Up(n) == (n + x + 1) % 4\nNext == x' = Apply(Up, 0)", "success 5 4 4")
+    try assertStaysTyped(
+      "definition that reads the next state",
+      counter + "VARIABLE y\nFirst == Init /\\ y = 0\n" + apply
+        + "Sum(n) == (n + x) % 4\nNext == x' = (x + 1) % 4 /\\ y' = Apply(Sum, 2)'",
+      config: "INIT First\nNEXT Next", "success 6 5 5")
+    try assertStaysTyped(
+      "lambda that reads the names of its caller",
+      counter + "Twice(op(_), n) == LET step == op(n) IN op(step)\n"
+        + "Next == \\E step \\in 1..2 : x' = Twice(LAMBDA n : (n + step) % 5, x)", "success 11 5 3")
+    try assertStaysTyped(
+      "lambda that reads @",
+      "VARIABLE f\nInit == f = [i \\in 1..2 |-> 0]\n" + apply
+        + "Next == \\E i \\in 1..2 : f' = [f EXCEPT ![i] = Apply(LAMBDA n : (@ + n) % 3, i)]",
+      "success 19 9 5")
+    try assertStaysTyped(
+      "built-in operators",
+      counter + apply
+        + "Next == x' = Join(+, x, 1) % 4 /\\ Join(<, x, 9) /\\ Join(=>, x = 9, x = x)",
+      "success 5 4 4")
+    try assertStaysTyped(
+      "built-in operators by name",
+      "VARIABLES q, s\nInit == q = <<>> /\\ s = {}\n" + apply
+        + "TypeOK == q \\in Seq(0..2) /\\ s \\in SUBSET (0..2)\n"
+        + "Next == /\\ Apply(Len, q) < 3 /\\ q' = Append(q, Apply(Len, q)) /\\ s' = Join(\\cup, s, {Apply(Len, q)})",
+      config: "INVARIANT TypeOK\n" + steps, "success 4 4 4")
+    try assertStaysTyped(
+      "operator passed on",
+      counter + apply + "Outer(op(_), n) == Apply(op, Apply(LAMBDA m : op(m), n))\n"
+        + "Up(n) == (n + 1) % 5\nNext == x' = Outer(Up, x)", "success 6 5 5")
+    try assertStaysTyped(
+      "operators of a LET",
+      counter + apply + "Next == LET up(n) == (n + x + 1) % 7\n"
+        + "            both(op(_), n) == op(op(n))\n        IN x' = both(up, Apply(up, 1))",
+      "success 7 6 6")
+    try assertStaysTyped(
+      "action",
+      counter + "VARIABLE y\nFirst == Init /\\ y = 0\nBoth(act(_)) == act(1) \\/ act(2)\n"
+        + "Step(n) == \\E m \\in 0..n : x' = (x + m) % 3 /\\ y' = n\nNext == Both(Step)",
+      config: "INIT First\nNEXT Next", "success 36 7 3")
+    try assertStaysTyped(
+      "operators of a LET under a quantifier",
+      counter + apply
+        + "Good(n) == LET up(m) == m + n\n               both(op(_), m) == Apply(op, op(m))\n           IN both(up, x) >= x\n"
+        + "Next == (\\A n \\in 0..x : Good(n)) /\\ x' = (x + 1) % 4", "success 5 4 4")
+    try assertStaysTyped(
+      "branches under a quantifier over a set of the state",
+      "VARIABLES s, n\nInit == s = {1} /\\ n = 0\nTypeOK == s \\in SUBSET (0..3)\n" + apply
+        + "Above(m) == \\E k \\in {0, m} : n # k \\/ n = m\nOuter(op(_), m) == Apply(op, m)\n"
+        + "Next == \\E m \\in s : Outer(Above, m) /\\ n' = m /\\ s' = s \\cup {(m + 1) % 4}",
+      config: "INVARIANT TypeOK\n" + steps, "success 49 8 5")
+    try assertStaysTyped(
+      "largest element",
+      "VARIABLE s\nInit == s = <<0, 0, 0>>\nTypeOK == s \\in [1..3 -> 0..2]\n"
+        + "Less(a, b) == a < b\n"
+        + "Largest(q, less(_, _)) == q[CHOOSE i \\in 1..Len(q) : \\A j \\in 1..Len(q) : ~less(q[i], q[j])]\n"
+        + "Next == \\E i \\in 1..3 : s[i] < 2 /\\ s' = [s EXCEPT ![i] = @ + 1]\n"
+        + "Ok == \\A n \\in 0..2 : Largest(s, Less) = n => s \\in [1..3 -> 0..n] \\ [1..3 -> 0..(n - 1)]",
+      config: "INVARIANTS TypeOK Ok\n" + steps, "success 55 27 7")
+  }
+
+  func testOperatorArgumentsThatFail() throws {
+    let cases = [
+      "x' = Apply(LAMBDA n : Head(<<>>), 1)",
+      "x' = x + 1 /\\ (x = 2 => Apply(LAMBDA n : 1 \\div (x - 2), 1) = 1)",
+      "x' = x /\\ Join(=>, x = 1, 1 \\div x = 1)",
+      "x' = x /\\ Join(=>, FALSE, 1 \\div x = 1)",
+      "x' = x /\\ Join(/\\, x = 1, 1 \\div x = 1)",
+      "x' = x /\\ Join(\\/, x = 0, 1 \\div x = 1)",
+      "x' = Skip(LAMBDA n : n, 1 \\div x)",
+      "x' = Skip(LAMBDA n : 1, 1 \\div x)",
+      "x' = Apply(TLCGet, \"level\") % 3",
+      "x' = Apply(Same, {3}) /\\ x < 9",
+      "x < 3 /\\ Join(=, x', x + 1)",
+      "Join(\\/, x' = 0, x' = 1)",
+      "x < 3 /\\ Join(LAMBDA a, b : a = b, x', x + 1)",
+      "\\A i \\in 1..2 : Apply(Act, i)",
+      "x' = 1 /\\ \\A i \\in 1..2 : Apply(Act, i)",
+      "LET a == Apply(Act, 1) IN a \\/ a",
+      "x < 3 /\\ CASE Apply(Act, 1) -> TRUE",
+      "x' = Down(Same, 20)",
+      "x' = Down(Same, 20 + x)",
+    ]
+    for next in cases {
+      let source = """
+        ---- MODULE Failing ----
+        EXTENDS Integers, Sequences, TLC
+        VARIABLE x
+        Apply(op(_), a) == op(a)
+        Join(op(_, _), a, b) == op(a, b)
+        Skip(op(_), a) == op(a)
+        Same(a) == a
+        Act(n) == \\E m \\in {1, 2} : x' = m \\/ x' = n
+        RECURSIVE Down(_, _)
+        Down(op(_), n) == IF n = 0 THEN op(0) ELSE Down(op, n - 1)
+        Init == x = 0
+        Next == \(next)
+        ====
+        """
+      let typed = try runCheck(source: source, config: steps)
+      let general = try runCheck(source: source, config: steps, disableTyped: true)
+      XCTAssertEqual(try describe(typed), try describe(general), next)
+    }
+  }
+
+  func testOperatorArgumentsOfAnInstance() throws {
+    try assertTyped(
+      """
+      VARIABLES a, b
+      ---- MODULE Inner ----
+      EXTENDS Integers
+      CONSTANTS Limit, Change(_)
+      VARIABLE v
+      Apply(op(_), n) == op(n)
+      Below(n) == n + v <= Limit + v
+      Next == Apply(Below, v + 1) /\\\\ v' = Apply(Change, v)
+      ====
+      Up(n) == n + 1
+      First == INSTANCE Inner WITH v <- a, Limit <- 3, Change <- Up
+      Second(by) == INSTANCE Inner WITH v <- b, Limit <- 2, Change <- LAMBDA n : n + by
+      Init == a = 0 /\\\\ b = 0
+      Next == (First!Next /\\\\ UNCHANGED b) \\\\/ (\\\\E by \\\\in {1, 2} : Second(by)!Next /\\\\ UNCHANGED a)
+      """.replacingOccurrences(of: "\\\\", with: "\\"), steps, violated: "a + b < 4")
+  }
+
   func testSequencesOfRecords() throws {
     try assertTyped(
       """

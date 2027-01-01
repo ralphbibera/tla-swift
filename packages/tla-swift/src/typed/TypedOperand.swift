@@ -50,7 +50,7 @@ final class TypedBinding {
   enum Kind {
     case operand(TypedOperand)
     case expression(Expression)
-    case `operator`(params: [String], body: Expression)
+    case `operator`(params: [OperatorParam], body: Expression)
     case function(Expression)
   }
 

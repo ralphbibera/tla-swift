@@ -35,6 +35,8 @@ final class TypedCompiler {
   var reads = TypedReads()
   private var freeNames: [ObjectIdentifier: TypedFreeNames] = [:]
   private var openDefinitions: Set<ObjectIdentifier> = []
+  /// The body of each built-in operator that the spec passes as an argument.
+  private var applications: [String: Expression] = [:]
 
   init(
     search: Search, environment: Environment, config: ModelConfig, actions: [SpecAction] = [],
@@ -349,11 +351,9 @@ final class TypedCompiler {
         guard !definition.isRecursive else { throw TypedDecline("recursive LET") }
         inner.scope[definition.name] = try bind(definition.body, inner)
       } else {
-        guard !definition.isRecursive, definition.params.allSatisfy({ $0.arity == 0 }) else {
-          throw TypedDecline("recursive LET operator")
-        }
+        guard !definition.isRecursive else { throw TypedDecline("recursive LET operator") }
         inner.scope[definition.name] = TypedBinding(
-          .operator(params: definition.params.map(\.name), body: definition.body),
+          .operator(params: definition.params, body: definition.body),
           scope: inner.scope, at: context.at)
       }
     }
@@ -448,25 +448,79 @@ final class TypedCompiler {
       }
       let (body, inner) = getInner(definition.body, [:], nil)
       return try enter(
-        ObjectIdentifier(definition), definition.params.map(\.name), expression.args, body, context,
-        inner)
+        ObjectIdentifier(definition), definition.params, expression.args, body, context, inner)
     case nil: return nil
     }
   }
 
   private func enter(
-    _ id: ObjectIdentifier, _ params: [String], _ arguments: [Expression], _ body: Expression,
-    _ context: TypedContext, _ inner: TypedContext
+    _ id: ObjectIdentifier, _ params: [OperatorParam], _ arguments: [Expression],
+    _ body: Expression, _ context: TypedContext, _ inner: TypedContext
   ) throws -> Callee {
     guard params.count == arguments.count else { throw TypedDecline("operator argument") }
     var inner = inner
     var constants: [Value?] = []
-    for (name, argument) in zip(params, arguments) {
-      let binding = try bind(argument, context)
+    for (param, argument) in zip(params, arguments) {
+      let binding =
+        param.arity > 0
+        ? try bindOperator(argument, param.arity, context) : try bind(argument, context)
       constants.append(binding.constant)
-      inner.scope[name] = binding
+      inner.scope[param.name] = binding
     }
     return try countCall(id, constants, &inner) ? .body(body, inner) : .unreachable
+  }
+
+  /// TLC applies an operator argument by name, in the scope of the caller.
+  func bindOperator(_ argument: Expression, _ arity: Int, _ context: TypedContext) throws
+    -> TypedBinding
+  {
+    if argument.kind == .lambda, let body = argument.body {
+      let params = argument.params.map { OperatorParam(name: $0, arity: 0) }
+      return TypedBinding(
+        .operator(params: params, body: body), scope: context.scope, at: context.at)
+    }
+    guard
+      let name = argument.kind == .identifier ? argument.name : argument.operatorName
+    else { throw TypedDecline("operator argument") }
+    func getCalled(_ params: [OperatorParam], _ body: Expression) -> TypedBinding? {
+      guard !context.scope.isEmpty, let called = getCalledBody(argument, body, environment) else {
+        return nil
+      }
+      return TypedBinding(
+        .operator(params: params, body: called), scope: context.scope, at: context.at)
+    }
+    if let binding = context.scope[name] {
+      guard case .operator(let params, let body) = binding.kind else {
+        throw TypedDecline("operator argument")
+      }
+      return getCalled(params, body) ?? binding
+    }
+    switch findGlobal(name) {
+    case .definition(let definition) where definition.kind == .operatorDef:
+      return getCalled(definition.params, definition.body)
+        ?? TypedBinding(.operator(params: definition.params, body: definition.body))
+    case nil where getBuiltin(name, environment) != nil:
+      let params = (0..<arity).map { OperatorParam(name: getArgumentName($0), arity: 0) }
+      return TypedBinding(
+        .operator(params: params, body: getApplication(name, params, argument.location)))
+    default: throw TypedDecline("operator argument")
+    }
+  }
+
+  /// The compiler knows an expression by its identity, so it keeps each one that it makes.
+  private func getApplication(
+    _ name: String, _ params: [OperatorParam], _ location: SourceLocation
+  ) -> Expression {
+    if let known = applications[name], known.args.count == params.count { return known }
+    let application = Expression(kind: .apply, location: location)
+    application.operatorName = name
+    application.args = params.map { param in
+      let argument = Expression(kind: .identifier, location: location)
+      argument.name = param.name
+      return argument
+    }
+    applications[name] = application
+    return application
   }
 
   /// False when a recursion goes deeper than the code for it, which hands the search to the interpreter. A recursion that changes a constant argument is one that the compiler follows to its end.

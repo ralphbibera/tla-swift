@@ -79,12 +79,12 @@ extension TypedCompiler {
       default: try proceed(assigned, modified)
       }
     }
-    func isBranching(_ expression: Expression) -> Bool {
-      self.isBranching(expression, context.scope)
+    func isBranching(_ expression: Expression) throws -> Bool {
+      try self.isBranching(expression, context.scope)
     }
     /// Whether an action can only be taken step by step, not evaluated.
-    func isAction(_ expression: Expression) -> Bool {
-      isBranching(expression) || isActionLevel(expression, environment)
+    func isAction(_ expression: Expression) throws -> Bool {
+      try isBranching(expression) || isActionLevel(expression, environment)
     }
     func compileCondition(_ condition: Expression) throws -> (operand: TypedOperand?, start: Int32)
     {
@@ -158,7 +158,7 @@ extension TypedCompiler {
         condition, { try getNext([TypedStep(expression: consequent, context: context)]) },
         { try getNext([TypedStep(expression: alternative, context: context)]) })
     case .caseOf:
-      guard isAction(expression) else { return try testAndReturn() }
+      guard try isAction(expression) else { return try testAndReturn() }
       func compileArms(_ index: Int) throws -> [TypedStmt] {
         if index < expression.arms.count {
           let arm = expression.arms[index]
@@ -176,7 +176,7 @@ extension TypedCompiler {
       statements += try compileArms(0)
     case .forall:
       // TLC takes the instances of a \A one after the other like conjuncts, so each witness inside of them leads to a successor.
-      guard let body = expression.body, isAction(body) else { return try testAndReturn() }
+      guard let body = expression.body, try isAction(body) else { return try testAndReturn() }
       var instances = [context]
       for bound in expression.bounds.reversed() {
         guard
@@ -199,7 +199,7 @@ extension TypedCompiler {
           TypedStep(expression: body, context: $0.element, isTested: isInit && $0.offset > 0)
         })
     case .functionApplication:
-      guard !isBranching(expression) else { throw TypedDecline("branches in a function") }
+      guard try !isBranching(expression) else { throw TypedDecline("branches in a function") }
       try test()
     case .letIn:
       guard let body = expression.body else { throw TypedDecline() }
@@ -287,7 +287,7 @@ extension TypedCompiler {
             index, value, context, rest, assigned | bit, modified | bit, isInit)
           return statements
         }
-        if operatorName == "=>", isAction(expression.args[1]) {
+        if operatorName == "=>", try isAction(expression.args[1]) {
           statements += try compileChoice(
             expression.args[0],
             { try getNext([TypedStep(expression: expression.args[1], context: context)]) },
@@ -301,7 +301,7 @@ extension TypedCompiler {
         if let binding = context.scope[name] {
           guard case .expression(let body) = binding.kind else { return try testAndReturn() }
           // TLC takes a definition that it evaluated before as a value.
-          if binding.thunks[0] != nil && isBranching(body) {
+          if try binding.thunks[0] != nil && isBranching(body) {
             throw TypedDecline("branches of an evaluated definition")
           }
           var inner = context
@@ -348,18 +348,31 @@ extension TypedCompiler {
   /// Whether TLC can continue from an action in more than one way.
   private func isBranching(
     _ expression: Expression, _ scope: TypedScope, _ visited: Set<ObjectIdentifier> = []
-  ) -> Bool {
-    func isAnyBranching(_ parts: [Expression?], _ scope: TypedScope) -> Bool {
-      parts.contains { $0.map { isBranching($0, scope, visited) } ?? false }
+  ) throws -> Bool {
+    func isAnyBranching(_ parts: [Expression?], _ scope: TypedScope) throws -> Bool {
+      try parts.contains { try $0.map { try isBranching($0, scope, visited) } ?? false }
+    }
+    func bindOperators(_ params: [OperatorParam], _ inner: TypedScope) throws -> TypedScope {
+      var inner = inner
+      for (param, argument) in zip(params, expression.args) where param.arity > 0 {
+        inner[param.name] = try bindOperator(argument, param.arity, TypedContext(scope: scope))
+      }
+      return inner
     }
     switch expression.kind {
-    case .and: return isAnyBranching(expression.operands, scope)
-    case .forall, .label: return isAnyBranching([expression.body], scope)
+    case .and: return try isAnyBranching(expression.operands, scope)
+    case .forall, .label: return try isAnyBranching([expression.body], scope)
     case .letIn:
-      return isAnyBranching([expression.body] + expression.definitions.map(\.body), scope)
+      var inner = scope
+      for definition in expression.definitions where !definition.params.isEmpty {
+        inner[definition.name] = TypedBinding(
+          .operator(params: definition.params, body: definition.body), scope: inner)
+      }
+      let values = expression.definitions.filter { $0.params.isEmpty }
+      return try isAnyBranching([expression.body] + values.map(\.body), inner)
     case .ifThenElse:
-      return isAnyBranching([expression.consequent, expression.alternative], scope)
-    case .caseOf: return isAnyBranching(expression.arms.map(\.body) + [expression.other], scope)
+      return try isAnyBranching([expression.consequent, expression.alternative], scope)
+    case .caseOf: return try isAnyBranching(expression.arms.map(\.body) + [expression.other], scope)
     case .or, .exists, .boxAction, .angleAction, .selection, .subexpression: return true
     case .functionApplication: return hasBranches(expression, environment, OrderedSet())
     case .identifier, .apply:
@@ -367,17 +380,19 @@ extension TypedCompiler {
       if let binding = scope[name] {
         switch binding.kind {
         case .operand: return false
-        case .expression(let body): return isBranching(body, binding.scope, visited)
-        case .operator(_, let body): return isBranching(body, binding.scope, visited)
+        case .expression(let body): return try isBranching(body, binding.scope, visited)
+        case .operator(let params, let body):
+          return try isBranching(body, bindOperators(params, binding.scope), visited)
         case .function: return true
         }
       }
       if case .definition(let definition) = findGlobal(name) {
         let id = ObjectIdentifier(definition)
-        return !visited.contains(id)
-          && isBranching(definition.body, [:], visited.union([id]))
+        if visited.contains(id) { return definition.params.contains { $0.arity > 0 } }
+        return try isBranching(
+          definition.body, bindOperators(definition.params, [:]), visited.union([id]))
       }
-      return getBuiltinName(name, environment) == "=>"
+      return try getBuiltinName(name, environment) == "=>"
         && isAnyBranching(Array(expression.args.suffix(1)), scope)
     default: return false
     }
@@ -609,7 +624,7 @@ extension TypedCompiler {
     case .set(let set, let universe):
       let start = position
       // A conjunct with branches leads to a successor for each of them.
-      let tests = conjuncts.prefix { !isBranching($0.expression, context.scope) }
+      let tests = try conjuncts.prefix { try !isBranching($0.expression, context.scope) }
       let elements = try filterElements(
         set, universe, bound.pattern, tests.map(\.expression), context)
       if !elements.isKept.contains(true) {

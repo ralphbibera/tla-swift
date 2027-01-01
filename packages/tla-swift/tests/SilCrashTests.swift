@@ -57,6 +57,26 @@ final class SilCrashTests: XCTestCase {
       "Fatal error: Division by zero in share(-3, among: 0)", fixed: ("== 9", "== 0"))
   }
 
+  func testReaderWithMaxKeepsTheTypedSearch() throws {
+    let model = try compile(
+      """
+      struct Grid {
+        private(set) var cells = [0, 0]
+        mutating func set(_ i: Int, _ v: Int) { if i >= 0, i < 2, v >= 0 { cells[i] = v } }
+        func spread() -> Int { (cells.max() ?? 0) - (cells.min() ?? 0) }
+      }
+      """)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    let search = try StateSearch(options, nil, nil, 0, Clock { 0 })
+    let typed = try withLargeStack { try runTypedTierIfEligible(search: search) }
+    let general = try check(model).result
+    XCTAssertEqual(typed?.status, .success)
+    XCTAssertEqual(typed?.distinctStates, general.distinctStates)
+    XCTAssertEqual(typed?.generatedStates, general.generatedStates)
+  }
+
   func testGlobalStateIsReadInEveryState() throws {
     let text = """
       var items = [1, 2]
