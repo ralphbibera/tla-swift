@@ -580,7 +580,7 @@ private func checkSwift(
     throw TlaError(
       "A Swift source file is checked with its generated configuration; -config is not supported.")
   }
-  let models: [SilModel]
+  var models: [SilModel]
   do {
     models = try compileSilGroups(
       paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked,
@@ -592,11 +592,19 @@ private func checkSwift(
     writeStderr("TlaTraceError: \(error.message)\n")
     return ExitStatus.error
   }
-  if models.count > 1,
-    args.observedTracePath != nil || dump != nil || !args.moduleOperators.isEmpty
-  {
-    let titles = models.compactMap(\.title).joined(separator: " and ")
+  let isDumped = dump != nil || !args.moduleOperators.isEmpty
+  let followed = models.filter { !$0.isStateless }
+  if args.observedTracePath != nil || isDumped, followed.count > 1 {
+    let titles = followed.compactMap(\.title).joined(separator: " and ")
     throw TlaError("--trace, -dump and -dumpTrace follow one state, but the file has \(titles)")
+  }
+  if args.observedTracePath != nil {
+    models = [try selectTraced(models)]
+  } else if isDumped, let title = followed.first?.title {
+    for index in models.indices where models[index].isStateless {
+      models[index].fileNotes.append(
+        "-dump and -dumpTrace write nothing about this check: they follow \(title)")
+    }
   }
   var statuses: [Int] = []
   for (index, model) in models.enumerated() {
@@ -606,13 +614,39 @@ private func checkSwift(
       writeStdout("\(index > 0 ? "\n" : "")Checking \(title)\(rules)\n")
       folder = directory.map { "\($0)/\(model.folder)" }
     }
+    let isLeftOut = models.count > 1 && model.isStateless
+    var ownArgs = args
+    if isLeftOut { ownArgs.moduleOperators = [] }
     let check = {
-      try checkModel(model, tlcDirname(paths[0]), directory: folder, args, dump, printer)
+      try checkModel(
+        model, tlcDirname(paths[0]), directory: folder, ownArgs, isLeftOut ? nil : dump, printer)
     }
     // An error in one check doesn't stop the others.
     statuses.append(models.count > 1 ? try reportErrors(check, printer) : try check())
   }
   return statuses.first { $0 != ExitStatus.success } ?? ExitStatus.success
+}
+
+/// The check that a trace can follow, which names the rules of the others.
+private func selectTraced(_ models: [SilModel]) throws -> SilModel {
+  guard var traced = models.first(where: { !$0.isStateless }) else {
+    throw TlaError("--trace follows a state, but the file has no state to check")
+  }
+  traced.fileNotes = models.flatMap(\.fileNotes)
+  for model in models where model.isStateless {
+    let title = model.title ?? ""
+    let rules = model.group.map { ": \($0.names)" } ?? ""
+    traced.fileNotes.append(
+      "NOT COVERED by this result: \(title)\(rules). They have no state to follow, so check them without --trace"
+    )
+    let unwatched = model.watched.subtracting(traced.watched).sorted()
+    if !unwatched.isEmpty {
+      traced.fileNotes.append(
+        "NOT COVERED by this result: an error that these throw: \(unwatched.joined(separator: ", "))"
+      )
+    }
+  }
+  return traced
 }
 
 private func checkModel(

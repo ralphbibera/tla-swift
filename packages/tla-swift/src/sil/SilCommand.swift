@@ -82,13 +82,13 @@ func compileSilGroups(
     build = extended
   }
   func makeModel(
-    _ module: SilModule, _ tags: SilTags, isPart: Bool, driver: SilDriver? = nil,
-    subject: SilSubject? = nil
+    _ module: SilModule, _ tags: SilTags, isPart: Bool, isFollowed: Bool,
+    driver: SilDriver? = nil, subject: SilSubject? = nil
   ) throws -> SilModel {
     func make(_ rung: SilRung, isDeferring: Bool) throws -> SilModel {
       var model = try makeSilModel(
         module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
-        rung: rung, isDeferring: isDeferring, isPart: isPart, trace: isPart ? nil : trace,
+        rung: rung, isDeferring: isDeferring, isPart: isPart, trace: isFollowed ? trace : nil,
         abstractPrograms: abstractPrograms, subject: subject)
       if model.canNarrow, trace == nil,
         let next = model.isScheduled && rung == .all ? .few : rung.next
@@ -140,7 +140,7 @@ func compileSilGroups(
   }
   let compiled = program
   func makeModel(
-    _ tags: SilTags, isPart: Bool, subject: SilSubject? = nil
+    _ tags: SilTags, isPart: Bool, isFollowed: Bool = true, subject: SilSubject? = nil
   ) throws -> SilModel {
     var program = compiled
     let state = subject == nil ? stateType(program, rules: tags.stateRules) : subject?.type
@@ -152,7 +152,7 @@ func compileSilGroups(
         do {
           return try makeModel(
             try emit(adding: driver.source + abstractInits, name: file), tags, isPart: isPart,
-            driver: driver, subject: subject)
+            isFollowed: isFollowed, driver: driver, subject: subject)
         } catch let error as SilCompileError {
           guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
         }
@@ -169,7 +169,8 @@ func compileSilGroups(
     }
     program = generic.name(in: program)
     do {
-      return try makeModel(program, tags, isPart: isPart, subject: subject)
+      return try makeModel(
+        program, tags, isPart: isPart, isFollowed: isFollowed, subject: subject)
     } catch let missing as SilMissingInit {
       let module: SilModule
       do {
@@ -181,7 +182,8 @@ func compileSilGroups(
         throw SilError(description: "\(missing.type) has no init that takes no arguments")
       }
       do {
-        return try makeModel(generic.name(in: module), tags, isPart: isPart, subject: subject)
+        return try makeModel(
+          generic.name(in: module), tags, isPart: isPart, isFollowed: isFollowed, subject: subject)
       } catch is SilMissingInit {
         throw SilError(description: "found no init for \(missing.type)")
       }
@@ -215,8 +217,10 @@ func compileSilGroups(
     }
   }
   let subjects = SilSubjects(program, isPublicOnly: tags.isPublicOnly, findsOtherCode: true)
+  let followed = subjects.all.filter { $0 != .functions }
   let models = try combineSubjects(subjects) {
-    try makeModel(tags, isPart: subjects.all.count > 1, subject: $0)
+    try makeModel(
+      tags, isPart: subjects.all.count > 1, isFollowed: followed == [$0], subject: $0)
   }
   try checkWatched(models)
   return models
@@ -224,10 +228,11 @@ func compileSilGroups(
   func checkGroups() throws -> [SilModel] {
     let groups = groupRules(program, tags)
     guard groups.count > 1 else { return [try makeModel(tags, isPart: false)] }
+    let followed = groups.map(\.state).filter { $0 != .values }
     let models = try groups.map { group in
       var part = tags.only(group)
       part.hasGlobalCheck = group.state != .globals && groups.contains { $0.state == .globals }
-      var model = try makeModel(part, isPart: true)
+      var model = try makeModel(part, isPart: true, isFollowed: followed == [group.state])
       model.group = group
       return model
     }

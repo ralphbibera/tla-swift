@@ -41,6 +41,8 @@ struct SilModel {
   var subject: SilSubject?
   /// The type that the check starts from, if it is about one.
   var state: String?
+  /// Whether it has no state that a trace can follow.
+  var isStateless = false
   /// The functions that this check calls, or says why it doesn't.
   var considered: Set<String> = []
   /// The loop invariants that no call of this check tests.
@@ -3734,6 +3736,16 @@ func makeSilModel(
       ? "rules: none, so only a crash\(throwRules.isActive ? " or a forbidden error" : "") fails this check. To add one, put /// @always above a function that returns Bool"
       : "rules: \(checkedRules.joined(separator: ", "))"
   )
+  if trace != nil {
+    let contractNames = Set(contracts.map { shortName($0.rule) })
+    let skipped = config.split(separator: "\n").filter { $0.hasPrefix("PROPERTY ") }
+      .map { String($0.dropFirst("PROPERTY ".count)) }.filter { !contractNames.contains($0) }
+    if !skipped.isEmpty {
+      notes.append(
+        "NOT COVERED by this result: \(skipped.joined(separator: ", ")). A trace check looks only at rules about one state"
+      )
+    }
+  }
   if hasLiveness, isScheduled {
     notes.append("a call that has started goes on when it can, as Swift's runtime runs it")
   }
@@ -3940,6 +3952,6 @@ func makeSilModel(
     watched: Set(
       (actions.map(\.function) + readers.map(\.action.function) + targeted + usedStarts)
         .filter(throwRules.forbids).map(SilThrowRules.key)),
-    subject: subject, state: stateType,
+    subject: subject, state: stateType, isStateless: isStateless,
     considered: considered.union(globals.map(\.function.symbol)), untestedLoops: untestedLoops)
 }
