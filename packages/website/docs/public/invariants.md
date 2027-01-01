@@ -258,6 +258,48 @@ TlaError: tla-swift can't check this: smaller says nothing about the values it w
 
 A type with functions that change it, a class or an actor is state, so a rule that takes one is not a rule about plain values.
 
+A rule can make objects of its own, as in `let cell = Cell(); cell.set(n); return cell.n == n`.
+
+A rule about global variables can take plain values too. It is checked for each of them in every state, and a failure names the first one that breaks it:
+
+Save this as `Room.swift`.
+
+```swift
+private(set) var guests = 0
+func enter() { if guests < 3 { guests += 1 } }
+/// @always
+func hasRoom(_ more: Int) -> Bool { guests + more < 6 }
+```
+
+```shell
+tla Room.swift
+```
+
+```text
+state: guests
+actions: enter()
+rules: hasRoom
+search: all reachable states, or every order of up to 6 calls if there are more than 10000
+Error: Invariant hasRoom is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+guests = 0
+
+State 2: <enter>
+guests = 1
+
+State 3: <enter>
+guests = 2
+
+State 4: <enter>
+guests = 3
+
+hasRoom(3) is false
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+```
+
 ## Contracts
 
 Put `/// @contract withdraw` above a top-level function that returns `Bool` to say what one call of `withdraw` does. The checker tests it for each call, in every state it reaches. The function takes these parameters, in this order:
