@@ -134,7 +134,7 @@ let silLibraryStructs:
       ("ReversedCollection.Index", [], [("base", "Base.Index")]),
       (
         "ReversedCollection.Iterator", [],
-        [("_iterator", "Base"), ("_position", "Base.Index")]
+        [("_base", "Base"), ("_position", "Base.Index")]
       ),
     ]
 

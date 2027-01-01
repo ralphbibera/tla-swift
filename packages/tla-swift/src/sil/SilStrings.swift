@@ -355,8 +355,6 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     return countable(
       [1], "(IF $0 >= Len($1) THEN \"\" ELSE SubSeq($1, 1, Len($1) - $0))", trap: "$0 < 0",
       "Can't drop a negative number of elements from a collection")
-  case "@$sSKsE8reverseds18ReversedCollectionVyxGyF" where isSilText(type):
-    return SilEffect(result: "SilReverse(SilCharacters($0))")
   case "@$sSS9removeAll15keepingCapacityySb_tFfA_": return SilEffect(result: "FALSE")
   case "@$sSS9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "\"\""])
   case "@$sSmsE11removeFirst7ElementQzyF", "@$sSms11SubSequenceQzRszrlE11removeFirst7ElementQzyF":

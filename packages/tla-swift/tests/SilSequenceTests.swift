@@ -106,6 +106,9 @@ final class SilSequenceTests: XCTestCase {
       "back.index(back.startIndex, offsetBy: 3, limitedBy: back.endIndex) == back.endIndex ? 21 : 0"
     )
     try assertGives21("back.reversed().reduce(0) { $0 * 10 + $1 } - 291")
+    try assertGives21("back.elementsEqual([2, 1, 3]) ? 21 : 0")
+    try assertGives21(
+      "{ var all = 0; for item in (1..<3).reversed() { all = all * 10 + item }; return all }()")
     XCTAssertEqual(
       try count("back[back.endIndex]").failure?.message.contains("Index out of range"), true)
   }

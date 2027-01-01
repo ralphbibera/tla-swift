@@ -106,9 +106,9 @@ func silSliceEffect(_ symbol: String, type: String, source: String) -> SilEffect
   }
 }
 
-/// What the index functions of a ReversedCollection do. `type` is the type of its base. An array or
-/// text that is reversed is the sequence of its elements from the last to the first, and an index
-/// is one into the base, just after the element.
+/// What the functions of a ReversedCollection do. `type` is the type of its base, and an index is one
+/// into the base, just after the element. The values have the fields that they have in Swift, because
+/// the compiler can put code that reads them in the program.
 func silReversedEffect(_ symbol: String, type: String) -> SilEffect? {
   let prefix = "@$ss18ReversedCollectionV"
   guard symbol.hasPrefix(prefix), isArrayType(type) || isSilText(type) else { return nil }
@@ -117,7 +117,16 @@ func silReversedEffect(_ symbol: String, type: String) -> SilEffect? {
     "$1 = \(silInteger(Int.min)) \\/ \(moved) < \(silInteger(Int.min)) \\/ \(moved) > \(silInteger(Int.max))"
   let effect: SilEffect
   switch symbol.dropFirst(prefix.count) {
-  case "10startIndexAB0D0Vyx_Gvg": effect = SilEffect(result: "[base |-> Len($0)]")
+  case "12makeIteratorAB0D0Vyx_GyF":
+    let elements = isArrayType(type) ? "$0._base" : "SilCharacters($0._base)"
+    return SilEffect(
+      result: "[_base |-> \(elements), _position |-> Len(\(elements))]")
+  case "8IteratorV4next7ElementQzSgyF":
+    return SilEffect(
+      result:
+        "(IF $0._position = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0._base[$0._position]])",
+      writes: [0: "(IF $0._position = 0 THEN $0 ELSE [$0 EXCEPT !._position = @ - 1])"])
+  case "10startIndexAB0D0Vyx_Gvg": effect = SilEffect(result: "[base |-> Len($0._base)]")
   case "8endIndexAB0D0Vyx_Gvg": effect = SilEffect(result: "[base |-> 0]")
   case "5index5afterAB5IndexVyx_GAG_tF": effect = SilEffect(result: "[base |-> $0.base - 1]")
   case "5index6beforeAB5IndexVyx_GAG_tF": effect = SilEffect(result: "[base |-> $0.base + 1]")
@@ -139,10 +148,9 @@ func silReversedEffect(_ symbol: String, type: String) -> SilEffect? {
     return SilEffect(result: "($0.base = $1.base)")
   case "y7ElementQzAB5IndexVyx_Gcig":
     effect = SilEffect(
-      trap: "$0.base < 1 \\/ $0.base > Len($1)", message: "Index out of range",
-      result: "$1[Len($1) - $0.base + 1]")
-  case "8reversedxyF", "5_basexvg":
-    return SilEffect(result: isArrayType(type) ? "SilReverse($0)" : "SilJoin(SilReverse($0), \"\")")
+      trap: "$0.base < 1 \\/ $0.base > Len($1._base)", message: "Index out of range",
+      result: "$1._base[$0.base]")
+  case "8reversedxyF", "5_basexvg": return SilEffect(result: "$0._base")
   default: return nil
   }
   return isArrayType(type)

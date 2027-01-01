@@ -83,6 +83,7 @@ let silRuntimeModule = #"""
       LET best == CHOOSE i \in 1..Len(s) :
         \A j \in 1..Len(s) : IF isMax THEN ~less(s[i], s[j]) ELSE ~less(s[j], s[i])
       IN [t |-> "some", v |-> s[best]]
+  SilEnd(s, at) == IF Len(s) = 0 THEN [t |-> "none"] ELSE [t |-> "some", v |-> s[at]]
   SilReverse(s) == [silI \in 1..Len(s) |-> s[Len(s) - silI + 1]]
   SilIndexOf(s, x, isLast) ==
     LET found == {silI \in 1..Len(s) : s[silI] = x}

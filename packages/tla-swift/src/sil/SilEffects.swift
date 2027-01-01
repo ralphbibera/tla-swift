@@ -87,8 +87,8 @@ func silElements(_ type: String) -> String? {
   // These are sequences too, but not arrays.
   if ["StrideTo<Int>", "StrideThrough<Int>"].contains(type) { return "($0)" }
   let arguments = silArguments(type)
-  if type.hasPrefix("ReversedCollection<"), isArrayType(arguments[0]) || isSilText(arguments[0]) {
-    return "($0)"
+  if type.hasPrefix("ReversedCollection<"), let base = silElements(arguments[0]) {
+    return "SilReverse(\(base.replacingOccurrences(of: "$0", with: "($0._base)")))"
   }
   if type.hasPrefix("EnumeratedSequence<"), silElements(arguments[0]) != nil { return "($0)" }
   if type.hasPrefix("FlattenSequence<"), silFlattened(arguments[0]) != nil { return "($0)" }
@@ -110,11 +110,8 @@ private func silFlattened(_ type: String) -> String? {
     + part.replacingOccurrences(of: "$0", with: "\(outer)[silI]") + "])"
 }
 
-private func isArrayBackedCollection(_ type: String) -> Bool {
-  let base =
-    type.hasPrefix("ReversedCollection<") && type.hasSuffix(">")
-    ? String(type.dropFirst("ReversedCollection<".count).dropLast()) : type
-  return isArrayType(base)
+private func reversedElements(_ type: String) -> String? {
+  type.hasPrefix("ReversedCollection<") ? silElements(type) : nil
 }
 
 /// The elements of a collection whose order Swift picks anew in every run, as a TLA+ set.
@@ -261,17 +258,13 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     "@$ss12_ArrayBufferV14immutableCountSivg", "@$ss22_ContiguousArrayBufferV5countSivg",
     "@$sSa5countSivg":
     return SilEffect(result: "Len($0)")
-  case "@$sSlsE5countSivg"
-  where type.hasPrefix("ReversedCollection<")
-    && isArrayType(String(type.dropFirst("ReversedCollection<".count).dropLast())):
-    return SilEffect(result: "Len($0)")
   case "@$sSayxSicig":
     return SilEffect(
       trap: "$0 < 0 \\/ $0 >= Len($1)", message: "Index out of range", result: "$1[$0 + 1]")
-  case "@$sSlsE5first7ElementQzSgvg" where isArrayBackedCollection(type):
+  case "@$sSlsE5first7ElementQzSgvg" where isArrayType(type):
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])")
-  case "@$sSKsE4last7ElementQzSgvg" where isArrayBackedCollection(type):
+  case "@$sSKsE4last7ElementQzSgvg" where isArrayType(type):
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0[Len($0)]])")
   case "@$ss3absyxxSLRzs13SignedNumericRzlF" where silFloatTypes.contains(type):
@@ -339,22 +332,25 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "(\\E silI \\in 1..Len($1) : $1[silI] = $0)")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where silElements(type) != nil:
     return elementSet(type, 1).map { SilEffect(result: "($0 \\in \($0))") }
-  case "@$sSKsE8reverseds18ReversedCollectionVyxGyF" where isArrayType(type):
-    return SilEffect(result: "SilReverse($0)")
+  case "@$sSlsE5countSivg" where reversedElements(type) != nil:
+    return reversedElements(type).map { SilEffect(result: "Len(\($0))") }
+  case "@$sSlsE5first7ElementQzSgvg" where reversedElements(type) != nil:
+    return reversedElements(type).map { SilEffect(result: "SilEnd(\($0), 1)") }
+  case "@$sSKsE4last7ElementQzSgvg" where reversedElements(type) != nil:
+    return reversedElements(type).map { SilEffect(result: "SilEnd(\($0), Len(\($0)))") }
+  case "@$sSKsE8reverseds18ReversedCollectionVyxGyF":
+    return SilEffect(result: "[_base |-> $0]")
   case "@$sSTsE8reversedSay7ElementQzGyF":
     return silElements(type).map { SilEffect(result: "SilReverse(\($0))") }
-  case "@$ss18ReversedCollectionV12makeIteratorAB0D0Vyx_GyF"
-  where isArrayType(type) || isSilText(type):
-    return SilEffect(result: "$0")
-  case "@$ss18ReversedCollectionV8IteratorV4next7ElementQzSgyF"
-  where isArrayType(type) || isSilText(type):
-    return sequenceNextEffect
   case "@$sSMsSKRzrlE7reverseyyF" where isArrayType(type):
     return SilEffect(writes: [0: "SilReverse($0)"])
   case "@$sSasSQRzlE2eeoiySbSayxG_ABtFZ":
     return SilEffect(result: "($0 = $1)")
   case "@$sSlsE7isEmptySbvg":
-    if isArrayBackedCollection(type) { return SilEffect(result: "(Len($0) = 0)") }
+    if isArrayType(type) { return SilEffect(result: "(Len($0) = 0)") }
+    if let elements = reversedElements(type) {
+      return SilEffect(result: "(Len(\(elements)) = 0)")
+    }
     if type.hasPrefix("Set<") { return SilEffect(result: "($0 = {})") }
     if isDictionaryType(type) { return SilEffect(result: "(DOMAIN $0 = {})") }
     return nil
