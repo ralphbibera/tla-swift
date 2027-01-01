@@ -57,16 +57,26 @@ An async function is never left out. If the checker can't try values for its par
 
 ## Text
 
-The checker models text made of printable ASCII, tabs and ordinary line breaks. It stops at other characters, and at CRLF pairs when a call counts, compares or cuts characters.
+The checker reads text as Swift does, in any language. A `Character` is what a reader sees as one, such as `é`, `👩‍👩‍👧` or a line break `\r\n`. Two spellings of `é` are equal, also in a set or as a key. Joining `"e"` and `"\u{301}"` gives one `Character`.
 
-- `lowercased()`, `uppercased()`, `split(separator:)`, `joined(separator:)`, `prefix`, `suffix`, `String.Index` and `Character` properties such as `isLetter` work on that text.
-- `components(separatedBy:)`, `replacingOccurrences(of:with:)`, `range(of:)`, `trimmingCharacters(in:)` and `contains` from Foundation work too. Search options and ranges are refused.
+Versions of Swift use different versions of Unicode, and a check must not depend on yours. The checker models only what Swift 6.0 with Unicode 15.0 and Swift 6.4 with Unicode 17.0 do alike. It stops and names the character in these cases:
+
+- The character is newer than Unicode 15.0.
+- Both versions divide the text differently. This needs an invisible joiner next to some symbols, or a Devanagari, Bengali, Gujarati, Oriya, Telugu or Malayalam virama next to a letter of another Indic script or a few rare marks. Emoji, flags and ordinary words are fine.
+- The program reads `utf8` and has text that isn't in composed form, such as `"e\u{301}"`, because equal strings have different bytes.
+- The character equals another one that Swift treats differently, such as the Kelvin sign and K.
+
+These work, and what follows says what is refused:
+
+- `lowercased()`, `uppercased()`, `split(separator:)`, `joined(separator:)`, `prefix`, `suffix`, `String.Index` and `Character` properties such as `isLetter` work.
+- `components(separatedBy:)`, `replacingOccurrences(of:with:)`, `range(of:)`, `trimmingCharacters(in:)` and `contains` from Foundation work on ASCII text and are refused by name for other text. Search options and ranges are refused.
 - `CharacterSet` supports `whitespaces`, `newlines`, `whitespacesAndNewlines`, `letters`, `decimalDigits`, `alphanumerics`, `uppercaseLetters`, `lowercaseLetters`, `init(charactersIn:)` and `inverted`.
 - `localizedCaseInsensitiveContains` is refused when it looks for the letter i, because the answer depends on the language of the device.
 - The indices of a `Substring` are refused. Make a `String` from it first.
-- `String(format:)` is the one of Foundation, for `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%f`, `%e`, `%g`, `%@` with a `String`, and `%%`, with flags, a width and a precision. Refused are `%s`, `%c`, `%p`, `%*d` and positions such as `%1$d`, an argument of another type than its format, fewer arguments than formats, a NaN, and calls with a locale.
+- `String(format:)` is the one of Foundation, for `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%f`, `%e`, `%g`, `%@` with a `String`, and `%%`, with flags, a width and a precision. Refused are `%s`, `%c`, `%p`, `%*d` and positions such as `%1$d`, an argument of another type than its format, fewer arguments than formats, a NaN, a width or precision for text outside ASCII, the character U+FEFF, and calls with a locale.
 - `capitalized` and printing an array or an enum case with values are refused.
-- Bytes in `utf8` and `String(decoding:as:)` work for ASCII.
+- `utf8.count` and the bytes in `utf8` work. An index into `utf8` and `String(decoding:as:)` work for ASCII. `unicodeScalars` and `utf16` are refused.
+- `tla tlapm` and `tla same` refuse text outside ASCII.
 
 ## Numbers in text
 
