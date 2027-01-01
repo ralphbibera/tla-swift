@@ -474,10 +474,7 @@ final class SilTranslator {
     var seen: Set<String> = []
     var pending = types
     while let text = pending.popLast() {
-      for word in text.split(whereSeparator: {
-        !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
-      }) {
-        let name = String(word)
+      for name in silNames(in: text) {
         guard seen.insert(name).inserted, !Self.isScalar(name),
           !["String", "UUID", "Date"].contains(name)
         else { continue }
@@ -494,10 +491,7 @@ final class SilTranslator {
     var seen: Set<String> = []
     var pending = types
     while let text = pending.popLast() {
-      for word in text.split(whereSeparator: {
-        !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
-      }) {
-        let name = String(word)
+      for name in silNames(in: text) {
         guard seen.insert(name).inserted else { continue }
         if silFloatTypes.contains(name) { return true }
         guard let nominal = module.nominals[name] else { continue }

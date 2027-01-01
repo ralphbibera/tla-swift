@@ -85,8 +85,7 @@ func silParameters(_ function: SilFunction) -> [(type: String, isInout: Bool)] {
 func isSilMetatype(_ type: String) -> Bool { type.hasSuffix(".Type") }
 
 private func mentions(_ type: String, _ name: String) -> Bool {
-  type.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") })
-    .contains(Substring(name))
+  silNames(in: type).contains(name)
 }
 
 /// An init that only sets up an object that its caller already made is not a call of its own.
@@ -306,10 +305,7 @@ private func addHeldObjects(
 func findObject(
   in type: String, _ nominals: SilNominals, within: Set<String> = []
 ) -> String? {
-  let words = type.split(whereSeparator: {
-    !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
-  }).map(String.init)
-  for word in words where !within.contains(word) {
+  for word in silNames(in: type) where !within.contains(word) {
     guard let nominal = nominals[word], !nominal.isForeign else { continue }
     if nominal.kind == .object { return word }
     for part in nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload) {
@@ -370,10 +366,8 @@ private func heldClasses(_ types: [String], in module: SilModule) -> [SilNominal
   var found: [SilNominal] = []
   var pending = types
   while let type = pending.popLast() {
-    for word in type.split(whereSeparator: {
-      !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
-    }) where seen.insert(String(word)).inserted {
-      guard let nominal = module.nominals[String(word)], !nominal.isForeign else { continue }
+    for word in silNames(in: type) where seen.insert(word).inserted {
+      guard let nominal = module.nominals[word], !nominal.isForeign else { continue }
       if nominal.kind == .object {
         found.append(nominal)
         pending += module.superclasses(nominal.name) + module.subclasses(nominal.name)
@@ -565,7 +559,7 @@ func findWrite(of rule: SilFunction, in module: SilModule) -> SilRuleWrite {
     .first(where: { !made.contains($0) })
   {
     made.insert(type)
-    for ending in coverage.functions where ending.name == type + ".deinit" {
+    for ending in coverage.functions where ending.name == silWithoutArguments(type) + ".deinit" {
       bodies += coverage.reached(from: ending)
     }
   }

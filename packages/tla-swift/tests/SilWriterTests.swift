@@ -28,6 +28,13 @@ final class SilWriterTests: XCTestCase {
     }
   }
 
+  private func silNotes(_ source: String) throws -> [String] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    return try compileSil([file.path], calls: 2).notes
+  }
+
   private func check(_ source: String, for name: String) throws -> Outcome {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
@@ -218,6 +225,64 @@ final class SilWriterTests: XCTestCase {
     XCTAssertEqual(
       try check(
         program("}\nfunc rob(_ t: Till) { t.cash = -1 }\nenum Rest {"), for: "rob"), .found)
+  }
+
+  func testWritersOfAnObjectOfAGenericType() throws {
+    let types = [
+      ("final class Till<T> { var cash = 0 }", "Till<Int>"),
+      ("struct Shop<T> { final class Till { var cash = 0 } }", "Shop<Int>.Till"),
+      (
+        "enum Mall<T> { struct Shop<U> { final class Till { var cash = 0 } } }",
+        "Mall<Int>.Shop<Bool>.Till"
+      ),
+    ]
+    for (declaration, type) in types {
+      func program(_ writer: String) -> String {
+        """
+        \(declaration)
+        let till = \(type)()
+        \(writer)
+        func add() { if till.cash < 3 { till.cash += 1 } }
+        /// @always
+        func isSolvent() -> Bool { till.cash >= 0 }
+        """
+      }
+      try check(
+        [
+          Writer("function", .found, "take()", "func take() { till.cash = -1 }"),
+          Writer(
+            "stored closure", .named, "closure #1", "let hook: () -> Void = { till.cash = -1 }"),
+          Writer(
+            "key path", .named, "take()",
+            "func take() { let path: ReferenceWritableKeyPath<\(type), Int> = \\.cash; till[keyPath: path] = -1 }"
+          ),
+        ], in: program)
+    }
+  }
+
+  func testAFunctionThatWritesAGenericStateElsewhereIsNamed() throws {
+    func program(_ writer: String) -> String {
+      """
+      final class Till<T> {
+        private(set) var cash = 0
+        func add() { if cash < 3 { cash += 1 } }
+        \(writer)
+      }
+      /// @always
+      func isSolvent(_ till: Till<Int>) -> Bool { till.cash >= 0 }
+      """
+    }
+    try check(
+      [
+        Writer("method", .found, "take()", "func take() { cash = -1 }"),
+        Writer(
+          "function with a global", .named, "take() changes or makes a Till",
+          "fileprivate func lose() { cash = -1 }\n}\nlet till = Till<Int>()\nfunc take() { till.lose() }\nenum Rest {"
+        ),
+      ], in: program)
+    let notes = try silNotes(program(""))
+    XCTAssertFalse(
+      notes.contains { $0.contains("add()") && $0.contains("NOT COVERED") }, "\(notes)")
   }
 
   func testCodeThatOutsideCanNotRunIsNotCalled() throws {

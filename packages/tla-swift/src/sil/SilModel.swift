@@ -417,9 +417,7 @@ private final class SilValues {
         starts[type, default: []].append(function)
       }
       functions[function.name] = functions[function.name] ?? function
-      for word in function.type.split(whereSeparator: {
-        !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
-      }) { lowered.insert(String(word)) }
+      lowered.formUnion(silNames(in: function.type))
     }
     self.functions = functions
     self.starts = starts
@@ -1978,7 +1976,9 @@ func makeSilModel(
     let known = predicates + candidateActions.map(\.function)
     let family =
       isInherited
-      ? module.superclasses(stateName) + module.subclasses(stateName).dropFirst() : [stateType]
+      ? module.superclasses(stateName) + module.subclasses(stateName).dropFirst()
+      // SIL names the properties of a generic type without its arguments.
+      : [driver == nil ? stateType : stateName]
     other = findOtherPaths(
       own, in: module, stateType: stateType, stateName: stateName,
       excluding: Set(known.map(\.symbol)), isPublicOnly: isPublicOnly)
@@ -1994,7 +1994,16 @@ func makeSilModel(
             && module.receivers(of: function, under: stateName).isEmpty
         }.map(\.symbol))
     }
-    for nominal in driver == nil ? family.compactMap({ module.nominals[$0] }) : [] {
+    if let driver {
+      let called = Set(driver.calls.map(\.target))
+      for function in module.functions.values {
+        let name = silPlainName(function.name)
+        if called.contains(name) || driver.leftOut.contains(where: { $0.hasPrefix(name + " ") }) {
+          covered.insert(function.symbol)
+        }
+      }
+    }
+    for nominal in family.compactMap({ module.nominals[$0] }) {
       let hidden = findHiddenWriters(
         of: nominal, in: module, excluding: covered, isOffered: isOffered)
       if nominal.kind == .object {

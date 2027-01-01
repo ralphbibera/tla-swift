@@ -520,8 +520,9 @@ func parseSil(_ compiled: String) throws -> SilModule {
       }
       continue
     }
-    let line = withoutComment(String(raw))
-    if line.isEmpty { continue }
+    let text = withoutComment(String(raw))
+    if text.isEmpty { continue }
+    let line = isInHeader ? silWithoutBackticks(text) : text
     if line.hasPrefix("sil_vtable "), let type = line.split(separator: " ").dropLast().last {
       table = String(type)
       continue
@@ -723,8 +724,8 @@ func parseSil(_ compiled: String) throws -> SilModule {
           nominal.generics = clause
         }
         if kind == .object, let colon = after.range(of: ": ") {
-          let first = after[colon.upperBound...].prefix { $0 != "," && $0 != "<" && $0 != " " }
-          nominal.superclass = String(first)
+          let parents = silWithoutArguments(String(after[colon.upperBound...]))
+          nominal.superclass = String(parents.prefix { $0 != "," && $0 != " " })
         }
         if module.nominals[full] != nil { module.repeatedTypes.insert(full) }
         module.nominals[full] = nominal

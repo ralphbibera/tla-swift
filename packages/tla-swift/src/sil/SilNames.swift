@@ -51,6 +51,55 @@ func silWritten(_ text: String) -> String {
   }
 }
 
+/// The names in a type or a line of SIL. `Outer<Int>.Box` holds `Outer`, `Int` and `Outer.Box`.
+func silNames(in text: some StringProtocol) -> [String] {
+  var names: [String] = []
+  var outer: [String] = []
+  var word = ""
+  var known = ""
+  var isArrow = false
+  for character in text {
+    if character.isLetter || character.isNumber || character == "_" || character == "." {
+      word.append(character)
+      continue
+    }
+    if word != known { names.append(word) }
+    if character == "<" { outer.append(word) }
+    // What follows the arguments can be a type in this one.
+    known = character == ">" && !isArrow ? outer.popLast() ?? "" : ""
+    word = known
+    isArrow = character == "-"
+  }
+  if word != known { names.append(word) }
+  return names
+}
+
+/// A declaration as the rest of SIL spells its names, which is without backticks.
+func silWithoutBackticks(_ line: String) -> String {
+  guard line.contains("`") else { return line }
+  var plain = ""
+  var isQuoted = false
+  var isEscaped = false
+  var isName = false
+  for scalar in line.unicodeScalars {
+    if scalar == "`", !isQuoted {
+      isName.toggle()
+      continue
+    }
+    if scalar == "\"", !isEscaped, !isName { isQuoted.toggle() }
+    isEscaped = isQuoted && scalar == "\\" && !isEscaped
+    let isPlain =
+      scalar == "_" || (scalar.isASCII && scalar.properties.isAlphabetic)
+      || ("0"..."9").contains(scalar)
+    if isName, !isPlain {
+      plain += "zx\(String(scalar.value, radix: 16, uppercase: true))xz"
+    } else {
+      plain.unicodeScalars.append(scalar)
+    }
+  }
+  return plain
+}
+
 /// The text of a literal as the compiler prints it, without its quotes.
 func silLiteralText(_ literal: String) -> String? {
   var text = String.UnicodeScalarView()

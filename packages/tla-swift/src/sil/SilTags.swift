@@ -164,8 +164,10 @@ struct SilTags {
     var ignored: (line: Int, tag: String)?
     let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     for (number, raw) in lines.enumerated() {
-      let line = raw.trimmingCharacters(in: .whitespaces)
-      if line.isEmpty { continue }
+      let text = raw.trimmingCharacters(in: .whitespaces)
+      if text.isEmpty { continue }
+      let isComment = ["//", "/*", "*"].contains(where: text.hasPrefix)
+      let line = isComment ? text : silWithoutBackticks(text)
       if line.hasPrefix("///") {
         let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
         if tag.hasPrefix("@") {
@@ -174,7 +176,7 @@ struct SilTags {
         }
       }
       if let tag = findIgnoredTag(line) { ignored = (number + 1, tag) }
-      if ["//", "/*", "*"].contains(where: line.hasPrefix) { continue }
+      if isComment { continue }
       if let found = ignored, !line.hasPrefix("@") {
         // Without this, a rule in a plain comment would become an action and never be checked.
         let isUnfinished = line.hasSuffix("(") || line.hasSuffix(",")

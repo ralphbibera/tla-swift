@@ -408,9 +408,7 @@ extension SilProofCoverage {
   }
 
   private func mentionsType(_ type: String, _ line: Substring) -> Bool {
-    guard line.contains(type) else { return false }
-    return line.split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }.contains {
-      $0 == type[...] || $0.hasPrefix(type + ".")
-    }
+    guard line.contains(type.split(separator: ".").last ?? "") else { return false }
+    return silNames(in: line).contains { $0 == type || $0.hasPrefix(type + ".") }
   }
 }

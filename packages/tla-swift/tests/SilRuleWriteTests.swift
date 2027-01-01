@@ -220,6 +220,20 @@ final class SilRuleWriteTests: XCTestCase {
     XCTAssertEqual(try check(lazy).status, .success)
   }
 
+  func testARuleThatDropsAnObjectWhoseDeinitWritesIsRefused() {
+    for (declared, made) in [
+      ("final class Bag { deinit { count += 1 } }", "Bag()"),
+      ("final class Bag<T> { deinit { count += 1 } }", "Bag<Int>()"),
+      ("struct Shop<T> { final class Bag { deinit { count += 1 } } }", "Shop<Int>.Bag()"),
+      ("class Base { deinit { count += 1 } }\nfinal class Bag<T>: Base {}", "Bag<Int>()"),
+    ] {
+      assertRefused(
+        counter + declared
+          + "\n/// @always\nfunc small() -> Bool { _ = \(made); return count < 9 }",
+        "small() changes count")
+    }
+  }
+
   func testALoopInvariantThatChangesTheStateIsRefused() throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try """
