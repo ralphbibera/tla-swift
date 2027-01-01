@@ -37,29 +37,99 @@ struct SilLazyGlobals {
 
   /// What the code for a first value reaches, up to the other variables that it uses.
   private struct Code {
-    var functions: [SilFunction] = []
     /// The variables that it uses. Its own is one of them only if code asks for that value.
     var used: Set<String> = []
+    /// Whether everything in it is known to be harmless.
+    var isHarmless = true
+    /// Whether it makes an object or other storage, which its value can then lead to.
+    var makesStorage = false
   }
 
+  /// Reads the code. It has no parameters, and the harmless instructions get a reference or an
+  /// address only from storage that they make, so it can't touch anything that was there before.
   private func read(_ global: SilGlobal) -> Code {
     var code = Code()
     guard let start = starts[global.symbol] else { return code }
     var seen: Set<String> = []
-    var pending = [start.symbol]
-    while let symbol = pending.popLast() {
-      guard seen.insert(symbol).inserted else { continue }
-      if let other = accessors[symbol] {
-        code.used.insert(other)
-        continue
+    var pending = [start]
+    while let function = pending.popLast() {
+      guard seen.insert(function.symbol).inserted else { continue }
+      var made: [Int: SilInstruction] = [:]
+      for block in function.blocks {
+        for instruction in block.instructions {
+          for id in instruction.results { made[id] = instruction }
+        }
       }
-      guard !module.isDescribed(symbol), let function = module.functions[symbol] else { continue }
-      code.functions.append(function)
-      let own = function.symbol == start.symbol ? [global.symbol] : []
-      code.used.formUnion(globalSymbols([function]).subtracting(own))
-      pending += module.references(function)
+      let parameters = Set(function.blocks.first?.parameters.map(\.id) ?? [])
+      for instruction in function.blocks.flatMap(\.instructions) {
+        let symbol = String(instruction.text.prefix { $0 != " " })
+        if silStorageMakers.contains(instruction.name) { code.makesStorage = true }
+        switch instruction.name {
+        case "global_addr":
+          if symbol != global.symbol || function !== start { code.used.insert(symbol) }
+        case "function_ref":
+          if let other = accessors[symbol] {
+            code.used.insert(other)
+          } else if let makesStorage = makesStorage(symbol) {
+            code.makesStorage = code.makesStorage || makesStorage
+          } else if !module.isDescribed(symbol), let target = module.functions[symbol] {
+            pending.append(target)
+          } else {
+            code.isHarmless = false
+          }
+        case "builtin":
+          let name = silBetween(instruction.text, "\"", "\"") ?? ""
+          if !isHarmlessBuiltin(name) { code.isHarmless = false }
+          // A Mutex keeps its value in place.
+          if name.hasPrefix("addressOfRawLayout") { code.makesStorage = true }
+        case "apply", "try_apply", "begin_apply":
+          if !isKnownCallee(instruction.operands.first, made, parameters) {
+            code.isHarmless = false
+          }
+        default:
+          if !silHarmless.contains(instruction.name) { code.isHarmless = false }
+        }
+      }
     }
     return code
+  }
+
+  /// Nil unless calls of a library function depend on nothing but their arguments. They can change
+  /// those, or make storage.
+  private func makesStorage(_ symbol: String) -> Bool? {
+    let name = module.libraryName(symbol)
+    if name == silNewLock { return true }
+    if silLibrary[name] != nil || silFloatLibrary[name] != nil || silFoundationLibrary[name] != nil
+      || silNewArrays.contains(name) || silArrayAccessors.contains(name)
+      || silDictionaryAccessors[name] != nil || silPureCalls[name] != nil
+      || silClosureLoop(name) != nil || name == silSorted
+    {
+      return false
+    }
+    let types = module.copies[symbol]?.types ?? []
+    let effect = silEffect(
+      name, type: types.first ?? "", source: types.dropFirst().first ?? "")
+    return effect.map { $0.heap != nil }
+  }
+
+  /// Whether a call runs code whose reference was read here, or that a caller that was read passes.
+  private func isKnownCallee(
+    _ id: Int?, _ made: [Int: SilInstruction], _ parameters: Set<Int>
+  ) -> Bool {
+    guard var id else { return false }
+    for _ in 0..<20 {
+      if parameters.contains(id) { return true }
+      guard let instruction = made[id] else { return false }
+      switch instruction.name {
+      case "function_ref": return true
+      case "partial_apply", "thin_to_thick_function", "convert_function", "copy_value",
+        "convert_escape_to_noescape", "begin_borrow", "move_value", "mark_dependence":
+        guard let source = instruction.operands.first else { return false }
+        id = source
+      default: return false
+      }
+    }
+    return false
   }
 
   /// The variables whose first value depends on when it is computed, changes something or can trap.
@@ -89,6 +159,7 @@ struct SilLazyGlobals {
         lazy.insert(global.symbol)
       }
     }
+    let codes = Dictionary(order.map { ($0.global.symbol, $0.code) }) { first, _ in first }
     // A variable comes after those that its value uses.
     for (global, code) in order where !lazy.contains(global.symbol) {
       let reached = findReachable([starts[global.symbol]?.symbol ?? ""], in: module)
@@ -97,8 +168,7 @@ struct SilLazyGlobals {
       if let known = answers.known[key] {
         isLazy = known
       } else {
-        let hasFixedInputs = code.used.isDisjoint(with: lazy) && self.hasFixedInputs(code)
-        isLazy = try !hasFixedInputs || !ends(global, code)
+        isLazy = try !hasFixedInputs(code, codes, lazy) || !ends(global, code)
       }
       answers.known[key] = isLazy
       if isLazy { lazy.insert(global.symbol) }
@@ -106,65 +176,21 @@ struct SilLazyGlobals {
     return lazy
   }
 
-  /// Whether the code reads and writes nothing that can change: no variable, and no object that is
-  /// there before. It then does the same whenever it runs.
-  private func hasFixedInputs(_ code: Code) -> Bool {
-    let known = Set(module.globals.map(\.symbol))
-    guard
-      code.used.allSatisfy({
-        known.contains($0) || $0.hasPrefix(silEmptyStorage) || $0 == silEmptyArray
-      })
-    else { return false }
-    var held: Set<String> = []
-    for global in module.globals where code.used.contains(global.symbol) && isSilVariable(global) {
-      guard global.isConstant, let classes = findClasses(in: global.type) else { return false }
-      held.formUnion(classes)
-    }
-    if held.isEmpty { return true }
-    // It can keep an object of a constant, and not look into one.
-    return code.functions.flatMap(\.blocks).flatMap(\.instructions).allSatisfy { instruction in
-      switch instruction.name {
-      case "ref_element_addr":
-        guard let mark = instruction.text.range(of: "#"),
-          let dot = instruction.text.range(of: ".", options: .backwards),
-          mark.upperBound < dot.lowerBound
+  /// Whether the code only does what is known to be harmless, with constants that can't lead to an
+  /// object. It then does the same whenever it runs.
+  private func hasFixedInputs(
+    _ code: Code, _ codes: [String: Code], _ lazy: Set<String>
+  ) -> Bool {
+    code.isHarmless
+      && code.used.allSatisfy { symbol in
+        if symbol == silEmptyArray || symbol.hasPrefix(silEmptyStorage) { return true }
+        guard let other = module.globals.first(where: { $0.symbol == symbol }), other.isConstant,
+          !lazy.contains(symbol)
         else { return false }
-        return !held.contains(String(instruction.text[mark.upperBound..<dot.lowerBound]))
-      case "function_ref":
-        let name = module.libraryName(String(instruction.text.prefix { $0 != " " }))
-        return !silUsesPointers(name) && name != silNewLock && SilObservation.access(name) == nil
-      case "ref_tail_addr", "load_weak", "load_unowned", "objc_method", "open_existential_ref",
-        "unmanaged_to_ref", "raw_pointer_to_ref":
-        return false
-      default: return true
+        if let own = codes[symbol] { return !own.makesStorage }
+        return !other.initializer.isEmpty
+          && other.initializer.allSatisfy { silLiteralParts.contains($0.name) }
       }
-    }
-  }
-
-  /// The classes whose objects a value can hold. Nil if it can hold something else that changes, or
-  /// something that this can't see.
-  private func findClasses(in text: String, within: Set<String> = []) -> Set<String>? {
-    let type = canonicalType(String(text.drop { $0 == "$" }))
-    if !module.nominals.canHoldObjects(type) || within.contains(type) { return [] }
-    func find(_ types: [String]) -> Set<String>? {
-      var found: Set<String> = []
-      for inside in types {
-        guard let classes = findClasses(in: inside, within: within.union([type])) else {
-          return nil
-        }
-        found.formUnion(classes)
-      }
-      return found
-    }
-    let wrappers = ["Array<", "Set<", "Dictionary<", "Optional<"]
-    if wrappers.contains(where: type.hasPrefix), type.hasSuffix(">") {
-      return find(silArguments(type))
-    }
-    guard let nominal = module.nominals[type], !nominal.isForeign else { return nil }
-    if nominal.kind == .object {
-      return Set(module.subclasses(type)).union(module.superclasses(type)).union([type])
-    }
-    return find(nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload))
   }
 
   /// Runs the code once, if its translation agrees. Its inputs are fixed, so it traps or ends each time as it does here.
@@ -185,14 +211,10 @@ struct SilLazyGlobals {
     else { return false }
     // The library can call code that the instructions don't show, such as an == of the program. The
     // translation has all of it, and says which variables it addresses.
-    let others = module.globals.filter {
-      !$0.isConstant && $0.symbol != global.symbol && isSilVariable($0)
-    }
-    if others.contains(where: {
-      translator.addressedGlobals.contains(translator.globalField($0.symbol))
-    }) {
-      return false
-    }
+    let known = Set(
+      module.globals.filter { code.used.contains($0.symbol) || $0.symbol == global.symbol }
+        .map { translator.globalField($0.symbol) } + needed.map(\.field))
+    guard translator.addressedGlobals.isSubset(of: known) else { return false }
     func call(_ function: SilFunction, _ memory: String, _ heap: String) -> String {
       var values = function.symbol.hasPrefix("@init ") ? [] : ["0"]
       if translator.usesGlobals(function.symbol) { values.append(memory) }
@@ -401,6 +423,58 @@ struct SilLazyGlobals {
     }
     return made
   }
+}
+
+/// Instructions that make storage of their own.
+private let silStorageMakers: Set<String> = ["alloc_ref", "alloc_ref_dynamic", "alloc_box"]
+
+/// Instructions that only use their operands. Each that reads or writes needs an address, and none
+/// of them gives one for a place that other code can know. One that isn't here counts as harmful.
+private let silHarmless: Set<String> = [
+  // Values.
+  "integer_literal", "float_literal", "string_literal", "struct", "tuple", "enum",
+  "struct_extract", "tuple_extract", "destructure_struct", "destructure_tuple",
+  "unchecked_enum_data", "select_enum", "metatype",
+  // Storage of this code, and the places in it.
+  "alloc_ref", "alloc_box", "alloc_stack", "alloc_global", "project_box", "ref_element_addr",
+  "ref_tail_addr", "struct_element_addr", "tuple_element_addr", "index_addr",
+  "init_enum_data_addr", "unchecked_take_enum_data_addr", "unchecked_inplace_enum_data_addr",
+  "inject_enum_addr",
+  "address_to_pointer", "pointer_to_address", "load", "store", "copy_addr", "destroy_addr",
+  "begin_access", "end_access",
+  // The same value or object, as another type or with another owner.
+  "upcast", "unchecked_ref_cast", "unchecked_trivial_bit_cast", "convert_function",
+  "convert_escape_to_noescape", "thin_to_thick_function", "partial_apply", "mark_dependence",
+  "begin_borrow", "end_borrow", "copy_value", "destroy_value", "move_value", "end_init_let_ref",
+  "strong_retain", "strong_release", "retain_value", "release_value", "fix_lifetime",
+  "debug_value", "begin_cow_mutation", "end_cow_mutation", "set_deallocating", "dealloc_ref",
+  "dealloc_box", "dealloc_stack", "end_apply", "abort_apply",
+  // Where to go on.
+  "br", "cond_br", "switch_enum", "switch_enum_addr", "return", "throw", "unreachable",
+  "cond_fail",
+]
+
+/// What the compiler writes for a constant that it computed itself.
+private let silLiteralParts: Set<String> = [
+  "integer_literal", "float_literal", "string_literal", "struct", "tuple", "enum",
+]
+
+/// Whether a builtin computes its result from its operands, or prepares memory that it is given.
+private func isHarmlessBuiltin(_ name: String) -> Bool {
+  let kinds = [
+    "sadd_with_overflow_", "ssub_with_overflow_", "smul_with_overflow_", "uadd_with_overflow_",
+    "usub_with_overflow_", "umul_with_overflow_", "cmp_", "fcmp_", "s_to_s_", "s_to_u_",
+    "u_to_u_", "u_to_s_", "add_", "sub_", "mul_", "sdiv_", "udiv_", "srem_", "urem_", "and_",
+    "or_", "xor_", "shl_", "ashr_", "lshr_", "trunc_", "zext_", "sext_", "zextOrBitCast_",
+    "truncOrBitCast_", "sitofp_", "uitofp_", "fptosi_", "fptoui_", "fptrunc_", "fpext_", "fadd_",
+    "fsub_", "fmul_", "fdiv_", "frem_", "fneg_", "bitcast_", "int_",
+  ]
+  let others: Set<String> = [
+    "assumeTrue", "assumeNonNegative", "willThrow", "onFastPath", "sizeof", "strideof",
+    "zeroInitializer", "prepareInitialization", "addressOfRawLayout",
+  ]
+  let plain = name.prefix { $0 != "<" }
+  return kinds.contains(where: name.hasPrefix) || others.contains(String(plain))
 }
 
 /// The builtins in front of a first value that the translator refuses.

@@ -21,7 +21,7 @@ private func silLockCall(_ text: String) -> String? {
   return nil
 }
 
-private let silNewArrays: Set<String> = [
+let silNewArrays: Set<String> = [
   "@$ss27_allocateUninitializedArrayySayxG_BptBwlF",
   "@$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
 ]
@@ -59,10 +59,10 @@ private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNeg
 ]
 
 private let silUnwindMark = "!unwind"
-private let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
+let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
 
 /// The accessors of a dictionary's entries, and whether they lend an Optional.
-private let silDictionaryAccessors = [
+let silDictionaryAccessors = [
   "@$sSDyq_SgxciM": true, "@$sSD_7defaultq_x_q_yXKtciM": false,
 ]
 

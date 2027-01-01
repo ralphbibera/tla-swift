@@ -278,8 +278,7 @@ final class SilLazyGlobalTests: XCTestCase {
       """#
     let late = try findLate(source)
     let missing = (1...60).map { "v\($0)" }.filter { !late.contains($0) }
-    // The last one compares two constants, which hold the same objects for ever.
-    XCTAssertEqual(missing, ["v57"], "\(late)")
+    XCTAssertEqual(missing, [], "\(late)")
   }
 
   func testCodeThatTheLibraryCallsIsRead() throws {
@@ -324,8 +323,109 @@ final class SilLazyGlobalTests: XCTestCase {
       "inArray", "inStruct",
     ]
     XCTAssertEqual(values.filter { !late.contains($0) }, [], "\(late)")
-    // These keep an object that changes, and always the same one.
-    XCTAssertFalse(late.contains { ["counter", "holder"].contains($0) }, "\(late)")
+    XCTAssertFalse(late.contains("counter"), "\(late)")
+  }
+
+  func testWhateverLooksIntoAnObjectIsComputedLate() throws {
+    let late = try findLate(
+      """
+      class Base { var n = 0 }
+      final class Gen<T>: Base {}
+      final class Ref<T> { var value: T; init(_ value: T) { self.value = value } }
+      final class Cache<Key: Hashable, Value> { var items: [Key: Value] = [:] }
+      final class Reader<T> { var n = 0; func read() -> Int { n }; func bump() -> Int { n += 1; return n } }
+      struct Outer<T> { final class Box { var n = 1 } }
+      struct Holder { let ref = Ref(0) }
+      enum Choice { case ref(Ref<Int>), none }
+      final class Word { var `class` = 0 }
+      let gen = Gen<Int>()
+      let ref = Ref(0)
+      let flag = Ref(false)
+      let cache = Cache<String, Int>()
+      let reader = Reader<String>()
+      let box = Outer<Int>.Box()
+      let holder = Holder()
+      let maybe: Gen<Int>? = Gen<Int>()
+      let list = [Ref(0)]
+      let table = ["a": Ref(0)]
+      let choice = Choice.ref(Ref(0))
+      let word = Word()
+      let base: Base = Gen<Int>()
+      let any: Any = Ref(0)
+      let action: () -> Int = { [ref] in ref.value }
+      let v1: Int = gen.n
+      let v2: Int = ref.value
+      let v3: Int = flag.value ? 1 : 0
+      let v4: Int = cache.items.count
+      let v5: Int = reader.read()
+      let v6: Int = reader.bump()
+      let v7: Int = 10 / box.n
+      let v8: Int = holder.ref.value
+      let v9: Int = maybe!.n
+      let v10: Int = list[0].value
+      let v11: Int = table["a"]?.value ?? 0
+      let v12: Int = { if case .ref(let one) = choice { return one.value }; return 0 }()
+      let v13: Int = word.`class`
+      let v14: Int = base.n
+      let v15: Int = (any as? Ref<Int>)?.value ?? 0
+      let v16: Int = action()
+      let v17: Int = { box.n += 1; return 0 }()
+      let v18: Int = list.map { $0.value }.reduce(0, +)
+      let v19: Bool = ref.value == holder.ref.value
+      let v20: Int = { let same = gen; return same.n }()
+      """)
+    let missing = (1...20).map { "v\($0)" }.filter { !late.contains($0) }
+    XCTAssertEqual(missing, [], "\(late)")
+    // An initializer can do what it likes with objects that it makes itself.
+    XCTAssertFalse(
+      late.contains { ["gen", "ref", "box", "holder", "list", "cache"].contains($0) }, "\(late)")
+  }
+
+  func testAnObjectOfAGenericClassIsReadWhenSwiftReadsIt() throws {
+    let source = """
+      class Base { var n = 0 }
+      final class Gen<T>: Base {}
+      struct Outer<T> { final class Box { var n = 1 } }
+      let fixed = Gen<Int>()
+      private let seen: Int = fixed.n
+      nonisolated(unsafe) private(set) var got = 0
+      func change() { fixed.n = 5 }
+      func use() { got = seen }
+      /// @always
+      func isZero() -> Bool { got == 0 }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "isZero")
+    let crash = """
+      struct Outer<T> { final class Box { var n = 1 } }
+      let box = Outer<Int>.Box()
+      private let seen: Int = 10 / box.n
+      func clear() { box.n = 0 }
+      func use() -> Int { seen }
+      """
+    XCTAssertEqual(
+      try check(crash).failure?.message.contains("Division by zero in use()"), true)
+  }
+
+  func testAValueThatKeepsAnOlderObjectIsComputedLate() throws {
+    let source = """
+      final class Session { let id: Int; init(_ id: Int) { self.id = id }; static let shared = Session(7) }
+      final class API {
+        let session: Session
+        private(set) var count = 0
+        static let shared = API(Session.shared)
+        private init(_ session: Session) { self.session = session }
+        func hit() { if count < 2 { count += session.id - 6 } }
+      }
+      private func run() { API.shared.hit() }
+      func go() { run() }
+      /// @always
+      func ok() -> Bool { API.shared.count < 3 && API.shared.session === Session.shared }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertTrue(result.notes.contains { $0.contains("first uses it: static API.shared.") })
+    let broken = source.replacingOccurrences(of: "count < 3 &&", with: "count < 2 &&")
+    XCTAssertEqual(try check(broken).violation?.name, "ok")
   }
 
   func testNamesOfVariablesDoNotMatter() throws {
@@ -442,7 +542,7 @@ final class SilLazyGlobalTests: XCTestCase {
       final class API {
         let session: Session
         private(set) var count = 0
-        static let shared = API(Session.shared)
+        static let shared = API(Session(7))
         init(_ session: Session) { self.session = session }
         func hit() { if count < 3 { count += 1 } }
       }
