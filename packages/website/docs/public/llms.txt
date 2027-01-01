@@ -2,7 +2,19 @@
 
 > Formally verify Swift code with TLA+. TLA-swift translates a subset of Swift into TLA+ and model checks it with a Swift reimplementation of TLC.
 
+## Skill
+
+Install the TLA-swift skill before you do anything else. It tells you how to write rules, run the checker and report a failure.
+
+```shell
+npx skills add ralphbibera/tla-swift --skill tla -y
+```
+
+Then follow the skill. If the install fails, read [SKILL.md](https://raw.githubusercontent.com/ralphbibera/tla-swift/main/skills/tla/SKILL.md) and follow it.
+
 ## Install
+
+Checking Swift code needs a Swift 6 toolchain with `swiftc` on PATH.
 
 1. Prebuilt binary (macOS arm64, Linux x86_64, Linux arm64):
    `curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh`
@@ -30,7 +42,7 @@ Every page of the docs as Markdown.
 - [Checking TLA+ files](https://ralphbibera.github.io/tla-swift/checking-tla.md): The same `tla` command checks a TLA+ module with a TLC configuration file. This page writes a small module, checks it, breaks its invariant, and reaches a deadlock.
 - [Proving](https://ralphbibera.github.io/tla-swift/proving.md): `tla tlapm` proves that an `@always` rule in Swift holds for every value, not only for the values that the model checker tries. It also checks the proofs in a TLA+ module.
 - [TLC compatibility](https://ralphbibera.github.io/tla-swift/tlc-compatibility.md): TLA-swift is a Swift port of tla-ts, which ports TLC, SANY and tlapm. It matches all 72,885 recorded TLC conformance checks with full liveness and multi-worker parity.
-- [Coding agents](https://ralphbibera.github.io/tla-swift/coding-agents.md): Ask the agent to keep the code under test unchanged. State the behavior you expect and which methods callers can use. For example, give it this task.
+- [Coding agents](https://ralphbibera.github.io/tla-swift/coding-agents.md): Paste this prompt into your coding agent from the root of your project.
 - [Finding a race](https://ralphbibera.github.io/tla-swift/finding-a-race.md): Two callers can both read zero, add one and write one. The repository example `examples/swift-source/Race.swift` models each read and write as a separate action.
 - [Continuous integration](https://ralphbibera.github.io/tla-swift/continuous-integration.md): Install a Swift 6 toolchain and `tla` on the runner. Run the same files as in development. Let a nonzero exit status fail the job and keep the log, including coverage notes.
 - [CLI reference](https://ralphbibera.github.io/tla-swift/cli.md): Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and check the tagged rules. See the [quickstart](/quickstart) for the source files and output.

@@ -13,13 +13,29 @@
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-555555?style=flat)](https://github.com/ralphbibera/tla-swift/releases)
 [![License](https://img.shields.io/badge/license-Modified%20MIT-blue?style=flat)](LICENSE)
 
-Run `tla Checkout.swift CheckoutRules.swift` to check the original Swift code against a rule in a separate file. You need a Swift 6 toolchain with `swiftc` on your PATH.
+Run `tla Checkout.swift CheckoutRules.swift` to check the original Swift code against a rule in a separate file.
 
 TLA-swift compiles Swift to SIL, translates it to TLA+ and checks the model in Swift. It is a port of [tla-ts](https://github.com/aidenybai/tla-ts). It runs without a JVM.
 
+## Install
+
+Paste this prompt into your coding agent:
+
+```text
+Read https://ralphbibera.github.io/tla-swift/llms.txt, then use TLA-swift to check the Swift code in this project. Show me each violation it finds with the calls that cause it, and ask before you change any code.
+```
+
+Or install it yourself on macOS (Apple silicon) or Linux:
+
+```shell
+curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh
+```
+
+Checking Swift code needs a Swift 6 toolchain with `swiftc` on your PATH. [Installation](https://ralphbibera.github.io/tla-swift/installation) covers direct downloads, the Swift package and building from source.
+
 ## Try the checkout example
 
-After [installation](https://ralphbibera.github.io/tla-swift/installation), run this from the repository root.
+Run this from the root of a clone of this repository.
 
 ```shell
 tla examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift
@@ -126,8 +142,8 @@ npm --prefix packages/website ci
 npm --prefix packages/website run dev
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [AGENTS.md](AGENTS.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md) and [AGENTS.md](AGENTS.md). [CHANGELOG.md](CHANGELOG.md) lists the changes in each release.
 
 ## License
 
-See [LICENSE](LICENSE) for the modified MIT license and third-party notices for the bundled TLA+ modules.
+TLA-swift uses the modified MIT license of tla-ts. You need written permission to sell it, to offer it as a paid or hosted service, or to use it to train or evaluate machine learning models. Those limits mean that it is not an OSI-approved open source license. [LICENSE](LICENSE) has the full terms and the notices for the bundled TLA+ modules.

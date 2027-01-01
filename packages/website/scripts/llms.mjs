@@ -40,7 +40,19 @@ const text = `# TLA-swift
 
 > Formally verify Swift code with TLA+. TLA-swift translates a subset of Swift into TLA+ and model checks it with a Swift reimplementation of TLC.
 
+## Skill
+
+Install the TLA-swift skill before you do anything else. It tells you how to write rules, run the checker and report a failure.
+
+\`\`\`shell
+npx skills add ralphbibera/tla-swift --skill tla -y
+\`\`\`
+
+Then follow the skill. If the install fails, read [SKILL.md](https://raw.githubusercontent.com/ralphbibera/tla-swift/main/skills/tla/SKILL.md) and follow it.
+
 ## Install
+
+Checking Swift code needs a Swift 6 toolchain with \`swiftc\` on PATH.
 
 1. Prebuilt binary (macOS arm64, Linux x86_64, Linux arm64):
    \`curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh\`

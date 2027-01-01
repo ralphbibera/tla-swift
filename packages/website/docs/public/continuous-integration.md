@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ralphbibera/tla-swift@main
+      - uses: ralphbibera/tla-swift@v0.1.0
         with:
           specs: Sources/Shop/Cart.swift Sources/Shop/CartRules.swift
 ```

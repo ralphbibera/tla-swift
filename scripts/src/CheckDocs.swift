@@ -336,7 +336,7 @@ struct DocsChecker {
     _ page: DocPage, index: Int, next: DocBlock?, in sandbox: URL, report: inout DocsReport
   ) throws -> Bool {
     let ignored = try Pattern(
-      #"^(git clone|cd |swift |npm |curl |export |/usr/bin/time|TLA_BIN=|node |#)"#)
+      #"^(git clone|cd |swift |npm |npx skills |curl |export |/usr/bin/time|TLA_BIN=|node |#)"#)
     var expected = next
     for command in shellCommands(page.blocks[index].lines) {
       if command.isEmpty || ignored.isFound(in: command) { continue }
