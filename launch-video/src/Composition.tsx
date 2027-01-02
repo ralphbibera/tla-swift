@@ -6,9 +6,11 @@ import {
   Img,
   Interactive,
   interpolate,
+  interpolateColors,
   staticFile,
   useCurrentFrame,
 } from "remotion";
+import { cues, scenes } from "./timing.json";
 
 const ink = "#19142a";
 const paper = "#fff5df";
@@ -106,11 +108,19 @@ function Receipt({
 
 function Hook() {
   const frame = useCurrentFrame();
-  const duplicate = interpolate(frame, [8, 23, 32], [0, 1.09, 1], {
+  const duplicate = interpolate(
+    frame,
+    [8, cues.receiptCopy, 32],
+    [0, 1.09, 1],
+    {
+      ...clamp,
+      easing: [easeOut, Easing.out(Easing.quad)],
+    },
+  );
+  const tear = interpolate(frame, [cues.receiptTear - 7, scenes.hook], [0, 1], {
     ...clamp,
-    easing: [easeOut, Easing.out(Easing.quad)],
+    easing: snap,
   });
-  const tear = interpolate(frame, [83, 96], [0, 1], { ...clamp, easing: snap });
 
   return (
     <Stage background={lime}>
@@ -378,9 +388,9 @@ function Search() {
 
 const calls = [
   { label: "pay()", at: 9, color: violet },
-  { label: "finish()", at: 30, color: paper },
+  { label: "finish()", at: cues.firstCharge, color: paper },
   { label: "pay()", at: 53, color: violet },
-  { label: "finish()", at: 77, color: pink },
+  { label: "finish()", at: cues.secondCharge, color: pink },
 ];
 
 function ChargeCounter() {
@@ -425,12 +435,20 @@ function ChargeCounter() {
 function Trace() {
   const frame = useCurrentFrame();
   const failedAt = calls[3].at;
+  const flashAt = failedAt + cues.violationDelay;
   const rip = interpolate(frame, [143, 147], [0, 1], {
     ...clamp,
     easing: snap,
   });
   return (
-    <Stage background={ink} color={paper}>
+    <Stage
+      background={interpolateColors(
+        frame,
+        [flashAt - 1, flashAt, flashAt + 2, flashAt + 9],
+        [ink, "#b71935", "#b71935", ink],
+      )}
+      color={paper}
+    >
       <Interactive.Div
         name="Trace headline"
         style={{
@@ -577,6 +595,69 @@ function Trace() {
           clipPath: `polygon(0 0, 100% 0, 100% ${rip * 101}%, 0 ${Math.max(0, rip * 108 - 7)}%)`,
         }}
       />
+    </Stage>
+  );
+}
+
+function Caught() {
+  const frame = useCurrentFrame();
+  return (
+    <Stage background={violet}>
+      <div
+        style={{
+          ...box(82, 217, 916),
+          height: 882,
+          background: lime,
+          border: `7px solid ${ink}`,
+          boxSizing: "border-box",
+          boxShadow: `16px 20px 0 ${ink}`,
+          rotate: interpolate(frame, [0, 12], ["-5deg", "-3deg"], {
+            ...clamp,
+            easing: easeOut,
+          }),
+        }}
+      >
+        <div
+          style={{ ...box(48, 66, 807), borderTop: "5px dashed currentColor" }}
+        />
+        <svg
+          aria-hidden
+          viewBox="0 0 176 137"
+          width={176}
+          height={137}
+          style={box(55, 124)}
+        >
+          <path
+            d="M13 69L61 117L163 15"
+            pathLength={1}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={23}
+            strokeLinecap="square"
+            strokeDasharray={1}
+            strokeDashoffset={interpolate(frame, [0, 10], [1, 0], {
+              ...clamp,
+              easing: easeOut,
+            })}
+          />
+        </svg>
+        <Interactive.Div
+          name="Caught before your users"
+          style={{
+            position: "absolute",
+            left: 47,
+            top: 298,
+            fontSize: 148,
+            lineHeight: 0.86,
+            letterSpacing: -2,
+          }}
+        >
+          Caught before
+          <br />
+          your users.
+        </Interactive.Div>
+        <Barcode style={box(52, 729)} />
+      </div>
     </Stage>
   );
 }
@@ -825,29 +906,44 @@ export function LaunchVideo() {
     <TransitionSeries name="Launch scenes">
       <TransitionSeries.Sequence
         name="Double-charge hook"
-        durationInFrames={96}
+        durationInFrames={scenes.hook}
       >
         <Hook />
       </TransitionSeries.Sequence>
       <TransitionSeries.Sequence
         name="Checkout invariant"
-        durationInFrames={84}
+        durationInFrames={scenes.rule}
       >
         <Rule />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Sequence name="Bounded search" durationInFrames={84}>
+      <TransitionSeries.Sequence
+        name="Bounded search"
+        durationInFrames={scenes.search}
+      >
         <Search />
       </TransitionSeries.Sequence>
       <TransitionSeries.Sequence
         name="Counterexample trace"
-        durationInFrames={147}
+        durationInFrames={scenes.trace}
       >
         <Trace />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Sequence name="How it works" durationInFrames={114}>
+      <TransitionSeries.Sequence
+        name="Caught before your users"
+        durationInFrames={scenes.caught}
+      >
+        <Caught />
+      </TransitionSeries.Sequence>
+      <TransitionSeries.Sequence
+        name="How it works"
+        durationInFrames={scenes.pipeline}
+      >
         <Pipeline />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Sequence name="Release card" durationInFrames={135}>
+      <TransitionSeries.Sequence
+        name="Release card"
+        durationInFrames={scenes.release}
+      >
         <Release />
       </TransitionSeries.Sequence>
     </TransitionSeries>

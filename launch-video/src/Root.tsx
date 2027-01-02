@@ -1,6 +1,7 @@
 import { loadFont } from "@remotion/fonts";
 import { Composition, staticFile } from "remotion";
 import { LaunchVideo } from "./Composition";
+import { fps, scenes } from "./timing.json";
 
 void loadFont({
   family: "Barlow Condensed",
@@ -22,8 +23,11 @@ export const RemotionRoot = () => (
   <Composition
     id="TLASwiftLaunch"
     component={LaunchVideo}
-    durationInFrames={660}
-    fps={30}
+    durationInFrames={Object.values(scenes).reduce(
+      (total, frames) => total + frames,
+      0,
+    )}
+    fps={fps}
     width={1080}
     height={1350}
   />

@@ -1,0 +1,19 @@
+{
+  "fps": 30,
+  "scenes": {
+    "hook": 96,
+    "rule": 84,
+    "search": 84,
+    "trace": 147,
+    "caught": 54,
+    "pipeline": 114,
+    "release": 135
+  },
+  "cues": {
+    "receiptCopy": 23,
+    "receiptTear": 90,
+    "firstCharge": 30,
+    "secondCharge": 77,
+    "violationDelay": 2
+  }
+}

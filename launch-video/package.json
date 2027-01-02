@@ -25,7 +25,8 @@
   "scripts": {
     "dev": "remotion studio",
     "lint": "eslint src && tsc",
-    "render": "mkdir -p out && remotion render src/index.ts TLASwiftLaunch out/launch.mp4 --codec=h264 --crf=16 --x264-preset=slow && ffmpeg -hide_banner -loglevel error -y -i out/launch.mp4 -c copy -bsf:v h264_metadata=sample_aspect_ratio=1/1 -movflags +faststart tla-swift-v0.1.0-launch.mp4"
+    "render": "npm run mix && remotion render src/index.ts TLASwiftLaunch out/launch.mp4 --codec=h264 --crf=16 --muted --x264-preset=slow && ffmpeg -hide_banner -loglevel error -y -i out/launch.mp4 -i out/launch-audio.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 160k -bsf:v h264_metadata=sample_aspect_ratio=1/1 -movflags +faststart tla-swift-v0.1.0-launch.mp4",
+    "mix": "node audio/mix.mjs"
   },
   "allowScripts": {
     "esbuild": false
